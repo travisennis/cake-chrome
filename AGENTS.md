@@ -9,6 +9,12 @@ the wire shape, or the page-first boundary.
 
 - Page-first is the default. Page text is attached only by an explicit user
   action, previewable, and editable. Never read tabs automatically.
+- Do not use `sidePanel.setPanelBehavior({openPanelOnActionClick: true})` with
+  `activeTab`. Chrome skips the activeTab grant when the action only toggles
+  the side panel. Handle `action.onClicked` and call `sidePanel.open` there so
+  the action grants access to the page the user invoked it on.
+- Chrome starts the native host with the extension origin as its only argument.
+  Native mode must accept that origin instead of treating it as a command.
 - Page-first turns use Cake's defaults with `--no-tools`, `--no-skills`, and
   `--no-project-config`. Project mode, approvals, and tools belong to P1 and
   need a separate design pass.

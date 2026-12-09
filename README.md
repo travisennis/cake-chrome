@@ -55,12 +55,20 @@ build, and a version check. Tests use a fake Cake binary and never call a model.
 3. Install the native-messaging manifest using
    [packaging/README.md](packaging/README.md). Copy the extension ID from
    `chrome://extensions`.
-4. Click the Cake toolbar icon on a page, then **Attach current page**.
+4. Click the Cake toolbar icon on a page. The action click grants one-tab
+   access and opens the side panel; then choose **Attach current page**.
 5. Ask a question. Use **Stop** to interrupt; close and reopen the panel to test
    reconnect.
 
 The native host starts on the first extension connection. `CAKE_BIN` overrides
 Cake discovery for a GUI-launched Chrome.
+
+### GUI environment
+
+Chrome launched from Finder inherits the launchd environment, not your shell.
+Any provider environment variables named in Cake's `settings.toml` must be
+visible to Chrome, and therefore to the native host. Start Chrome from a shell
+that exports them, or set them in launchd, before asking a page question.
 
 ## Layout
 

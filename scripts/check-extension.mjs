@@ -42,6 +42,16 @@ assert(
   "panel.js must use the com.travisennis.cake_chrome native host",
 );
 
+const background = readFileSync(join(extension, "background.js"), "utf8");
+assert(
+  background.includes("chrome.action.onClicked.addListener"),
+  "background.js must open the side panel from an action click",
+);
+assert(
+  !background.includes("openPanelOnActionClick: true"),
+  "openPanelOnActionClick would skip the activeTab grant",
+);
+
 const fixtures = readJSON(join(root, "protocol", "v1", "fixtures.json"));
 assert(Array.isArray(fixtures.client) && fixtures.client.length > 0, "client fixtures are required");
 assert(Array.isArray(fixtures.server) && fixtures.server.length > 0, "server fixtures are required");

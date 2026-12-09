@@ -39,6 +39,11 @@ Other Chromium browsers use the same file in their own
 checks for Chrome, Chrome Beta/Dev/Canary, Chromium, Edge, and Brave on macOS,
 and for Chrome, Chromium, Edge, and Brave on Linux.
 
+For an isolated Chrome for Testing or other disposable profile, Chrome also
+reads manifests from `<user-data-dir>/NativeMessagingHosts/`. Use the same file
+there when developing the extension without touching the desktop browser
+profile.
+
 ## 3. Verify
 
 ```sh
@@ -51,4 +56,5 @@ native host.
 
 `CAKE_BIN` overrides Cake resolution when Chrome's GUI environment cannot find
 `cake`. The host also checks `~/bin/cake`, Homebrew paths, and `PATH` before
-failing.
+failing. Provider environment variables named by `settings.toml` must also be
+visible to the GUI-launched Chrome; it does not inherit shell exports.

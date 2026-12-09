@@ -21,9 +21,9 @@ side panel ──connectNative──▶ native shim ──0600 Unix socket──
 
 - **Side panel** owns the UI and the last rendered sequence. It reconnects with
   `last_seq`; it never runs Cake.
-- **Native shim** is short-lived. Chrome starts it for a `connectNative` port.
-  It ensures the daemon is running, relays native frames to the socket, and
-  chunks host messages above Chrome's 1 MiB outbound limit.
+- **Native shim** is short-lived. Chrome starts it with the extension origin
+  as its only argument. It ensures the daemon is running, relays native frames
+  to the socket, and chunks host messages above Chrome's 1 MiB outbound limit.
 - **Daemon** is detached (`setsid`) and listens on an owner-only Unix socket. It
   serializes one active page turn, owns the event history, and starts Cake.
 - **Cake** runs one-shot with `--output-format stream-json --fail-on-error` in
@@ -46,6 +46,11 @@ turns have no tools and ignore project configuration.
 The dedicated page workspace is under the state directory, not a user's project.
 It is intentionally not the place for project mode. A later phase will introduce
 a host-managed allowlist and Cake's normal trust, sandbox, and tools.
+
+The toolbar action must remain an `action.onClicked` handler that calls
+`sidePanel.open`. Chrome intentionally skips the activeTab grant when an action
+click only toggles the side panel through `setPanelBehavior`, so using that
+shortcut would leave the panel unable to read the page that invoked it.
 
 ## Protocol and replay
 
