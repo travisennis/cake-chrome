@@ -1,0 +1,55 @@
+# cake-chrome
+
+Chrome MV3 side-panel front end for Cake. The extension is a disposable view; a
+detached Go host owns Cake children and the sequenced event stream. Read
+`docs/design.md` and `protocol/v1/README.md` before changing the process model,
+the wire shape, or the page-first boundary.
+
+## Boundaries
+
+- Page-first is the default. Page text is attached only by an explicit user
+  action, previewable, and editable. Never read tabs automatically.
+- Page-first turns use Cake's defaults with `--no-tools`, `--no-skills`, and
+  `--no-project-config`. Project mode, approvals, and tools belong to P1 and
+  need a separate design pass.
+- The extension is a view. It has no provider keys, makes no model calls, and
+  cannot choose an arbitrary cwd, model, profile, or sandbox.
+- Never pass `--model`, `--profile`, or `--reasoning-effort` to Cake on the
+  user's behalf.
+- The native host is Unix-only. The socket is `0600` under a `0700` state
+  directory; the daemon starts detached and outlives the shim and service
+  worker.
+- Protocol v1 is a compatibility surface. Additive fields are allowed; a
+  breaking shape needs a new version and a migration in the extension.
+- Command output in the stream may be large. Keep the 1 MiB native outbound
+  limit, chunking, and bounded event history intact.
+
+## Commands
+
+`justfile` is the authority:
+
+```sh
+just hooks
+just fmt-check
+just vet
+just test
+just test-race
+just extension-check
+just check
+just build
+just ci
+just doctor
+just install        # builds into ~/bin; not run by CI
+```
+
+Tests must not require Chrome, a network call, or a model invocation. Use the
+fake Cake binary in the daemon tests for subprocess behavior.
+
+## Workflow
+
+- Conventional Commits; `just hooks` installs the commit-msg hook.
+- `ahm` owns the backlog. The repository is registered in the home store with
+  `tasks_location: home`.
+- Keep the README a front door; detailed behavior belongs in `docs/design.md` or
+  `protocol/v1/README.md`.
+- Do not add a `TODO.md`. Future work belongs in ahm.

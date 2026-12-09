@@ -1,0 +1,118 @@
+# Cake Chrome protocol v1
+
+The extension and the detached host exchange JSON messages. The native shim is
+transparent: it relays each native message as one newline-delimited JSON line to
+the Unix socket, and reverses that direction for host messages.
+
+- Native framing is a 4-byte native-endian length followed by UTF-8 JSON.
+- Chrome limits extension-to-host messages to 64 MiB and host-to-extension
+  messages to 1 MiB.
+- Socket messages are one JSON object per line. The socket is owner-only.
+- Protocol version `1` is carried in every message as `"v": 1`.
+- Unknown fields and unknown event types must be ignored. Additive changes keep
+  the version at `1`; a breaking shape gets a new protocol version.
+
+## Client to host
+
+`hello` must be the first message on a connection.
+
+```json
+{"v":1,"type":"hello","last_seq":42}
+```
+
+`last_seq` is the highest event sequence the extension rendered. The host
+replays newer events. It replays a `reset` first when the requested sequence is
+ahead or has fallen out of the retained history.
+
+```json
+{"v":1,"type":"prompt","request_id":"req-1","prompt":"Summarize this.","page":{"url":"https://example.com/","title":"Example","text":"...","selection":"..."}}
+```
+
+`page` is optional. The extension sends it only after the user explicitly
+clicks **Attach current page** and can edit the preview. `prompt` is required.
+Maximum lengths: URL 4,096; title 1,024; page text 120,000; selection 20,000;
+prompt 120,000 characters.
+
+```json
+{"v":1,"type":"stop","request_id":"req-1","turn_id":"turn-1"}
+```
+
+Both identifiers are optional, but at least one is required. The host rejects a
+stop that does not name the active turn. A stop sends SIGINT to the Cake process
+group; Cake's normal interruption path emits `task_complete` with subtype
+`interrupted`.
+
+```json
+{"v":1,"type":"ping","request_id":"ping-1"}
+```
+
+## Host to extension
+
+```json
+{"v":1,"type":"hello","protocol_version":1,"daemon_version":"0.1.0","latest_seq":42}
+```
+
+`latest_seq` is the newest event sequence at attach time. Events with sequence
+numbers greater than the extension's `last_seq` follow, then live events.
+
+```json
+{"v":1,"type":"event","seq":43,"event":{"type":"assistant.delta","turn_id":"turn-1","item_id":"msg-1","text":"The page"}}
+```
+
+`seq` is a monotonically increasing sequence for the daemon's lifetime. It is
+not a turn-local counter. Consumers must ignore a sequence they have already
+rendered and must not assume gaps are deliverable.
+
+```json
+{"v":1,"type":"reset","oldest_seq":100,"latest_seq":140,"reason":"history_expired"}
+```
+
+`reset` means the retained event buffer no longer covers `last_seq`. The
+extension clears the transcript, sets its cursor to `oldest_seq - 1`, and
+renders the events that follow. Reasons are `history_expired` and
+`sequence_ahead`.
+
+```json
+{"v":1,"type":"error","request_id":"req-1","code":"busy","message":"a turn is already running"}
+```
+
+Errors are not turn events and do not consume a sequence. Codes currently
+include `invalid_json`, `invalid_message`, `hello_required`, `already_attached`,
+`busy`, `no_active_turn`, `turn_mismatch`, and `request_mismatch`.
+
+## Events
+
+| Type | Required fields | Meaning |
+| --- | --- | --- |
+| `turn.accepted` | `turn_id`, `request_id`, `workspace` | The host accepted a prompt and is starting Cake. |
+| `turn.started` | `turn_id`, `session_id` | Cake emitted `task_start`; `model` and `model_config` may be present. |
+| `assistant.delta` | `turn_id`, `text` | Incremental assistant text. `item_id` correlates the eventual message. |
+| `assistant.message` | `turn_id` | Completed assistant text. It replaces accumulated deltas. |
+| `assistant.aborted` | `turn_id` | Retract the partial item named by `item_id`, or the active item. |
+| `tool.call` | `turn_id`, `call_id`, `name` | Cake requested a tool. `arguments` is the raw JSON string. |
+| `tool.output` | `turn_id`, `call_id` | Tool result, capped at 64,000 characters. |
+| `usage` | `turn_id`, `total_tokens` | Main-agent attempt usage; context fields are optional. |
+| `turn.completed` | `turn_id`, `subtype` | Terminal Cake outcome. `is_error`, `result`, `error`, counts, denials, and the session id may be present. |
+| `turn.failed` | `turn_id`, `error` | The host could not run Cake or Cake exited without a terminal record. |
+
+`task_complete.usage` remains the aggregate. `usage` events are per-attempt and
+exist only to show context pressure.
+
+## Chunking
+
+A host message over 1 MiB is split into `chunk` messages. Each chunk carries a
+random `chunk_id`, zero-based `index`, total `count`, and base64 `data` containing
+a slice of the original UTF-8 JSON message. Reassemble in index order, decode
+the bytes as UTF-8, and parse the resulting JSON as a normal host message.
+Chunks are not sequenced; a missing chunk leaves the message pending until the
+connection is replaced.
+
+```json
+{"v":1,"type":"chunk","chunk_id":"chunk-1","index":0,"count":2,"data":"eyJ2IjoxfQ=="}
+```
+
+## Fixtures
+
+[`fixtures.json`](fixtures.json) is the round-trip corpus. The Go test loads
+every message, validates it, marshals it again, and compares the JSON. Keep the
+fixtures aligned with [`schema.json`](schema.json) when the protocol changes.

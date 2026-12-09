@@ -1,0 +1,68 @@
+import {existsSync, readFileSync} from "node:fs";
+import {dirname, join, resolve} from "node:path";
+import {fileURLToPath} from "node:url";
+import {spawnSync} from "node:child_process";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const extension = join(root, "extension");
+const manifestPath = join(extension, "manifest.json");
+const manifest = readJSON(manifestPath);
+
+assert(manifest.manifest_version === 3, "manifest_version must be 3");
+assert(manifest.background?.service_worker, "background.service_worker is required");
+assert(manifest.side_panel?.default_path, "side_panel.default_path is required");
+assert(Array.isArray(manifest.permissions), "permissions must be an array");
+for (const permission of ["sidePanel", "nativeMessaging", "scripting", "activeTab", "storage"]) {
+  assert(manifest.permissions.includes(permission), `permissions must include ${permission}`);
+}
+for (const relative of [
+  manifest.background.service_worker,
+  manifest.side_panel.default_path,
+  "panel.js",
+  "panel.css",
+]) {
+  assert(existsSync(join(extension, relative)), `extension file is missing: ${relative}`);
+}
+
+const html = readFileSync(join(extension, "panel.html"), "utf8");
+for (const relative of ["panel.js", "panel.css"]) {
+  assert(html.includes(relative), `panel.html must reference ${relative}`);
+}
+
+for (const relative of ["background.js", "panel.js"]) {
+  const result = spawnSync(process.execPath, ["--check", join(extension, relative)], {
+    encoding: "utf8",
+  });
+  assert(result.status === 0, `${relative} does not parse:\n${result.stderr}`);
+}
+
+const panel = readFileSync(join(extension, "panel.js"), "utf8");
+assert(
+  panel.includes('const HOST = "com.travisennis.cake_chrome"'),
+  "panel.js must use the com.travisennis.cake_chrome native host",
+);
+
+const fixtures = readJSON(join(root, "protocol", "v1", "fixtures.json"));
+assert(Array.isArray(fixtures.client) && fixtures.client.length > 0, "client fixtures are required");
+assert(Array.isArray(fixtures.server) && fixtures.server.length > 0, "server fixtures are required");
+assert(Array.isArray(fixtures.chunks) && fixtures.chunks.length > 0, "chunk fixtures are required");
+readJSON(join(root, "protocol", "v1", "schema.json"));
+readJSON(join(root, "packaging", "com.travisennis.cake_chrome.json.template"));
+
+console.log(
+  `extension v${manifest.version}: ${manifest.permissions.length} permissions, protocol fixtures present`,
+);
+
+function readJSON(path) {
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    throw new Error(`${path}: ${error.message}`);
+  }
+}
+
+function assert(condition, message) {
+  if (!condition) {
+    throw new Error(message);
+  }
+}

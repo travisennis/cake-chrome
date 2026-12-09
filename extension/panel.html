@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Cake</title>
+    <link rel="stylesheet" href="panel.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="mark" aria-hidden="true">C</span>
+        <span class="title">Cake</span>
+        <span id="status" class="status" data-state="offline">Offline</span>
+      </div>
+      <button id="reconnect" class="icon-button" type="button" title="Reconnect to the local host">
+        Reconnect
+      </button>
+    </header>
+
+    <main>
+      <div id="error" class="error" role="alert" hidden></div>
+
+      <section class="card page-card" aria-labelledby="page-heading">
+        <div class="card-row">
+          <div>
+            <h2 id="page-heading">Page context</h2>
+            <p id="page-meta" class="muted">No page attached.</p>
+          </div>
+          <div class="button-row">
+            <button id="attach" type="button">Attach current page</button>
+            <button id="detach" class="quiet" type="button" hidden>Remove</button>
+          </div>
+        </div>
+        <details id="page-preview" hidden>
+          <summary>Preview and edit attached text <span id="page-count" class="muted"></span></summary>
+          <textarea id="page-text" spellcheck="false"></textarea>
+          <p id="selection-note" class="muted" hidden></p>
+        </details>
+      </section>
+
+      <section id="transcript" class="transcript" aria-live="polite" aria-label="Conversation"></section>
+
+      <section class="composer" aria-label="Ask Cake">
+        <label class="visually-hidden" for="prompt">Question for Cake</label>
+        <textarea
+          id="prompt"
+          rows="4"
+          placeholder="Ask about this page, or ask anything."
+        ></textarea>
+        <div class="composer-row">
+          <span id="usage" class="muted"></span>
+          <div class="button-row">
+            <button id="stop" class="danger" type="button" hidden>Stop</button>
+            <button id="send" type="button" disabled>Ask Cake</button>
+          </div>
+        </div>
+        <p class="muted hint">Cmd/Ctrl+Enter sends. Attaching a page is explicit and previewed.</p>
+      </section>
+    </main>
+
+    <script type="module" src="panel.js"></script>
+  </body>
+</html>

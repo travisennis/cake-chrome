@@ -1,0 +1,522 @@
+//go:build unix
+
+// Package daemon owns Cake children and serves a sequenced event stream over a
+// private Unix socket.
+package daemon
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"os"
+	"os/signal"
+	"strconv"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/travisennis/cake-chrome/host/internal/cake"
+	"github.com/travisennis/cake-chrome/host/internal/config"
+	"github.com/travisennis/cake-chrome/host/internal/protocol"
+)
+
+const (
+	clientBuffer    = 4096
+	maxHistory      = 2_000
+	maxHistoryBytes = 8 << 20
+)
+
+type Options struct {
+	Root        string
+	Socket      string
+	CakeBin     string
+	Version     string
+	PageWorkdir string
+}
+
+type Daemon struct {
+	opts     Options
+	hub      *hub
+	ctx      context.Context
+	activeMu sync.Mutex
+	active   *activeTurn
+	wg       sync.WaitGroup
+}
+
+type activeTurn struct {
+	id            string
+	requestID     string
+	mu            sync.Mutex
+	turn          *cake.Turn
+	stopRequested bool
+}
+
+func (a *activeTurn) setTurn(turn *cake.Turn) {
+	a.mu.Lock()
+	a.turn = turn
+	stop := a.stopRequested
+	a.mu.Unlock()
+	if stop {
+		turn.Stop()
+	}
+}
+
+func (a *activeTurn) stop() {
+	a.mu.Lock()
+	a.stopRequested = true
+	turn := a.turn
+	a.mu.Unlock()
+	if turn != nil {
+		turn.Stop()
+	}
+}
+
+func Run(ctx context.Context, opts Options) error {
+	if err := config.EnsureRoot(opts.Root); err != nil {
+		return err
+	}
+	socket := opts.Socket
+	if socket == "" {
+		socket = config.SocketPath(opts.Root)
+	}
+	if opts.Version == "" {
+		opts.Version = "dev"
+	}
+	if opts.CakeBin == "" {
+		binary, err := config.ResolveCake()
+		if err != nil {
+			return err
+		}
+		opts.CakeBin = binary
+	}
+	workspace, err := config.EnsurePageWorkspace(opts.Root)
+	if err != nil {
+		return err
+	}
+	opts.PageWorkdir = workspace
+	lock, err := acquireLock(config.LockPath(opts.Root))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	if conn, err := net.DialTimeout("unix", socket, 250*time.Millisecond); err == nil {
+		_ = conn.Close()
+		return errors.New("cake-chrome host is already running")
+	}
+	_ = os.Remove(socket)
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		return err
+	}
+	if err := os.Chmod(socket, 0o600); err != nil {
+		_ = listener.Close()
+		_ = os.Remove(socket)
+		return err
+	}
+	if err := writePID(config.PIDPath(opts.Root)); err != nil {
+		_ = listener.Close()
+		_ = os.Remove(socket)
+		return err
+	}
+	defer func() {
+		_ = os.Remove(socket)
+		_ = os.Remove(config.PIDPath(opts.Root))
+	}()
+
+	ctx, stopSignals := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+	d := &Daemon{opts: opts, ctx: ctx, hub: newHub(opts.Version)}
+	log.Printf("host listening on %s as pid %d", socket, os.Getpid())
+	d.wg.Add(1)
+	go func() {
+		defer d.wg.Done()
+		d.accept(listener)
+	}()
+	<-ctx.Done()
+	_ = listener.Close()
+	d.shutdown()
+	return nil
+}
+
+func (d *Daemon) accept(listener net.Listener) {
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			if errors.Is(err, net.ErrClosed) || d.ctx.Err() != nil {
+				return
+			}
+			log.Printf("accept: %v", err)
+			continue
+		}
+		d.wg.Add(1)
+		go func() {
+			defer d.wg.Done()
+			d.handle(conn)
+		}()
+	}
+}
+
+func (d *Daemon) shutdown() {
+	d.activeMu.Lock()
+	active := d.active
+	d.activeMu.Unlock()
+	if active != nil {
+		active.stop()
+	}
+	d.hub.close()
+	done := make(chan struct{})
+	go func() {
+		d.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		log.Printf("shutdown timed out waiting for clients")
+	}
+}
+
+func (d *Daemon) handle(conn net.Conn) {
+	client := &client{
+		conn: conn,
+		out:  make(chan protocol.ServerMessage, clientBuffer),
+	}
+	writerDone := make(chan struct{})
+	go func() {
+		client.write()
+		close(writerDone)
+	}()
+	defer func() {
+		d.hub.remove(client)
+		client.close()
+		_ = conn.Close()
+		<-writerDone
+	}()
+
+	scanner := bufio.NewScanner(conn)
+	scanner.Buffer(make([]byte, 64<<10), protocol.MaxSocketLine)
+	hello := false
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		if len(line) == 0 {
+			continue
+		}
+		var message protocol.ClientMessage
+		if err := json.Unmarshal(line, &message); err != nil {
+			client.enqueue(protocol.ErrorMessage("", "invalid_json", err.Error()))
+			continue
+		}
+		if err := message.Validate(); err != nil {
+			client.enqueue(protocol.ErrorMessage(message.RequestID, "invalid_message", err.Error()))
+			continue
+		}
+		if !hello {
+			if message.Type != "hello" {
+				client.enqueue(protocol.ErrorMessage(message.RequestID, "hello_required", "send hello before any other message"))
+				return
+			}
+			var lastSeq uint64
+			if message.LastSeq != nil {
+				lastSeq = *message.LastSeq
+			}
+			if !d.hub.attach(client, lastSeq) {
+				return
+			}
+			hello = true
+			continue
+		}
+		switch message.Type {
+		case "hello":
+			client.enqueue(protocol.ErrorMessage("", "already_attached", "this connection already sent hello"))
+		case "ping":
+			client.enqueue(protocol.Pong(message.RequestID))
+		case "prompt":
+			d.prompt(client, message)
+		case "stop":
+			d.stop(client, message)
+		}
+	}
+	if err := scanner.Err(); err != nil && !errors.Is(err, net.ErrClosed) {
+		log.Printf("client read: %v", err)
+	}
+}
+
+func (d *Daemon) prompt(client *client, message protocol.ClientMessage) {
+	d.activeMu.Lock()
+	if d.active != nil {
+		d.activeMu.Unlock()
+		client.enqueue(protocol.ErrorMessage(message.RequestID, "busy", "a turn is already running"))
+		return
+	}
+	active := &activeTurn{id: newID("turn"), requestID: message.RequestID}
+	d.active = active
+	d.activeMu.Unlock()
+
+	d.hub.broadcast(protocol.Event{
+		Type:      "turn.accepted",
+		TurnID:    active.id,
+		RequestID: active.requestID,
+		Workspace: d.opts.PageWorkdir,
+	})
+	d.wg.Add(1)
+	go func() {
+		defer d.wg.Done()
+		d.runTurn(active, message)
+	}()
+}
+
+func (d *Daemon) runTurn(active *activeTurn, message protocol.ClientMessage) {
+	turn, err := cake.Start(d.ctx, cake.Options{
+		Binary:    d.opts.CakeBin,
+		Workspace: d.opts.PageWorkdir,
+		TurnID:    active.id,
+	}, message.Page, message.Prompt)
+	if err != nil {
+		d.finish(active)
+		d.hub.broadcast(protocol.Event{
+			Type:   "turn.failed",
+			TurnID: active.id,
+			Error:  fmt.Sprintf("start cake: %v", err),
+		})
+		return
+	}
+	active.setTurn(turn)
+	result := turn.Wait(func(event protocol.Event) {
+		d.hub.broadcast(event)
+	})
+	switch {
+	case result.Completed:
+	case result.Interrupted:
+		d.hub.broadcast(protocol.Event{
+			Type:       "turn.completed",
+			TurnID:     active.id,
+			Subtype:    "interrupted",
+			IsError:    true,
+			Error:      "stopped by user",
+			DurationMS: 0,
+		})
+	case result.Err != nil:
+		text := result.Stderr
+		if text == "" {
+			text = result.Err.Error()
+		} else {
+			text = result.Err.Error() + ": " + text
+		}
+		d.hub.broadcast(protocol.Event{
+			Type:   "turn.failed",
+			TurnID: active.id,
+			Error:  truncate(text, 4_000),
+		})
+	default:
+		d.hub.broadcast(protocol.Event{
+			Type:   "turn.failed",
+			TurnID: active.id,
+			Error:  "cake exited without a task_complete record",
+		})
+	}
+	d.finish(active)
+}
+
+func (d *Daemon) finish(active *activeTurn) {
+	d.activeMu.Lock()
+	if d.active == active {
+		d.active = nil
+	}
+	d.activeMu.Unlock()
+}
+
+func (d *Daemon) stop(client *client, message protocol.ClientMessage) {
+	d.activeMu.Lock()
+	active := d.active
+	d.activeMu.Unlock()
+	if active == nil {
+		client.enqueue(protocol.ErrorMessage(message.RequestID, "no_active_turn", "there is no active turn"))
+		return
+	}
+	if message.TurnID != "" && message.TurnID != active.id {
+		client.enqueue(protocol.ErrorMessage(message.RequestID, "turn_mismatch", "turn_id does not name the active turn"))
+		return
+	}
+	if message.RequestID != "" && message.RequestID != active.requestID {
+		client.enqueue(protocol.ErrorMessage(message.RequestID, "request_mismatch", "request_id does not name the active turn"))
+		return
+	}
+	active.stop()
+}
+
+type client struct {
+	conn   net.Conn
+	out    chan protocol.ServerMessage
+	mu     sync.Mutex
+	closed bool
+}
+
+func (c *client) enqueue(message protocol.ServerMessage) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return false
+	}
+	select {
+	case c.out <- message:
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *client) close() {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return
+	}
+	c.closed = true
+	close(c.out)
+	c.mu.Unlock()
+	_ = c.conn.Close()
+}
+
+func (c *client) write() {
+	encoder := json.NewEncoder(c.conn)
+	for message := range c.out {
+		if err := encoder.Encode(message); err != nil {
+			_ = c.conn.Close()
+			return
+		}
+	}
+}
+
+type hub struct {
+	mu           sync.Mutex
+	version      string
+	clients      map[*client]struct{}
+	history      []protocol.ServerMessage
+	historyBytes int
+	nextSeq      uint64
+}
+
+func newHub(version string) *hub {
+	return &hub{version: version, clients: make(map[*client]struct{})}
+}
+
+func (h *hub) attach(client *client, lastSeq uint64) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	latest := h.nextSeq
+	hello := protocol.Hello(h.version)
+	hello.LatestSeq = &latest
+	if !client.enqueue(hello) {
+		return false
+	}
+	oldest := h.oldest()
+	if lastSeq > latest {
+		if !client.enqueue(protocol.ResetMessage(oldest, latest, "sequence_ahead")) {
+			return false
+		}
+		lastSeq = 0
+	}
+	if oldest > 0 && lastSeq+1 < oldest {
+		if !client.enqueue(protocol.ResetMessage(oldest, latest, "history_expired")) {
+			return false
+		}
+		lastSeq = oldest - 1
+	}
+	for _, message := range h.history {
+		if message.Seq > lastSeq && !client.enqueue(message) {
+			return false
+		}
+	}
+	h.clients[client] = struct{}{}
+	return true
+}
+
+func (h *hub) remove(client *client) {
+	h.mu.Lock()
+	delete(h.clients, client)
+	h.mu.Unlock()
+}
+
+func (h *hub) broadcast(event protocol.Event) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.nextSeq++
+	message := protocol.EventMessage(h.nextSeq, event)
+	h.history = append(h.history, message)
+	h.historyBytes += messageSize(message)
+	for len(h.history) > maxHistory || h.historyBytes > maxHistoryBytes {
+		h.historyBytes -= messageSize(h.history[0])
+		h.history = h.history[1:]
+	}
+	for client := range h.clients {
+		if !client.enqueue(message) {
+			client.close()
+			delete(h.clients, client)
+		}
+	}
+}
+
+func (h *hub) close() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for client := range h.clients {
+		client.close()
+		delete(h.clients, client)
+	}
+}
+
+func (h *hub) oldest() uint64 {
+	if len(h.history) == 0 {
+		return 0
+	}
+	return h.history[0].Seq
+}
+
+func messageSize(message protocol.ServerMessage) int {
+	raw, err := json.Marshal(message)
+	if err != nil {
+		return 0
+	}
+	return len(raw)
+}
+
+func acquireLock(path string) (*os.File, error) {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = file.Close()
+		return nil, errors.New("cake-chrome host is already running")
+	}
+	return file, nil
+}
+
+func writePID(path string) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func newID(prefix string) string {
+	var raw [8]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return fmt.Sprintf("%s-%d", prefix, time.Now().UnixNano())
+	}
+	return prefix + "-" + hex.EncodeToString(raw[:])
+}
+
+func truncate(value string, limit int) string {
+	if len(value) <= limit {
+		return value
+	}
+	return value[:limit] + "\n[truncated]"
+}

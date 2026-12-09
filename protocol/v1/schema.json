@@ -1,0 +1,276 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/travisennis/cake-chrome/protocol/v1/schema.json",
+  "title": "Cake Chrome protocol v1",
+  "description": "Versioned messages exchanged by the Cake Chrome extension and its native host. Messages not covered here may be added in a compatible release; consumers must ignore unknown fields.",
+  "$defs": {
+    "page": {
+      "type": "object",
+      "required": ["url", "title", "text"],
+      "properties": {
+        "url": {"type": "string", "maxLength": 4096},
+        "title": {"type": "string", "maxLength": 1024},
+        "text": {"type": "string", "maxLength": 120000},
+        "selection": {"type": "string", "maxLength": 20000}
+      },
+      "additionalProperties": true
+    },
+    "client": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["v", "type"],
+          "properties": {
+            "v": {"const": 1},
+            "type": {"const": "hello"},
+            "last_seq": {"type": "integer", "minimum": 0}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["v", "type", "request_id", "prompt"],
+          "properties": {
+            "v": {"const": 1},
+            "type": {"const": "prompt"},
+            "request_id": {"type": "string", "minLength": 1},
+            "prompt": {"type": "string", "minLength": 1, "maxLength": 120000},
+            "page": {"$ref": "#/$defs/page"}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["v", "type"],
+          "properties": {
+            "v": {"const": 1},
+            "type": {"const": "stop"},
+            "request_id": {"type": "string"},
+            "turn_id": {"type": "string"}
+          },
+          "anyOf": [
+            {"required": ["request_id"]},
+            {"required": ["turn_id"]}
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["v", "type"],
+          "properties": {
+            "v": {"const": 1},
+            "type": {"const": "ping"},
+            "request_id": {"type": "string"}
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "event": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["type", "turn_id", "request_id", "workspace"],
+          "properties": {
+            "type": {"const": "turn.accepted"},
+            "turn_id": {"type": "string"},
+            "request_id": {"type": "string"},
+            "workspace": {"type": "string"}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["type", "turn_id", "session_id"],
+          "properties": {
+            "type": {"const": "turn.started"},
+            "turn_id": {"type": "string"},
+            "session_id": {"type": "string"},
+            "model": {"type": "string"},
+            "model_config": {"type": "string"}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["type", "turn_id", "text"],
+          "properties": {
+            "type": {"const": "assistant.delta"},
+            "turn_id": {"type": "string"},
+            "item_id": {"type": "string"},
+            "text": {"type": "string", "minLength": 1}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["type", "turn_id"],
+          "properties": {
+            "type": {"const": "assistant.message"},
+            "turn_id": {"type": "string"},
+            "item_id": {"type": "string"},
+            "text": {"type": "string"}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["type", "turn_id"],
+          "properties": {
+            "type": {"const": "assistant.aborted"},
+            "turn_id": {"type": "string"},
+            "item_id": {"type": "string"}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["type", "turn_id", "call_id", "name"],
+          "properties": {
+            "type": {"const": "tool.call"},
+            "turn_id": {"type": "string"},
+            "call_id": {"type": "string"},
+            "name": {"type": "string"},
+            "arguments": {"type": "string"}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["type", "turn_id", "call_id"],
+          "properties": {
+            "type": {"const": "tool.output"},
+            "turn_id": {"type": "string"},
+            "call_id": {"type": "string"},
+            "output": {"type": "string", "maxLength": 64000}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["type", "turn_id", "total_tokens"],
+          "properties": {
+            "type": {"const": "usage"},
+            "turn_id": {"type": "string"},
+            "input_tokens": {"type": "integer", "minimum": 0},
+            "output_tokens": {"type": "integer", "minimum": 0},
+            "total_tokens": {"type": "integer", "minimum": 0},
+            "context_window": {"type": "integer", "minimum": 0},
+            "remaining_context_tokens": {"type": "integer", "minimum": 0}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["type", "turn_id", "subtype"],
+          "properties": {
+            "type": {"const": "turn.completed"},
+            "turn_id": {"type": "string"},
+            "session_id": {"type": "string"},
+            "subtype": {"type": "string"},
+            "is_error": {"type": "boolean"},
+            "result": {"type": "string"},
+            "error": {"type": "string"},
+            "duration_ms": {"type": "integer", "minimum": 0},
+            "turn_count": {"type": "integer", "minimum": 0},
+            "tool_call_count": {"type": "integer", "minimum": 0},
+            "permission_denials": {
+              "type": "array",
+              "items": {"type": "string"}
+            }
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["type", "turn_id", "error"],
+          "properties": {
+            "type": {"const": "turn.failed"},
+            "turn_id": {"type": "string"},
+            "error": {"type": "string", "minLength": 1}
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "server": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["v", "type", "protocol_version", "daemon_version"],
+          "properties": {
+            "v": {"const": 1},
+            "type": {"const": "hello"},
+            "protocol_version": {"const": 1},
+            "daemon_version": {"type": "string"},
+            "latest_seq": {"type": "integer", "minimum": 0}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["v", "type", "seq", "event"],
+          "properties": {
+            "v": {"const": 1},
+            "type": {"const": "event"},
+            "seq": {"type": "integer", "minimum": 1},
+            "event": {"$ref": "#/$defs/event"}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["v", "type", "oldest_seq", "latest_seq", "reason"],
+          "properties": {
+            "v": {"const": 1},
+            "type": {"const": "reset"},
+            "oldest_seq": {"type": "integer", "minimum": 0},
+            "latest_seq": {"type": "integer", "minimum": 0},
+            "reason": {"type": "string"}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["v", "type", "code", "message"],
+          "properties": {
+            "v": {"const": 1},
+            "type": {"const": "error"},
+            "request_id": {"type": "string"},
+            "code": {"type": "string"},
+            "message": {"type": "string"}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["v", "type"],
+          "properties": {
+            "v": {"const": 1},
+            "type": {"const": "pong"},
+            "request_id": {"type": "string"}
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "chunk": {
+      "type": "object",
+      "required": ["v", "type", "chunk_id", "index", "count", "data"],
+      "properties": {
+        "v": {"const": 1},
+        "type": {"const": "chunk"},
+        "chunk_id": {"type": "string", "minLength": 1},
+        "index": {"type": "integer", "minimum": 0},
+        "count": {"type": "integer", "minimum": 1},
+        "data": {"type": "string", "contentEncoding": "base64"}
+      },
+      "additionalProperties": true
+    }
+  },
+  "oneOf": [
+    {"$ref": "#/$defs/client"},
+    {"$ref": "#/$defs/server"},
+    {"$ref": "#/$defs/chunk"}
+  ]
+}

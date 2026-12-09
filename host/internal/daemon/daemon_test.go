@@ -1,0 +1,270 @@
+//go:build unix
+
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/travisennis/cake-chrome/host/internal/protocol"
+)
+
+const normalCake = `#!/bin/sh
+set -eu
+cat > "${CAKE_CHROME_TEST_PROMPT:-/dev/null}"
+printf '%s\n' '{"type":"task_start","session_id":"11111111-1111-1111-1111-111111111111","task_id":"t1","model":"fake-model","model_config":"fake"}'
+printf '%s\n' '{"type":"message_delta","task_id":"t1","delta":"Hello ","id":"msg-1"}'
+printf '%s\n' '{"type":"message_delta","task_id":"t1","delta":"world","id":"msg-1"}'
+printf '%s\n' '{"type":"message","task_id":"t1","role":"assistant","content":"Hello world","id":"msg-1"}'
+printf '%s\n' '{"type":"turn_usage","task_id":"t1","usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12},"context_window":100,"remaining_context_tokens":90}'
+printf '%s\n' '{"type":"task_complete","task_id":"t1","session_id":"11111111-1111-1111-1111-111111111111","subtype":"success","is_error":false,"duration_ms":5,"turn_count":1,"tool_call_count":0,"result":"Hello world"}'
+`
+
+const stoppableCake = `#!/bin/sh
+set -eu
+trap 'printf "%s\n" "{\"type\":\"task_complete\",\"task_id\":\"t2\",\"session_id\":\"22222222-2222-2222-2222-222222222222\",\"subtype\":\"interrupted\",\"is_error\":true,\"error\":\"stopped by user\",\"duration_ms\":5,\"turn_count\":1}"; exit 130' INT
+cat >/dev/null
+printf '%s\n' '{"type":"task_start","session_id":"22222222-2222-2222-2222-222222222222","task_id":"t2"}'
+printf '%s\n' '{"type":"message_delta","task_id":"t2","delta":"Waiting","id":"msg-2"}'
+while :; do sleep 0.1; done
+`
+
+func TestTurnStreamsAndReplays(t *testing.T) {
+	root := t.TempDir()
+	promptFile := filepath.Join(root, "prompt.txt")
+	t.Setenv("CAKE_CHROME_TEST_PROMPT", promptFile)
+	binary := writeCake(t, root, normalCake)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	socket, wait := startDaemon(t, ctx, root, binary)
+
+	conn := dial(t, socket)
+	defer conn.Close()
+	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(uint64(0))})
+	hello := readServer(t, conn)
+	if hello.Type != "hello" || hello.ProtocolVersion != 1 {
+		t.Fatalf("unexpected hello: %+v", hello)
+	}
+	sendClient(t, conn, protocol.ClientMessage{
+		V:         1,
+		Type:      "prompt",
+		RequestID: "req-1",
+		Prompt:    "Summarize the page.",
+		Page: &protocol.Page{
+			URL:   "https://example.com/",
+			Title: "Example",
+			Text:  "This is the attached page.",
+		},
+	})
+
+	var lastSeq uint64
+	var deltas []string
+	var final string
+	var completed *protocol.Event
+	for completed == nil {
+		message := readServer(t, conn)
+		if message.Type == "error" {
+			t.Fatalf("server error: %+v", message)
+		}
+		if message.Type != "event" {
+			continue
+		}
+		if message.Seq <= lastSeq {
+			t.Fatalf("sequence did not advance: %d then %d", lastSeq, message.Seq)
+		}
+		lastSeq = message.Seq
+		event := message.Event
+		switch event.Type {
+		case "assistant.delta":
+			deltas = append(deltas, event.Text)
+		case "assistant.message":
+			final = event.Text
+		case "usage":
+			if event.TotalTokens == nil || *event.TotalTokens != 12 {
+				t.Fatalf("unexpected usage: %+v", event)
+			}
+		case "turn.completed":
+			copy := *event
+			completed = &copy
+		}
+	}
+	if strings.Join(deltas, "") != "Hello world" {
+		t.Fatalf("deltas = %q", deltas)
+	}
+	if final != "Hello world" {
+		t.Fatalf("final message = %q", final)
+	}
+	if completed.Subtype != "success" || completed.IsError {
+		t.Fatalf("unexpected completion: %+v", completed)
+	}
+	if completed.SessionID == "" {
+		t.Fatal("completion omitted the session id")
+	}
+	prompt, err := os.ReadFile(promptFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(prompt), "This is the attached page.") {
+		t.Fatalf("cake did not receive the page text:\n%s", prompt)
+	}
+
+	replay := dial(t, socket)
+	defer replay.Close()
+	sendClient(t, replay, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(uint64(0))})
+	replayed := 0
+	for {
+		message := readServer(t, replay)
+		if message.Type == "event" && message.Event.Type == "turn.completed" {
+			replayed = int(message.Seq)
+			break
+		}
+	}
+	if replayed != int(lastSeq) {
+		t.Fatalf("replay ended at %d, want %d", replayed, lastSeq)
+	}
+	cancel()
+	wait()
+}
+
+func TestStopInterruptsTurn(t *testing.T) {
+	root := t.TempDir()
+	binary := writeCake(t, root, stoppableCake)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	socket, wait := startDaemon(t, ctx, root, binary)
+
+	conn := dial(t, socket)
+	defer conn.Close()
+	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(uint64(0))})
+	readServer(t, conn)
+	sendClient(t, conn, protocol.ClientMessage{
+		V:         1,
+		Type:      "prompt",
+		RequestID: "req-stop",
+		Prompt:    "Wait until I stop you.",
+	})
+
+	var turnID string
+	var completed *protocol.Event
+	for completed == nil {
+		message := readServer(t, conn)
+		if message.Type != "event" {
+			if message.Type == "error" {
+				t.Fatalf("server error: %+v", message)
+			}
+			continue
+		}
+		switch message.Event.Type {
+		case "turn.accepted":
+			turnID = message.Event.TurnID
+		case "assistant.delta":
+			sendClient(t, conn, protocol.ClientMessage{
+				V:         1,
+				Type:      "stop",
+				RequestID: "req-stop",
+				TurnID:    turnID,
+			})
+		case "turn.completed":
+			copy := *message.Event
+			completed = &copy
+		}
+	}
+	if completed.Subtype != "interrupted" || !completed.IsError {
+		t.Fatalf("unexpected completion: %+v", completed)
+	}
+	cancel()
+	wait()
+}
+
+func startDaemon(t *testing.T, ctx context.Context, root, binary string) (string, func()) {
+	t.Helper()
+	socket := filepath.Join(root, "host.sock")
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(ctx, Options{
+			Root:    root,
+			Socket:  socket,
+			CakeBin: binary,
+			Version: "test",
+		})
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		conn, err := dialOnce(socket)
+		if err == nil {
+			_ = conn.Close()
+			return socket, func() {
+				select {
+				case err := <-done:
+					if err != nil {
+						t.Errorf("daemon: %v", err)
+					}
+				case <-time.After(5 * time.Second):
+					t.Error("daemon did not stop")
+				}
+			}
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatal("daemon did not start")
+	return "", nil
+}
+
+func writeCake(t *testing.T, root, script string) string {
+	t.Helper()
+	path := filepath.Join(root, "fake-cake")
+	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+type testClient struct {
+	net.Conn
+	decoder *json.Decoder
+}
+
+func dialOnce(socket string) (net.Conn, error) {
+	return net.DialTimeout("unix", socket, 250*time.Millisecond)
+}
+
+func dial(t *testing.T, socket string) *testClient {
+	t.Helper()
+	conn, err := dialOnce(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &testClient{Conn: conn, decoder: json.NewDecoder(conn)}
+}
+
+func sendClient(t *testing.T, conn *testClient, message protocol.ClientMessage) {
+	t.Helper()
+	if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.NewEncoder(conn).Encode(message); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readServer(t *testing.T, conn *testClient) protocol.ServerMessage {
+	t.Helper()
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var message protocol.ServerMessage
+	if err := conn.decoder.Decode(&message); err != nil {
+		t.Fatal(err)
+	}
+	return message
+}
+
+func ptr[T any](value T) *T {
+	return &value
+}

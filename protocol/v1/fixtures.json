@@ -1,0 +1,199 @@
+{
+  "protocol_version": 1,
+  "client": [
+    {
+      "v": 1,
+      "type": "hello",
+      "last_seq": 0
+    },
+    {
+      "v": 1,
+      "type": "prompt",
+      "request_id": "req-1",
+      "prompt": "Summarize this page for me.",
+      "page": {
+        "url": "https://example.com/",
+        "title": "Example Domain",
+        "text": "This domain is for use in illustrative examples.",
+        "selection": "illustrative examples"
+      }
+    },
+    {
+      "v": 1,
+      "type": "stop",
+      "request_id": "req-1",
+      "turn_id": "turn-1"
+    },
+    {
+      "v": 1,
+      "type": "ping",
+      "request_id": "ping-1"
+    }
+  ],
+  "server": [
+    {
+      "v": 1,
+      "type": "hello",
+      "protocol_version": 1,
+      "daemon_version": "dev",
+      "latest_seq": 0
+    },
+    {
+      "v": 1,
+      "type": "event",
+      "seq": 1,
+      "event": {
+        "type": "turn.accepted",
+        "turn_id": "turn-1",
+        "request_id": "req-1",
+        "workspace": "/Users/example/.local/state/cake-chrome/page-workspace"
+      }
+    },
+    {
+      "v": 1,
+      "type": "event",
+      "seq": 2,
+      "event": {
+        "type": "turn.started",
+        "turn_id": "turn-1",
+        "session_id": "7d444840-9dc0-11d1-b245-5ffdce74fad2",
+        "model": "deepseek-v4-flash",
+        "model_config": "deepseek-flash-max"
+      }
+    },
+    {
+      "v": 1,
+      "type": "event",
+      "seq": 3,
+      "event": {
+        "type": "assistant.delta",
+        "turn_id": "turn-1",
+        "item_id": "msg-1",
+        "text": "This page is an"
+      }
+    },
+    {
+      "v": 1,
+      "type": "event",
+      "seq": 4,
+      "event": {
+        "type": "assistant.message",
+        "turn_id": "turn-1",
+        "item_id": "msg-1",
+        "text": "This page is an illustrative example."
+      }
+    },
+    {
+      "v": 1,
+      "type": "event",
+      "seq": 5,
+      "event": {
+        "type": "usage",
+        "turn_id": "turn-1",
+        "input_tokens": 120,
+        "output_tokens": 8,
+        "total_tokens": 128,
+        "context_window": 128000,
+        "remaining_context_tokens": 127880
+      }
+    },
+    {
+      "v": 1,
+      "type": "event",
+      "seq": 6,
+      "event": {
+        "type": "turn.completed",
+        "turn_id": "turn-1",
+        "session_id": "7d444840-9dc0-11d1-b245-5ffdce74fad2",
+        "subtype": "success",
+        "duration_ms": 1450,
+        "turn_count": 1
+      }
+    },
+    {
+      "v": 1,
+      "type": "event",
+      "seq": 7,
+      "event": {
+        "type": "turn.completed",
+        "turn_id": "turn-2",
+        "session_id": "7d444840-9dc0-11d1-b245-5ffdce74fad2",
+        "subtype": "interrupted",
+        "is_error": true,
+        "error": "stopped by user"
+      }
+    },
+    {
+      "v": 1,
+      "type": "event",
+      "seq": 8,
+      "event": {
+        "type": "turn.failed",
+        "turn_id": "turn-3",
+        "error": "cake was not found"
+      }
+    },
+    {
+      "v": 1,
+      "type": "event",
+      "seq": 9,
+      "event": {
+        "type": "tool.call",
+        "turn_id": "turn-4",
+        "call_id": "call-1",
+        "name": "Read",
+        "arguments": "{\"path\":\"README.md\"}"
+      }
+    },
+    {
+      "v": 1,
+      "type": "event",
+      "seq": 10,
+      "event": {
+        "type": "tool.output",
+        "turn_id": "turn-4",
+        "call_id": "call-1",
+        "output": "# cake-chrome"
+      }
+    },
+    {
+      "v": 1,
+      "type": "event",
+      "seq": 11,
+      "event": {
+        "type": "assistant.aborted",
+        "turn_id": "turn-1",
+        "item_id": "msg-1"
+      }
+    },
+    {
+      "v": 1,
+      "type": "reset",
+      "oldest_seq": 100,
+      "latest_seq": 120,
+      "reason": "history_expired"
+    },
+    {
+      "v": 1,
+      "type": "error",
+      "request_id": "req-1",
+      "code": "busy",
+      "message": "a turn is already running"
+    },
+    {
+      "v": 1,
+      "type": "pong",
+      "request_id": "ping-1"
+    }
+  ],
+  "chunks": [
+    {
+      "v": 1,
+      "type": "chunk",
+      "chunk_id": "chunk-1",
+      "index": 0,
+      "count": 2,
+      "data": "eyJ2IjoxfQ=="
+    }
+  ]
+}
