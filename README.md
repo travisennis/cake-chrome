@@ -82,6 +82,7 @@ that exports them, or set them in launchd, before asking a page question.
 | `host/internal/protocol/` | Protocol v1 Go types and tests. |
 | `protocol/v1/` | Schema, fixtures, and the wire contract. |
 | `docs/design.md` | Process model, security boundaries, and phase plan. |
+| `docs/extension-development.md` | Repeatable Chrome for Testing and side-panel smoke workflow. |
 | `packaging/` | Manual native-messaging manifest for P0. |
 
 ## Security

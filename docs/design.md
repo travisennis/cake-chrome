@@ -81,6 +81,11 @@ The host resolves `cake` from `CAKE_BIN`, then common install locations, then
 prompt includes the user's request and, when attached, a JSON object containing
 the URL, title, page text, and selection.
 
+The host inherits Chrome's environment. A browser launched from Finder receives
+the launchd environment, not shell exports, so provider variables named in
+`settings.toml` must be present there (or Chrome must be started from a shell
+that exports them). `CAKE_BIN` selects Cake itself.
+
 The daemon starts one turn at a time and rejects a second prompt with `busy`.
 Stop sends SIGINT to the Cake process group so child tools also stop. After five
 seconds the daemon sends SIGKILL. Cake's own interrupt path should emit a

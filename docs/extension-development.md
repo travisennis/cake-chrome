@@ -1,0 +1,82 @@
+# Extension development
+
+The extension has no build step, but a real side-panel smoke test needs a
+Chromium browser, an unpacked extension, and a native-messaging host. Keep that
+work in a disposable profile; do not load development builds into the desktop
+profile.
+
+## Chrome for Testing
+
+Branded Google Chrome ignores `--load-extension` and
+`--disable-extensions-except`. Use Chrome for Testing:
+
+```sh
+npx --yes @puppeteer/browsers install chrome@stable --path .smoke/browsers
+```
+
+The `.smoke/` directory is ignored. The binary path is printed by the installer;
+set `CHROME_FOR_TESTING` to it in the commands below.
+
+## Profile and native manifest
+
+Use a throwaway profile and put the normal manifest in the profile-local
+directory:
+
+```text
+<user-data-dir>/NativeMessagingHosts/com.travisennis.cake_chrome.json
+```
+
+Chrome reads that directory in addition to the desktop-profile location. The
+`allowed_origins` entry must name the exact unpacked extension ID. Chrome picks
+the ID from the extension path, so it is stable for a given checkout.
+
+Launch with:
+
+```sh
+"$CHROME_FOR_TESTING" \
+  --user-data-dir="$PWD/.smoke/profile" \
+  --load-extension="$PWD/dist/extension" \
+  --disable-extensions-except="$PWD/dist/extension" \
+  --remote-debugging-port=9333 \
+  --remote-debugging-address=127.0.0.1 \
+  --remote-allow-origins='*' \
+  --enable-unsafe-extension-debugging \
+  --no-first-run --no-default-browser-check
+```
+
+`--enable-unsafe-extension-debugging` is required before Chrome exposes
+extension service workers to the DevTools protocol.
+
+## Driving the action and panel
+
+Use the browser WebSocket from `http://127.0.0.1:9333/json/version`.
+
+1. Find the test tab in `Target.getTargets` with
+   `filter: [{type: "tab", exclude: false}]`. `Extensions.triggerAction` wants
+   the tab target ID, not the page target ID.
+2. Call `Extensions.triggerAction` with the extension ID and that tab target ID.
+   This is the toolbar action click. With `action.onClicked` opening the panel,
+   Chrome grants `activeTab` for that tab.
+3. Wait for a page target whose URL ends in `/panel.html`; that is the side
+   panel. Evaluate its DOM to click **Attach current page**, fill the prompt,
+   click **Ask Cake**, and click **Stop**.
+4. To load a changed extension without restarting Chrome, call
+   `Extensions.loadUnpacked` with the absolute `dist/extension` path. If Chrome
+   disables the extension after files were replaced, restart from a fresh
+   profile instead.
+
+Do not use `openPanelOnActionClick`; Chrome skips the `activeTab` grant when an
+action click only toggles the panel, so **Attach** cannot read the page. See the
+project `AGENTS.md` rule.
+
+## Environment
+
+Run the browser outside Cake's own sandbox. On macOS, Chrome fails under the
+agent sandbox at `bootstrap_check_in ... MachPortRendezvousServer`; launch the
+same command from a normal terminal, or through a small background
+LaunchServices helper app.
+
+Chrome inherits the launchd environment when it is started from Finder or
+LaunchServices. Provider variables named in Cake's `settings.toml` must be
+exported to that environment, or the page question fails with a missing
+environment-variable error. `CAKE_BIN` selects the Cake binary.

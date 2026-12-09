@@ -1,6 +1,7 @@
 /dist/
 /bin/
 /node_modules/
+.smoke/
 .DS_Store
 .env
 *.log
