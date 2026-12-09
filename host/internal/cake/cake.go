@@ -174,14 +174,14 @@ func (t *Turn) Wait(emit func(protocol.Event)) Result {
 
 func (t *Turn) Stop() {
 	t.stopOnce.Do(func() {
+		pid := t.cmd.Process.Pid
 		t.stopMu.Lock()
 		t.stopped = true
-		t.stopMu.Unlock()
-		pid := t.cmd.Process.Pid
-		_ = syscall.Kill(-pid, syscall.SIGINT)
 		t.kill = time.AfterFunc(stopGrace, func() {
 			_ = syscall.Kill(-pid, syscall.SIGKILL)
 		})
+		t.stopMu.Unlock()
+		_ = syscall.Kill(-pid, syscall.SIGINT)
 	})
 }
 
