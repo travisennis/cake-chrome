@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"strings"
 
 	"github.com/travisennis/cake-chrome/host/internal/config"
 	"github.com/travisennis/cake-chrome/host/internal/daemon"
@@ -25,14 +26,18 @@ Usage:
   cake-chrome-host doctor [--json] Check Cake, the host, and native manifests
   cake-chrome-host version         Print the build identity
 
-Running with no arguments is the same as "native". Chrome starts the host that
-way; the extension is the only expected client. The host is Unix-only.
+Running with no arguments is the same as "native". Chrome starts the host with
+the extension origin as its only argument; the extension is the only expected
+client. The host is Unix-only.
 `
 
 func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	log.SetOutput(stderr)
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
 	if len(args) == 0 {
+		return runNative(stdin, stdout, stderr)
+	}
+	if len(args) == 1 && isChromeOrigin(args[0]) {
 		return runNative(stdin, stdout, stderr)
 	}
 	switch args[0] {
@@ -52,6 +57,10 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "cake-chrome-host: unknown command %q\n\n%s", args[0], usage)
 		return 2
 	}
+}
+
+func isChromeOrigin(arg string) bool {
+	return strings.HasPrefix(arg, "chrome-extension://") && strings.HasSuffix(arg, "/")
 }
 
 func runNative(stdin io.Reader, stdout, stderr io.Writer) int {
