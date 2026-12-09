@@ -68,6 +68,18 @@ func TestHelloSequenceZero(t *testing.T) {
 	}
 }
 
+func TestResetSequenceZero(t *testing.T) {
+	raw, err := json.Marshal(ResetMessage(0, 0, "empty"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"oldest_seq", "latest_seq"} {
+		if !containsJSONField(t, raw, field) {
+			t.Fatalf("reset lost %s: 0", field)
+		}
+	}
+}
+
 func roundTrip(t *testing.T, raw json.RawMessage, target any) {
 	t.Helper()
 	if err := json.Unmarshal(raw, target); err != nil {

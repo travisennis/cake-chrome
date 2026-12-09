@@ -54,7 +54,7 @@ type ServerMessage struct {
 	RequestID       string  `json:"request_id,omitempty"`
 	Code            string  `json:"code,omitempty"`
 	Message         string  `json:"message,omitempty"`
-	OldestSeq       uint64  `json:"oldest_seq,omitempty"`
+	OldestSeq       *uint64 `json:"oldest_seq,omitempty"`
 	Reason          string  `json:"reason,omitempty"`
 }
 
@@ -123,7 +123,7 @@ func ResetMessage(oldest, latest uint64, reason string) ServerMessage {
 	return ServerMessage{
 		V:         Version,
 		Type:      "reset",
-		OldestSeq: oldest,
+		OldestSeq: &oldest,
 		LatestSeq: &latest,
 		Reason:    reason,
 	}
