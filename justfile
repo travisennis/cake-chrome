@@ -52,3 +52,7 @@ doctor: build
 # Requires a normal terminal and the provider environment Cake needs.
 smoke: build
     node scripts/smoke-chrome.mjs
+
+# Same Chrome smoke against the freshly built ~/bin host. Not part of CI.
+smoke-installed: build install
+    CAKE_CHROME_SMOKE_INSTALLED=1 node scripts/smoke-chrome.mjs

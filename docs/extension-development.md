@@ -11,11 +11,22 @@ the approval card appears, **Allow once** is sent, and the project turn
 completes. It verifies the fixture phrase, the resume command, `Stopped.`,
 `Allowed once`, and that the smoke daemon has no active Cake child afterward.
 
+`just smoke-installed` runs `just install` first and repeats the same checks
+against `~/bin/cake-chrome-host`. It uses the same disposable profile and
+temporary state/config directories, and additionally verifies that the native
+manifest, daemon, and approval hook point at the installed host. Only the page
+turn calls a model; the project turn uses the fake project Cake. The temporary
+config links the real `cake/settings.toml` so page mode sees the user's model
+and provider choices while the approval hook stays isolated.
+
 Run it from a normal terminal outside Cake's sandbox with the provider
 environment exported. It is not part of `just ci`. On failure it leaves
 `.smoke/state` for debugging; `.smoke/smoke.log` and `.smoke/chrome.log` hold
 the run output. `CHROME_FOR_TESTING` selects an existing browser, `CAKE_BIN`
 selects Cake, and `CAKE_CHROME_SMOKE_PHRASE` overrides the fixture phrase.
+`CAKE_CHROME_SMOKE_HOST_BIN` overrides the host binary; `just smoke-installed`
+sets `CAKE_CHROME_SMOKE_INSTALLED=1`, which selects
+`~/bin/cake-chrome-host`.
 
 ## Manual workflow
 

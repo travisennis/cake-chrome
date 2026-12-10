@@ -15,6 +15,7 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import {createServer} from "node:http";
@@ -31,7 +32,8 @@ const projectDir = join(smokeDir, "project");
 const wrapperPath = join(smokeDir, "cake-wrapper");
 const browsersDir = join(smokeDir, "browsers");
 const extensionDir = join(root, "dist", "extension");
-const hostBin = join(root, "dist", "cake-chrome-host");
+const installedMode = process.env.CAKE_CHROME_SMOKE_INSTALLED === "1";
+const hostBin = resolveHostBin();
 const chromeLogPath = join(smokeDir, "chrome.log");
 const smokeLogPath = join(smokeDir, "smoke.log");
 const resultPath = join(smokeDir, "smoke-result.json");
@@ -48,6 +50,21 @@ let cdp;
 let server;
 let chromeLogFd;
 let success = false;
+
+function resolveHostBin() {
+  const explicit = process.env.CAKE_CHROME_SMOKE_HOST_BIN;
+  if (explicit) {
+    return resolve(explicit);
+  }
+  if (installedMode) {
+    const home = process.env.HOME || "";
+    if (!home) {
+      throw new Error("CAKE_CHROME_SMOKE_INSTALLED needs HOME to locate ~/bin/cake-chrome-host");
+    }
+    return join(home, "bin", "cake-chrome-host");
+  }
+  return join(root, "dist", "cake-chrome-host");
+}
 
 function note(message) {
   const text = String(message);
@@ -261,7 +278,27 @@ async function prepare() {
   rmSync(projectDir, {recursive: true, force: true, maxRetries: 3, retryDelay: 100});
   mkdirSync(profileDir, {recursive: true});
   mkdirSync(stateDir, {recursive: true});
+  mkdirSync(join(configDir, "cake"), {recursive: true});
+  linkGlobalCakeSettings();
   rmSync(smokeLogPath, {force: true});
+}
+
+function linkGlobalCakeSettings() {
+  const home = process.env.HOME || "";
+  const base = process.env.XDG_CONFIG_HOME || (home && join(home, ".config"));
+  if (!base) {
+    note("Cake settings: HOME is unset; page mode has no global settings");
+    return;
+  }
+  const source = join(base, "cake", "settings.toml");
+  if (!existsSync(source)) {
+    note(`Cake settings: ${source} was not found; page mode will fail without a model`);
+    return;
+  }
+  const target = join(configDir, "cake", "settings.toml");
+  rmSync(target, {force: true});
+  symlinkSync(source, target);
+  note(`Cake settings: linked ${source}`);
 }
 
 function serveFixture() {
@@ -306,10 +343,9 @@ function writeNativeManifest(extensionId) {
     type: "stdio",
     allowed_origins: [`chrome-extension://${extensionId}/`],
   };
-  writeFileSync(
-    join(manifestDir, "com.travisennis.cake_chrome.json"),
-    `${JSON.stringify(manifest, null, 2)}\n`,
-  );
+  const manifestPath = join(manifestDir, "com.travisennis.cake_chrome.json");
+  writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+  return {path: manifestPath, host: manifest.path};
 }
 
 function launchChrome(chromePath, cakeBin, extraEnv = {}) {
@@ -588,11 +624,14 @@ async function runProjectApprovalSmoke(evaluate, statusText, transcriptText, pan
 
 async function runSmoke() {
   if (!isExecutable(hostBin)) {
-    throw new Error(`missing host binary: ${hostBin}; run \`just build\``);
+    const hint = installedMode ? "just install" : "just build";
+    throw new Error(`missing host binary: ${hostBin}; run \`${hint}\``);
   }
   if (!existsSync(join(extensionDir, "manifest.json"))) {
     throw new Error(`missing built extension: ${extensionDir}; run \`just build\``);
   }
+  note(`Smoke mode: ${installedMode ? "installed host" : "dist host"}`);
+  note(`Host: ${realpathSync(hostBin)}`);
   const cakeBin = resolveCake();
   if (!cakeBin) {
     throw new Error("cake was not found; set CAKE_BIN or add cake to PATH");
@@ -604,15 +643,23 @@ async function runSmoke() {
     stdio: "pipe",
   });
   note(`Project workspace: ${project.project}`);
-  execFileSync(hostBin, ["approval", "install"], {
-    env: {
-      ...process.env,
-      CAKE_CHROME_HOST_BIN: realpathSync(hostBin),
-      XDG_CONFIG_HOME: configDir,
-    },
-    stdio: "pipe",
-  });
-  note(`Approval hook: ${join(configDir, "cake", "hooks.json")}`);
+  const approvalEnv = {
+    ...process.env,
+    CAKE_CHROME_HOST_BIN: realpathSync(hostBin),
+    XDG_CONFIG_HOME: configDir,
+  };
+  execFileSync(hostBin, ["approval", "install"], {env: approvalEnv, stdio: "pipe"});
+  const approvalStatus = JSON.parse(execFileSync(hostBin, ["approval", "status", "--json"], {
+    env: approvalEnv,
+    encoding: "utf8",
+  }));
+  if (!approvalStatus.installed || !approvalStatus.matches_current) {
+    throw new Error(`approval hook is not current after install: ${approvalStatus.path}`);
+  }
+  if (!String(approvalStatus.command || "").includes(realpathSync(hostBin))) {
+    throw new Error(`approval hook does not target ${realpathSync(hostBin)}`);
+  }
+  note(`Approval hook: ${approvalStatus.path} (installed)`);
 
   const chromePath = await ensureChrome();
   note(`Chrome for Testing: ${chromePath}`);
@@ -630,7 +677,8 @@ async function runSmoke() {
 
   const extensionId = await discoverExtensionId();
   note(`Extension ID: ${extensionId}`);
-  writeNativeManifest(extensionId);
+  const nativeManifest = writeNativeManifest(extensionId);
+  note(`Native manifest: ${nativeManifest.path} -> ${nativeManifest.host}`);
 
   await cdp.send("Target.createTarget", {
     url: pageUrl,
@@ -792,6 +840,11 @@ async function runSmoke() {
   if (!Number.isInteger(hostPid) || !isAlive(hostPid)) {
     throw new Error("the smoke daemon is not running after Stop");
   }
+  const expectedHost = realpathSync(hostBin);
+  const hostCommand = commandFor(hostPid);
+  if (!hostCommand.includes(expectedHost) && !hostCommand.includes(hostBin)) {
+    throw new Error(`smoke daemon is not the expected host: ${hostCommand || `pid ${hostPid}`}`);
+  }
   await waitFor("no active Cake child", async () => {
     return childPids(hostPid).length === 0;
   }, 5_000);
@@ -803,12 +856,16 @@ async function runSmoke() {
     stopped: true,
     approvalCard,
     extensionId,
+    hostMode: installedMode ? "installed" : "dist",
+    hostBin: expectedHost,
+    nativeManifest: nativeManifest.path,
+    approvalHook: approvalStatus.path,
     daemonPid: hostPid,
     completedAt: new Date().toISOString(),
   };
   writeFileSync(resultPath, `${JSON.stringify(result, null, 2)}\n`);
   success = true;
-  note("PASS: page question, Stop, and project approval completed");
+  note(`PASS: ${installedMode ? "installed" : "dist"} host page question, Stop, and project approval completed`);
 }
 
 function childPids(pid) {
@@ -841,6 +898,9 @@ async function cleanup() {
     if (!exited && chrome.pid) {
       await killAndWait(chrome.pid, "Chrome for Testing");
     }
+  }
+  for (const pid of stopPreviousChrome()) {
+    await killAndWait(pid, "Chrome for Testing");
   }
   if (server) {
     try {

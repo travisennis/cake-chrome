@@ -72,6 +72,7 @@ just ci
 just install-qa     # offline manifest QA with a temporary HOME
 just doctor
 just smoke          # real Chrome + model smoke; not run by CI
+just smoke-installed # same smoke against ~/bin; not run by CI
 just install        # builds into ~/bin; not run by CI
 
 cake-chrome-host workspace list [--json]
@@ -88,8 +89,11 @@ cake-chrome-host doctor [--json] [--extension-id ID]
 `just smoke` is the explicit end-to-end developer check. It downloads Chrome
 for Testing, launches a throwaway profile, asks a real model, and exercises a
 fake project approval turn; run it from a normal terminal because Chrome cannot
-start inside Cake's sandbox. Unit and integration tests in `just ci` use the
-fake Cake binary and never call a model.
+start inside Cake's sandbox. `just smoke-installed` builds and installs the host
+into `~/bin` first, then runs the same turn flow against that installed host
+with a temporary state/config directory. Only the page turn calls a model;
+the project turn uses the fake project Cake. Unit and integration tests in
+`just ci` use the fake Cake binary and never call a model.
 
 ## Workflow
 

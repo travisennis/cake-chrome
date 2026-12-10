@@ -80,7 +80,10 @@ launchd environment.
 `HOME`, installs the built host and a fixed extension ID, and verifies the
 first install, an idempotent repeat, browser scoping, an origin mismatch, a
 stale host path, and both uninstall paths. It starts no browser and makes no
-model calls.
+model calls. `just smoke-installed` is the real-browser counterpart for an
+installed host: it installs the host into `~/bin`, launches Chrome for Testing
+with a disposable profile, and drives a page question, Stop, and project
+approval. Only the page turn calls a model; the project turn uses a fake Cake.
 
 For a disposable Chrome profile, Chrome reads manifests from
 `<user-data-dir>/NativeMessagingHosts/`; the CLI targets the browser's normal

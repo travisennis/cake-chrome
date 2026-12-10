@@ -58,7 +58,9 @@ environment Chrome inherits when Chrome is launched from Finder.
 For an isolated Chrome for Testing or other disposable profile, Chrome reads
 manifests from `<user-data-dir>/NativeMessagingHosts/` instead. The install
 command targets a browser's normal profile directory, so use the template or
-the smoke script for a throwaway profile. `just smoke` does this automatically.
+the smoke script for a throwaway profile. `just smoke` does this automatically;
+`just smoke-installed` runs `just install` first and repeats the checks against
+`~/bin/cake-chrome-host`.
 The template remains useful for a custom path:
 
 ```sh

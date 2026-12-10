@@ -86,6 +86,7 @@ just ci
 just install-qa
 just doctor
 just smoke
+just smoke-installed
 
 cake-chrome-host install --extension-id ID [--browser chrome]
 cake-chrome-host uninstall [--browser chrome]
@@ -125,6 +126,13 @@ card. It downloads Chrome for Testing into `.smoke/browsers`, uses a throwaway
 profile and profile-local native manifest, and therefore needs a normal terminal
 plus the provider environment Cake needs. It is intentionally not part of
 `just ci`.
+
+`just smoke-installed` builds and installs the host into `~/bin`, then repeats
+the same page-question, Stop, and approval checks against that installed host.
+It still uses a throwaway Chrome profile and temporary state/config directories,
+links the real Cake settings for the page-mode model, and verifies that the
+native manifest, daemon, and approval hook point at the installed binary. Only
+the page turn calls a model.
 
 ## Try it
 
@@ -190,7 +198,7 @@ if the two differ.
 | `protocol/v1/` | Schema, fixtures, and the wire contract. |
 | `docs/design.md` | Process model, security boundaries, and phase plan. |
 | `docs/extension-development.md` | Repeatable Chrome for Testing and side-panel smoke workflow. |
-| `scripts/smoke-chrome.mjs` | Automated `just smoke` driver for page question, Stop, and approval checks. |
+| `scripts/smoke-chrome.mjs` | Automated `just smoke` and `just smoke-installed` driver for page question, Stop, and approval checks. |
 | `packaging/` | Native-messaging manifest installer documentation and template. |
 
 ## Security
