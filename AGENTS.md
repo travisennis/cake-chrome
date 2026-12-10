@@ -45,11 +45,14 @@ just check
 just build
 just ci
 just doctor
+just smoke          # real Chrome + model smoke; not run by CI
 just install        # builds into ~/bin; not run by CI
 ```
 
-Tests must not require Chrome, a network call, or a model invocation. Use the
-fake Cake binary in the daemon tests for subprocess behavior.
+`just smoke` is the explicit end-to-end developer check. It downloads Chrome
+for Testing, launches a throwaway profile, and asks a real model; run it from a
+normal terminal because Chrome cannot start inside Cake's sandbox. Unit and
+integration tests in `just ci` use the fake Cake binary and never call a model.
 
 ## Workflow
 

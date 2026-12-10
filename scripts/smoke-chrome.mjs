@@ -1,0 +1,792 @@
+#!/usr/bin/env node
+// Real Chrome for Testing smoke for the side panel. This is deliberately not
+// part of `just ci`: it downloads a browser, launches a GUI Chrome, and asks a
+// real model a question. Run it from a normal terminal, not inside Cake's
+// sandbox, and export the provider variables Cake needs first.
+import {execFileSync, spawn, spawnSync} from "node:child_process";
+import {createHash} from "node:crypto";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import {createServer} from "node:http";
+import {dirname, join, resolve} from "node:path";
+import {setTimeout as delay} from "node:timers/promises";
+import {fileURLToPath} from "node:url";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const smokeDir = resolve(process.env.CAKE_CHROME_SMOKE_DIR || join(root, ".smoke"));
+const profileDir = join(smokeDir, "profile");
+const stateDir = join(smokeDir, "state");
+const browsersDir = join(smokeDir, "browsers");
+const extensionDir = join(root, "dist", "extension");
+const hostBin = join(root, "dist", "cake-chrome-host");
+const chromeLogPath = join(smokeDir, "chrome.log");
+const smokeLogPath = join(smokeDir, "smoke.log");
+const resultPath = join(smokeDir, "smoke-result.json");
+const phrase = process.env.CAKE_CHROME_SMOKE_PHRASE || "walnut-orbit-42";
+const question =
+  "What is the verification phrase on this page? Answer with just the phrase.";
+const longQuestion =
+  "Write a detailed 1000-word explanation of how TCP congestion control works. " +
+  "Do not stop after one sentence.";
+
+const output = [];
+let chrome;
+let cdp;
+let server;
+let chromeLogFd;
+let success = false;
+
+function note(message) {
+  const text = String(message);
+  output.push(text);
+  console.log(text);
+}
+
+function writeSmokeLog() {
+  mkdirSync(smokeDir, {recursive: true});
+  writeFileSync(smokeLogPath, `${output.join("\n")}\n`);
+}
+
+function tail(path, count = 30) {
+  try {
+    return readFileSync(path, "utf8").split("\n").slice(-count).join("\n");
+  } catch {
+    return "";
+  }
+}
+
+function isExecutable(path) {
+  try {
+    const info = statSync(path);
+    return info.isFile() && (info.mode & 0o111) !== 0;
+  } catch {
+    return false;
+  }
+}
+
+function findExecutable(name, candidates = []) {
+  for (const candidate of candidates) {
+    if (candidate && isExecutable(candidate)) {
+      return realpathSync(candidate);
+    }
+  }
+  try {
+    const path = execFileSync("which", [name], {encoding: "utf8"}).trim();
+    return path && isExecutable(path) ? realpathSync(path) : null;
+  } catch {
+    return null;
+  }
+}
+
+function findChromeIn(directory) {
+  if (!existsSync(directory)) {
+    return null;
+  }
+  const found = [];
+  const walk = (current) => {
+    let entries;
+    try {
+      entries = readdirSync(current, {withFileTypes: true});
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const path = join(current, entry.name);
+      if (entry.isDirectory()) {
+        walk(path);
+      } else if (entry.isFile() && isExecutable(path)) {
+        if (entry.name === "Google Chrome for Testing" || entry.name === "chrome") {
+          found.push(path);
+        }
+      }
+    }
+  };
+  walk(directory);
+  found.sort((left, right) => statSync(right).mtimeMs - statSync(left).mtimeMs);
+  return found[0] || null;
+}
+
+async function ensureChrome() {
+  if (process.env.CHROME_FOR_TESTING) {
+    if (!isExecutable(process.env.CHROME_FOR_TESTING)) {
+      throw new Error(`CHROME_FOR_TESTING is not executable: ${process.env.CHROME_FOR_TESTING}`);
+    }
+    return realpathSync(process.env.CHROME_FOR_TESTING);
+  }
+  const installed = findChromeIn(browsersDir);
+  if (installed) {
+    return realpathSync(installed);
+  }
+  if (process.env.CAKE_CHROME_SMOKE_NO_DOWNLOAD === "1") {
+    throw new Error(
+      `Chrome for Testing was not found under ${browsersDir}; unset CAKE_CHROME_SMOKE_NO_DOWNLOAD or set CHROME_FOR_TESTING`,
+    );
+  }
+  note("Installing Chrome for Testing (one-time; this can take a minute)…");
+  const result = spawnSync(
+    "npx",
+    ["--yes", "@puppeteer/browsers", "install", "chrome@stable", "--path", browsersDir],
+    {stdio: "inherit"},
+  );
+  if (result.status !== 0) {
+    throw new Error(`Chrome for Testing install failed with exit ${result.status}`);
+  }
+  const downloaded = findChromeIn(browsersDir);
+  if (!downloaded) {
+    throw new Error(`Chrome for Testing was installed but no executable was found under ${browsersDir}`);
+  }
+  return realpathSync(downloaded);
+}
+
+function resolveCake() {
+  const home = process.env.HOME || "";
+  return findExecutable("cake", [
+    process.env.CAKE_BIN,
+    home && join(home, "bin", "cake"),
+    "/opt/homebrew/bin/cake",
+    "/usr/local/bin/cake",
+    "/usr/bin/cake",
+  ]);
+}
+
+function unpackedExtensionId(extension) {
+  const absolute = realpathSync(extension);
+  const digest = createHash("sha256").update(absolute).digest("hex").slice(0, 32);
+  return [...digest].map((digit) => String.fromCharCode(97 + Number.parseInt(digit, 16))).join("");
+}
+
+function commandFor(pid) {
+  try {
+    return execFileSync("ps", ["-p", String(pid), "-o", "command="], {encoding: "utf8"}).trim();
+  } catch {
+    return "";
+  }
+}
+
+function isAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === "EPERM";
+  }
+}
+
+async function killAndWait(pid, label) {
+  if (!isAlive(pid)) {
+    return;
+  }
+  try {
+    process.kill(pid, "SIGTERM");
+  } catch {
+    return;
+  }
+  const deadline = Date.now() + 3_000;
+  while (Date.now() < deadline && isAlive(pid)) {
+    await delay(100);
+  }
+  if (isAlive(pid)) {
+    note(`${label} ${pid} did not stop; sending SIGKILL`);
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // It exited between the check and the signal.
+    }
+  }
+}
+
+function stopPreviousChrome() {
+  let listing = "";
+  try {
+    listing = execFileSync("ps", ["-axo", "pid=,command="], {encoding: "utf8", maxBuffer: 16 << 20});
+  } catch {
+    return [];
+  }
+  const pids = [];
+  for (const line of listing.split("\n")) {
+    const match = line.match(/^\s*(\d+)\s+(.*)$/);
+    if (!match) {
+      continue;
+    }
+    if (match[2].includes(`--user-data-dir=${profileDir}`)) {
+      pids.push(Number(match[1]));
+    }
+  }
+  return pids;
+}
+
+async function stopPreviousSmokeProcesses() {
+  for (const pid of stopPreviousChrome()) {
+    await killAndWait(pid, "previous Chrome for Testing");
+  }
+  await stopPreviousDaemon();
+}
+
+async function stopPreviousDaemon() {
+  const pidPath = join(stateDir, "host.pid");
+  if (!existsSync(pidPath)) {
+    return;
+  }
+  const pid = Number(readFileSync(pidPath, "utf8").trim());
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return;
+  }
+  const command = commandFor(pid);
+  if (!command.includes("cake-chrome-host") || !command.includes("daemon")) {
+    return;
+  }
+  await killAndWait(pid, "previous cake-chrome daemon");
+}
+
+async function prepare() {
+  mkdirSync(smokeDir, {recursive: true});
+  rmSync(resultPath, {force: true});
+  await stopPreviousSmokeProcesses();
+  rmSync(profileDir, {recursive: true, force: true, maxRetries: 3, retryDelay: 100});
+  rmSync(stateDir, {recursive: true, force: true, maxRetries: 3, retryDelay: 100});
+  mkdirSync(profileDir, {recursive: true});
+  mkdirSync(stateDir, {recursive: true});
+  rmSync(smokeLogPath, {force: true});
+}
+
+function serveFixture() {
+  server = createServer((request, response) => {
+    if (request.url !== "/" && request.url !== "/index.html") {
+      response.writeHead(404, {"content-type": "text/plain"});
+      response.end("not found");
+      return;
+    }
+    response.writeHead(200, {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store",
+    });
+    response.end(`<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8"><title>Cake Chrome Smoke</title></head>
+  <body>
+    <main>
+      <h1>Cake Chrome smoke fixture</h1>
+      <p>The verification phrase is <strong>${phrase}</strong>.</p>
+      <p>This page is served by scripts/smoke-chrome.mjs for the side-panel test.</p>
+    </main>
+  </body>
+</html>`);
+  });
+  return new Promise((resolvePromise, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      resolvePromise(`http://127.0.0.1:${address.port}/`);
+    });
+  });
+}
+
+function writeNativeManifest(extensionId) {
+  const manifestDir = join(profileDir, "NativeMessagingHosts");
+  mkdirSync(manifestDir, {recursive: true});
+  const manifest = {
+    name: "com.travisennis.cake_chrome",
+    description: "Cake Chrome native host",
+    path: realpathSync(hostBin),
+    type: "stdio",
+    allowed_origins: [`chrome-extension://${extensionId}/`],
+  };
+  writeFileSync(
+    join(manifestDir, "com.travisennis.cake_chrome.json"),
+    `${JSON.stringify(manifest, null, 2)}\n`,
+  );
+}
+
+function launchChrome(chromePath, cakeBin) {
+  chromeLogFd = openSync(chromeLogPath, "w");
+  const args = [
+    `--user-data-dir=${profileDir}`,
+    `--load-extension=${realpathSync(extensionDir)}`,
+    `--disable-extensions-except=${realpathSync(extensionDir)}`,
+    "--remote-debugging-port=0",
+    "--remote-debugging-address=127.0.0.1",
+    "--remote-allow-origins=*",
+    "--enable-unsafe-extension-debugging",
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--window-size=1100,850",
+    "about:blank",
+  ];
+  const env = {...process.env, CAKE_CHROME_STATE_DIR: stateDir};
+  if (cakeBin) {
+    env.CAKE_BIN = cakeBin;
+  }
+  chrome = spawn(chromePath, args, {
+    env,
+    stdio: ["ignore", chromeLogFd, chromeLogFd],
+  });
+  chrome.once("exit", (code, signal) => {
+    if (!success) {
+      note(`Chrome exited (code=${code}, signal=${signal || "none"}).`);
+    }
+  });
+}
+
+async function waitForDevTools() {
+  const activePort = join(profileDir, "DevToolsActivePort");
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    if (existsSync(activePort)) {
+      const lines = readFileSync(activePort, "utf8").trim().split("\n");
+      if (lines.length >= 2 && lines[0] && lines[1]) {
+        return `ws://127.0.0.1:${lines[0]}${lines[1]}`;
+      }
+    }
+    if (chrome.exitCode !== null || chrome.signalCode !== null) {
+      throw new Error(
+        `Chrome exited before opening DevTools. Run \`just smoke\` from a normal terminal, not inside Cake's sandbox.\n${tail(chromeLogPath)}`,
+      );
+    }
+    await delay(100);
+  }
+  throw new Error(
+    `Chrome did not open DevTools at ${activePort}. Run \`just smoke\` from a normal terminal, not inside Cake's sandbox.\n${tail(chromeLogPath)}`,
+  );
+}
+
+class CDP {
+  constructor(url) {
+    this.url = url;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.socket = null;
+  }
+
+  connect(timeout = 10_000) {
+    return new Promise((resolvePromise, reject) => {
+      const timer = setTimeout(() => reject(new Error(`Timed out connecting to ${this.url}`)), timeout);
+      const socket = new WebSocket(this.url);
+      this.socket = socket;
+      socket.addEventListener("open", () => {
+        clearTimeout(timer);
+        resolvePromise();
+      });
+      socket.addEventListener("message", (event) => this.receive(event.data));
+      socket.addEventListener("error", () => {
+        clearTimeout(timer);
+        reject(new Error(`WebSocket error connecting to ${this.url}`));
+      });
+      socket.addEventListener("close", () => {
+        clearTimeout(timer);
+        for (const {reject: rejectPending} of this.pending.values()) {
+          rejectPending(new Error("CDP connection closed"));
+        }
+        this.pending.clear();
+      });
+    });
+  }
+
+  receive(data) {
+    let message;
+    try {
+      message = JSON.parse(typeof data === "string" ? data : Buffer.from(data).toString("utf8"));
+    } catch {
+      return;
+    }
+    if (!message.id) {
+      return;
+    }
+    const pending = this.pending.get(message.id);
+    if (!pending) {
+      return;
+    }
+    this.pending.delete(message.id);
+    if (message.error) {
+      pending.reject(new Error(`${pending.method}: ${message.error.message}`));
+    } else {
+      pending.resolve(message.result || {});
+    }
+  }
+
+  send(method, params = {}, sessionId = undefined) {
+    if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new Error(`CDP is not connected (${method})`));
+    }
+    const id = this.nextId++;
+    const message = {id, method, params};
+    if (sessionId) {
+      message.sessionId = sessionId;
+    }
+    return new Promise((resolvePromise, reject) => {
+      this.pending.set(id, {resolve: resolvePromise, reject, method});
+      this.socket.send(JSON.stringify(message));
+    });
+  }
+
+  close() {
+    if (this.socket) {
+      try {
+        this.socket.close();
+      } catch {
+        // Already closed.
+      }
+      this.socket = null;
+    }
+  }
+}
+
+async function waitFor(label, check, timeout = 30_000, interval = 100) {
+  const deadline = Date.now() + timeout;
+  let last;
+  while (Date.now() < deadline) {
+    last = await check();
+    if (last) {
+      return last;
+    }
+    await delay(interval);
+  }
+  throw new Error(`${label} timed out after ${Math.round(timeout / 1000)}s${last ? ` (last: ${String(last)})` : ""}`);
+}
+
+async function targetsOfType(type) {
+  try {
+    const result = await cdp.send("Target.getTargets", {
+      filter: [{type, exclude: false}],
+    });
+    return result.targetInfos || [];
+  } catch {
+    const result = await cdp.send("Target.getTargets");
+    return (result.targetInfos || []).filter((target) => target.type === type);
+  }
+}
+
+function panelExpression(body) {
+  return `(() => { ${body} })()`;
+}
+
+function pageUrlMatches(target, pageUrl) {
+  return target.url === pageUrl || target.url === `${pageUrl}index.html`;
+}
+
+async function extensionServiceWorkerId() {
+  const expected = unpackedExtensionId(extensionDir);
+  const result = await cdp.send("Target.getTargets");
+  const target = (result.targetInfos || []).find((candidate) =>
+    candidate.type === "service_worker" &&
+    candidate.url === `chrome-extension://${expected}/background.js`,
+  );
+  return target ? expected : null;
+}
+
+async function discoverExtensionId() {
+  return await waitFor("extension service worker", extensionServiceWorkerId, 20_000);
+}
+
+async function runSmoke() {
+  if (!isExecutable(hostBin)) {
+    throw new Error(`missing host binary: ${hostBin}; run \`just build\``);
+  }
+  if (!existsSync(join(extensionDir, "manifest.json"))) {
+    throw new Error(`missing built extension: ${extensionDir}; run \`just build\``);
+  }
+  const cakeBin = resolveCake();
+  if (!cakeBin) {
+    throw new Error("cake was not found; set CAKE_BIN or add cake to PATH");
+  }
+  note(`Cake: ${cakeBin}`);
+
+  const chromePath = await ensureChrome();
+  note(`Chrome for Testing: ${chromePath}`);
+  const pageUrl = await serveFixture();
+  note(`Fixture: ${pageUrl}`);
+  launchChrome(chromePath, cakeBin);
+  const websocketUrl = await waitForDevTools();
+  note(`DevTools: ${websocketUrl}`);
+
+  cdp = new CDP(websocketUrl);
+  await cdp.connect();
+
+  const extensionId = await discoverExtensionId();
+  note(`Extension ID: ${extensionId}`);
+  writeNativeManifest(extensionId);
+
+  await cdp.send("Target.createTarget", {
+    url: pageUrl,
+  });
+  const testPage = await waitFor("test page", async () => {
+    const pages = await targetsOfType("page");
+    return pages.find((target) => pageUrlMatches(target, pageUrl)) || false;
+  }, 15_000);
+  const attachedPageTarget = await cdp.send("Target.attachToTarget", {
+    targetId: testPage.targetId,
+    flatten: true,
+  });
+  if (attachedPageTarget.sessionId) {
+    await waitFor("fixture page load", async () => {
+      const result = await cdp.send("Runtime.evaluate", {
+        expression: `document.readyState === "complete" && document.body?.innerText.includes(${JSON.stringify(phrase)})`,
+        returnByValue: true,
+      }, attachedPageTarget.sessionId);
+      return result.result?.value === true;
+    }, 10_000);
+    await cdp.send("Target.detachFromTarget", {sessionId: attachedPageTarget.sessionId}).catch(() => {});
+  }
+  const testTab = await waitFor("test tab", async () => {
+    const tabs = await targetsOfType("tab");
+    return tabs.find((target) => pageUrlMatches(target, pageUrl)) || false;
+  }, 15_000);
+  note(`Test tab target: ${testTab.targetId}`);
+  // Extensions.triggerAction uses the tab's window and grants activeTab; make
+  // sure this tab is active before invoking the toolbar action.
+  await cdp.send("Target.activateTarget", {targetId: testTab.targetId}).catch(() => {});
+
+  await cdp.send("Extensions.triggerAction", {
+    id: extensionId,
+    targetId: testTab.targetId,
+  });
+
+  const panel = await waitFor("side panel target", async () => {
+    const targets = await cdp.send("Target.getTargets");
+    return (targets.targetInfos || []).find((target) =>
+      target.url === `chrome-extension://${extensionId}/panel.html` ||
+      target.url.endsWith("/panel.html"),
+    ) || false;
+  }, 15_000);
+  note(`Side panel target: ${panel.targetId}`);
+
+  const attached = await cdp.send("Target.attachToTarget", {
+    targetId: panel.targetId,
+    flatten: true,
+  });
+  if (!attached.sessionId) {
+    throw new Error("could not attach to the side-panel target");
+  }
+  const sessionId = attached.sessionId;
+
+  const evaluate = async (expression) => {
+    const result = await cdp.send(
+      "Runtime.evaluate",
+      {expression, awaitPromise: true, returnByValue: true, userGesture: true},
+      sessionId,
+    );
+    if (result.exceptionDetails) {
+      throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text || "panel evaluation failed");
+    }
+    return result.result?.value;
+  };
+
+  const panelError = async () => String(await evaluate("document.getElementById('error')?.textContent || ''")).trim();
+  const statusText = async () => String(await evaluate("document.getElementById('status')?.textContent || ''")).trim();
+  const transcriptText = async () => String(await evaluate("document.getElementById('transcript')?.innerText || ''"));
+  const assistantText = async () => String(await evaluate(
+    "Array.from(document.querySelectorAll('.message.assistant')).map((node) => node.innerText).join('\\n')",
+  ));
+
+  await waitFor("panel connection", async () => {
+    if ((await statusText()) === "Connected") {
+      return true;
+    }
+    const error = await panelError();
+    if (error) {
+      throw new Error(`side panel error: ${error}`);
+    }
+    return false;
+  }, 30_000);
+
+  await evaluate("document.getElementById('attach').click()");
+  const attachedPage = await waitFor("page attachment", async () => {
+    const error = await panelError();
+    if (error) {
+      throw new Error(`page attachment failed: ${error}`);
+    }
+    const meta = String(await evaluate("document.getElementById('page-meta')?.textContent || ''"));
+    const pageText = String(await evaluate("document.getElementById('page-text')?.value || ''"));
+    if (meta.includes("Cake Chrome Smoke") && pageText.includes(phrase)) {
+      return {meta, characters: pageText.length};
+    }
+    return false;
+  }, 15_000);
+  note(`Attached: ${attachedPage.meta} (${attachedPage.characters} characters)`);
+
+  await waitFor("send button", async () => {
+    return await evaluate(panelExpression(`
+      const prompt = document.getElementById('prompt');
+      prompt.value = ${JSON.stringify(question)};
+      prompt.dispatchEvent(new Event('input', {bubbles: true}));
+      const send = document.getElementById('send');
+      return !send.disabled;
+    `));
+  }, 5_000);
+  await evaluate("document.getElementById('send').click()");
+
+  const answer = await waitFor("first answer", async () => {
+    const error = await panelError();
+    if (error) {
+      throw new Error(`page question failed: ${error}`);
+    }
+    const assistant = (await assistantText()).trim();
+    if ((await statusText()) === "Connected" && assistant.includes(phrase) && (await transcriptText()).includes("Done")) {
+      return assistant;
+    }
+    return false;
+  }, 120_000, 250);
+  note(`Page answer: ${oneLine(answer).slice(0, 240)}`);
+
+  const resume = await transcriptText();
+  if (!resume.includes("Continue in terminal: cake --resume")) {
+    throw new Error("page answer did not include a resume command");
+  }
+
+  await waitFor("send button for Stop test", async () => {
+    return await evaluate(panelExpression(`
+      const prompt = document.getElementById('prompt');
+      prompt.value = ${JSON.stringify(longQuestion)};
+      prompt.dispatchEvent(new Event('input', {bubbles: true}));
+      return !document.getElementById('send').disabled;
+    `));
+  }, 5_000);
+  await evaluate("document.getElementById('send').click()");
+  await waitFor("Stop button", async () => {
+    const error = await panelError();
+    if (error) {
+      throw new Error(`Stop test failed to start: ${error}`);
+    }
+    return await evaluate(panelExpression(`
+      const stop = document.getElementById('stop');
+      return document.getElementById('status').textContent === 'Streaming' && !stop.hidden && !stop.disabled;
+    `));
+  }, 30_000, 25);
+  await evaluate("document.getElementById('stop').click()");
+  await waitFor("stopped turn", async () => {
+    const text = await transcriptText();
+    const buttonHidden = await evaluate("document.getElementById('stop').hidden");
+    return text.includes("Stopped.") && buttonHidden && (await statusText()) === "Connected";
+  }, 30_000);
+  note("Stop: Stopped.");
+
+  const hostPid = Number(readFileSync(join(stateDir, "host.pid"), "utf8").trim());
+  if (!Number.isInteger(hostPid) || !isAlive(hostPid)) {
+    throw new Error("the smoke daemon is not running after Stop");
+  }
+  await waitFor("no active Cake child", async () => {
+    return childPids(hostPid).length === 0;
+  }, 5_000);
+  note(`Daemon ${hostPid}: no active Cake child after Stop`);
+
+  const result = {
+    phrase,
+    answer: oneLine(answer),
+    stopped: true,
+    extensionId,
+    daemonPid: hostPid,
+    completedAt: new Date().toISOString(),
+  };
+  writeFileSync(resultPath, `${JSON.stringify(result, null, 2)}\n`);
+  success = true;
+  note("PASS: page question and Stop completed");
+}
+
+function childPids(pid) {
+  try {
+    const text = execFileSync("pgrep", ["-P", String(pid)], {encoding: "utf8"}).trim();
+    return text ? text.split(/\s+/).map(Number) : [];
+  } catch (error) {
+    if (error.status === 1) {
+      return [];
+    }
+    throw error;
+  }
+}
+
+function oneLine(value) {
+  return String(value).replace(/\s+/g, " ").trim();
+}
+
+async function cleanup() {
+  try {
+    if (cdp) {
+      await cdp.send("Browser.close").catch(() => {});
+      cdp.close();
+    }
+  } catch {
+    // The browser may already be gone.
+  }
+  if (chrome) {
+    const exited = chrome.exitCode !== null || chrome.signalCode !== null;
+    if (!exited && chrome.pid) {
+      await killAndWait(chrome.pid, "Chrome for Testing");
+    }
+  }
+  if (server) {
+    try {
+      if (typeof server.closeAllConnections === "function") {
+        server.closeAllConnections();
+      }
+      await new Promise((resolvePromise) => server.close(resolvePromise));
+    } catch {
+      // The fixture server may not have started.
+    }
+  }
+  if (chromeLogFd !== undefined) {
+    try {
+      closeSync(chromeLogFd);
+    } catch {
+      // Already closed.
+    }
+  }
+  await stopSmokeDaemon();
+  if (success) {
+    rmSync(profileDir, {recursive: true, force: true, maxRetries: 3, retryDelay: 100});
+    rmSync(stateDir, {recursive: true, force: true, maxRetries: 3, retryDelay: 100});
+  }
+}
+
+async function stopSmokeDaemon() {
+  const pidPath = join(stateDir, "host.pid");
+  if (!existsSync(pidPath)) {
+    return;
+  }
+  const pid = Number(readFileSync(pidPath, "utf8").trim());
+  if (!Number.isInteger(pid) || pid <= 0 || !isAlive(pid)) {
+    return;
+  }
+  const command = commandFor(pid);
+  if (command.includes("cake-chrome-host") && command.includes("daemon")) {
+    note(`Stopping smoke daemon ${pid}`);
+    await killAndWait(pid, "smoke daemon");
+  }
+}
+
+async function main() {
+  await prepare();
+  await runSmoke();
+}
+
+try {
+  await main();
+} catch (error) {
+  note(`FAIL: ${error.message}`);
+  if (error.stack) {
+    note(error.stack);
+  }
+  if (chromeLogPath) {
+    note(`Chrome log: ${chromeLogPath}`);
+  }
+  process.exitCode = 1;
+} finally {
+  try {
+    await cleanup();
+  } catch (error) {
+    note(`cleanup warning: ${error.message}`);
+  }
+  note(`Smoke log: ${smokeLogPath}`);
+  if (!success) {
+    note(`State kept for debugging: ${stateDir}`);
+  }
+  writeSmokeLog();
+}

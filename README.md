@@ -41,13 +41,36 @@ just hooks
 just build
 just ci
 just doctor
+just smoke
 ```
 
 `just build` writes `dist/cake-chrome-host` and copies the extension to
 `dist/extension`. `just ci` runs formatting, vet, Go tests, extension checks,
-build, and a version check. Tests use a fake Cake binary and never call a model.
+build, and a version check. CI tests use a fake Cake binary and never call a
+model.
+
+`just smoke` is a separate developer check that drives a real Chrome for
+Testing side panel through a page question and a Stop. It downloads Chrome for
+Testing into `.smoke/browsers`, uses a throwaway profile and profile-local
+native manifest, and therefore needs a normal terminal plus the provider
+environment Cake needs. It is intentionally not part of `just ci`.
 
 ## Try the P0
+
+For the repeatable version of the page-question and Stop check, run:
+
+```sh
+just smoke
+```
+
+It builds the extension and host, uses a disposable Chrome for Testing profile,
+serves a fixture page, attaches it, asks a real question, starts a second turn,
+and clicks **Stop**. Success requires the phrase `walnut-orbit-42`, a resume
+command, `Stopped.`, and no active Cake child under the smoke daemon. See
+[docs/extension-development.md](docs/extension-development.md) for prerequisites
+and the manual debugging workflow.
+
+For the desktop-Chrome flow:
 
 1. `just build`
 2. Open `chrome://extensions`, enable Developer mode, choose **Load unpacked**,
@@ -83,6 +106,7 @@ that exports them, or set them in launchd, before asking a page question.
 | `protocol/v1/` | Schema, fixtures, and the wire contract. |
 | `docs/design.md` | Process model, security boundaries, and phase plan. |
 | `docs/extension-development.md` | Repeatable Chrome for Testing and side-panel smoke workflow. |
+| `scripts/smoke-chrome.mjs` | Automated `just smoke` driver for the page-question and Stop checks. |
 | `packaging/` | Manual native-messaging manifest for P0. |
 
 ## Security

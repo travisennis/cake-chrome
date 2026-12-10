@@ -36,6 +36,11 @@ for (const relative of ["background.js", "panel.js"]) {
   assert(result.status === 0, `${relative} does not parse:\n${result.stderr}`);
 }
 
+const smoke = spawnSync(process.execPath, ["--check", join(root, "scripts", "smoke-chrome.mjs")], {
+  encoding: "utf8",
+});
+assert(smoke.status === 0, `scripts/smoke-chrome.mjs does not parse:\n${smoke.stderr}`);
+
 const panel = readFileSync(join(extension, "panel.js"), "utf8");
 assert(
   panel.includes('const HOST = "com.travisennis.cake_chrome"'),

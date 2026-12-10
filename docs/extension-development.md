@@ -1,5 +1,22 @@
 # Extension development
 
+## Automated smoke
+
+`just smoke` automates the rest of this document: it builds `dist`, installs
+Chrome for Testing under `.smoke/browsers` if needed, creates a throwaway
+profile and profile-local native manifest, serves a fixture page, triggers the
+toolbar action, attaches the page, asks a real question, starts a second turn,
+and clicks **Stop**. It verifies the fixture phrase, the resume command,
+`Stopped.`, and that the smoke daemon has no active Cake child afterward.
+
+Run it from a normal terminal outside Cake's sandbox with the provider
+environment exported. It is not part of `just ci`. On failure it leaves
+`.smoke/state` for debugging; `.smoke/smoke.log` and `.smoke/chrome.log` hold
+the run output. `CHROME_FOR_TESTING` selects an existing browser, `CAKE_BIN`
+selects Cake, and `CAKE_CHROME_SMOKE_PHRASE` overrides the fixture phrase.
+
+## Manual workflow
+
 The extension has no build step, but a real side-panel smoke test needs a
 Chromium browser, an unpacked extension, and a native-messaging host. Keep that
 work in a disposable profile; do not load development builds into the desktop
@@ -53,7 +70,9 @@ Use the browser WebSocket from `http://127.0.0.1:9333/json/version`.
 
 1. Find the test tab in `Target.getTargets` with
    `filter: [{type: "tab", exclude: false}]`. `Extensions.triggerAction` wants
-   the tab target ID, not the page target ID.
+   the tab target ID, not the page target ID. Activate that tab with
+   `Target.activateTarget` before triggering; otherwise the action can run
+   without the tab's active window context.
 2. Call `Extensions.triggerAction` with the extension ID and that tab target ID.
    This is the toolbar action click. With `action.onClicked` opening the panel,
    Chrome grants `activeTab` for that tab.

@@ -44,3 +44,8 @@ install:
 
 doctor: build
     ./dist/cake-chrome-host doctor
+
+# Real Chrome for Testing page-question and Stop smoke. Not part of CI.
+# Requires a normal terminal and the provider environment Cake needs.
+smoke: build
+    node scripts/smoke-chrome.mjs

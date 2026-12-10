@@ -42,7 +42,7 @@ and for Chrome, Chromium, Edge, and Brave on Linux.
 For an isolated Chrome for Testing or other disposable profile, Chrome also
 reads manifests from `<user-data-dir>/NativeMessagingHosts/`. Use the same file
 there when developing the extension without touching the desktop browser
-profile.
+profile. `just smoke` does this automatically for its throwaway profile.
 
 ## 3. Verify
 
