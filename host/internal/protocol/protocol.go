@@ -8,15 +8,17 @@ import (
 )
 
 const (
-	Version       = 1
-	NativeHost    = "com.travisennis.cake_chrome"
-	ExtensionID   = "cake-chrome"
-	MaxPageText   = 120_000
-	MaxSelection  = 20_000
-	MaxPrompt     = 120_000
-	MaxURL        = 4_096
-	MaxTitle      = 1_024
-	MaxToolOutput = 64_000
+	Version          = 1
+	NativeHost       = "com.travisennis.cake_chrome"
+	ExtensionID      = "cake-chrome"
+	MaxPageText      = 120_000
+	MaxSelection     = 20_000
+	MaxPrompt        = 120_000
+	MaxURL           = 4_096
+	MaxTitle         = 1_024
+	MaxToolOutput    = 64_000
+	MaxWorkspacePath = 4_096
+	MaxWorkspaceName = 120
 )
 
 const (
@@ -33,6 +35,11 @@ type Page struct {
 	Selection string `json:"selection,omitempty"`
 }
 
+type Workspace struct {
+	Path string `json:"path"`
+	Name string `json:"name,omitempty"`
+}
+
 type ClientMessage struct {
 	V         int     `json:"v"`
 	Type      string  `json:"type"`
@@ -40,22 +47,24 @@ type ClientMessage struct {
 	RequestID string  `json:"request_id,omitempty"`
 	Prompt    string  `json:"prompt,omitempty"`
 	Page      *Page   `json:"page,omitempty"`
+	Workspace string  `json:"workspace,omitempty"`
 	TurnID    string  `json:"turn_id,omitempty"`
 }
 
 type ServerMessage struct {
-	V               int     `json:"v"`
-	Type            string  `json:"type"`
-	ProtocolVersion int     `json:"protocol_version,omitempty"`
-	DaemonVersion   string  `json:"daemon_version,omitempty"`
-	LatestSeq       *uint64 `json:"latest_seq,omitempty"`
-	Seq             uint64  `json:"seq,omitempty"`
-	Event           *Event  `json:"event,omitempty"`
-	RequestID       string  `json:"request_id,omitempty"`
-	Code            string  `json:"code,omitempty"`
-	Message         string  `json:"message,omitempty"`
-	OldestSeq       *uint64 `json:"oldest_seq,omitempty"`
-	Reason          string  `json:"reason,omitempty"`
+	V               int          `json:"v"`
+	Type            string       `json:"type"`
+	ProtocolVersion int          `json:"protocol_version,omitempty"`
+	DaemonVersion   string       `json:"daemon_version,omitempty"`
+	LatestSeq       *uint64      `json:"latest_seq,omitempty"`
+	Seq             uint64       `json:"seq,omitempty"`
+	Event           *Event       `json:"event,omitempty"`
+	RequestID       string       `json:"request_id,omitempty"`
+	Code            string       `json:"code,omitempty"`
+	Message         string       `json:"message,omitempty"`
+	OldestSeq       *uint64      `json:"oldest_seq,omitempty"`
+	Reason          string       `json:"reason,omitempty"`
+	Workspaces      *[]Workspace `json:"workspaces,omitempty"`
 }
 
 type Event struct {
@@ -63,6 +72,7 @@ type Event struct {
 	TurnID                 string   `json:"turn_id,omitempty"`
 	RequestID              string   `json:"request_id,omitempty"`
 	Workspace              string   `json:"workspace,omitempty"`
+	Mode                   string   `json:"mode,omitempty"`
 	SessionID              string   `json:"session_id,omitempty"`
 	Model                  string   `json:"model,omitempty"`
 	ModelConfig            string   `json:"model_config,omitempty"`
@@ -81,6 +91,7 @@ type Event struct {
 	IsError                bool     `json:"is_error,omitempty"`
 	Result                 string   `json:"result,omitempty"`
 	Error                  string   `json:"error,omitempty"`
+	ResumeCommand          string   `json:"resume_command,omitempty"`
 	DurationMS             uint64   `json:"duration_ms,omitempty"`
 	TurnCount              uint32   `json:"turn_count,omitempty"`
 	ToolCallCount          uint32   `json:"tool_call_count,omitempty"`
@@ -133,6 +144,11 @@ func Pong(requestID string) ServerMessage {
 	return ServerMessage{V: Version, Type: "pong", RequestID: requestID}
 }
 
+func WorkspacesMessage(requestID string, workspaces []Workspace) ServerMessage {
+	list := append([]Workspace{}, workspaces...)
+	return ServerMessage{V: Version, Type: "workspaces", RequestID: requestID, Workspaces: &list}
+}
+
 func (m ClientMessage) Validate() error {
 	if m.V != Version {
 		return fmt.Errorf("unsupported protocol version %d", m.V)
@@ -141,6 +157,8 @@ func (m ClientMessage) Validate() error {
 	case "hello":
 		return nil
 	case "ping":
+		return nil
+	case "workspaces":
 		return nil
 	case "prompt":
 		if m.RequestID == "" {
@@ -151,6 +169,9 @@ func (m ClientMessage) Validate() error {
 		}
 		if len(m.Prompt) > MaxPrompt {
 			return fmt.Errorf("prompt exceeds %d characters", MaxPrompt)
+		}
+		if len(m.Workspace) > MaxWorkspacePath {
+			return fmt.Errorf("workspace exceeds %d characters", MaxWorkspacePath)
 		}
 		if m.Page != nil {
 			return m.Page.Validate()
@@ -190,6 +211,9 @@ func (e Event) Validate() error {
 	case "turn.accepted":
 		if e.TurnID == "" || e.RequestID == "" || e.Workspace == "" {
 			return errors.New("turn.accepted requires turn_id, request_id, and workspace")
+		}
+		if e.Mode != "" && e.Mode != "page" && e.Mode != "project" {
+			return fmt.Errorf("turn.accepted has invalid mode %q", e.Mode)
 		}
 	case "turn.started":
 		if e.TurnID == "" || e.SessionID == "" {

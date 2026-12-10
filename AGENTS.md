@@ -16,10 +16,17 @@ the wire shape, or the page-first boundary.
 - Chrome starts the native host with the extension origin as its only argument.
   Native mode must accept that origin instead of treating it as a command.
 - Page-first turns use Cake's defaults with `--no-tools`, `--no-skills`, and
-  `--no-project-config`. Project mode, approvals, and tools belong to P1 and
-  need a separate design pass.
+  `--no-project-config`. Project mode is explicit, restricted to the host's
+  canonicalized workspace allowlist, and omits those flags so Cake's normal
+  project trust, sandbox, and tools apply. The host never passes
+  `--trust-project` or `--sandbox` on the extension's behalf.
 - The extension is a view. It has no provider keys, makes no model calls, and
-  cannot choose an arbitrary cwd, model, profile, or sandbox.
+  cannot choose an arbitrary cwd, model, profile, or sandbox. It can only select
+  a workspace path supplied by the host allowlist; the daemon rechecks it on
+  every prompt.
+- The workspace allowlist is host-managed in `workspaces.json` (`0600`) under
+  the state directory. Change it only through `cake-chrome-host workspace`; the
+  extension is read-only.
 - Never pass `--model`, `--profile`, or `--reasoning-effort` to Cake on the
   user's behalf.
 - The native host is Unix-only. The socket is `0600` under a `0700` state
@@ -47,6 +54,10 @@ just ci
 just doctor
 just smoke          # real Chrome + model smoke; not run by CI
 just install        # builds into ~/bin; not run by CI
+
+cake-chrome-host workspace list [--json]
+cake-chrome-host workspace add <path> [--name NAME]
+cake-chrome-host workspace remove <path>
 ```
 
 `just smoke` is the explicit end-to-end developer check. It downloads Chrome

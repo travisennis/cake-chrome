@@ -4,8 +4,14 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/travisennis/cake-chrome/host/internal/config"
+	"github.com/travisennis/cake-chrome/host/internal/protocol"
 )
 
 func TestIsChromeOrigin(t *testing.T) {
@@ -25,6 +31,51 @@ func TestIsChromeOrigin(t *testing.T) {
 				t.Fatalf("isChromeOrigin(%q) = %v, want %v", test.arg, got, test.want)
 			}
 		})
+	}
+}
+
+func TestWorkspaceCommands(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "state")
+	project := filepath.Join(t.TempDir(), "project")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CAKE_CHROME_STATE_DIR", root)
+
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"workspace", "add", project, "--name", "demo"}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("workspace add exit %d: %s", code, stderr.String())
+	}
+	canonical, err := config.CanonicalWorkspace(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stdout.String(), "demo: "+canonical) {
+		t.Fatalf("add output = %q", stdout.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run([]string{"workspace", "list", "--json"}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("workspace list exit %d: %s", code, stderr.String())
+	}
+	var report struct {
+		Workspaces []protocol.Workspace `json:"workspaces"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Workspaces) != 1 || report.Workspaces[0].Path != canonical {
+		t.Fatalf("workspace report = %+v", report)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run([]string{"workspace", "remove", canonical}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("workspace remove exit %d: %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "Removed demo") {
+		t.Fatalf("remove output = %q", stdout.String())
 	}
 }
 

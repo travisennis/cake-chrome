@@ -68,6 +68,23 @@ func TestHelloSequenceZero(t *testing.T) {
 	}
 }
 
+func TestWorkspacesMessageKeepsEmptyList(t *testing.T) {
+	message := WorkspacesMessage("ws-1", nil)
+	raw, err := json.Marshal(message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var object struct {
+		Workspaces *[]Workspace `json:"workspaces"`
+	}
+	if err := json.Unmarshal(raw, &object); err != nil {
+		t.Fatal(err)
+	}
+	if object.Workspaces == nil || len(*object.Workspaces) != 0 {
+		t.Fatalf("empty workspace list was not encoded: %s", raw)
+	}
+}
+
 func TestResetSequenceZero(t *testing.T) {
 	raw, err := json.Marshal(ResetMessage(0, 0, "empty"))
 	if err != nil {

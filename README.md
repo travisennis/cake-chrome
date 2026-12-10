@@ -6,9 +6,10 @@ Ask Cake about the page in front of you from a Chrome side panel.
 extension is a reattachable view. The host owns Cake children, buffers sequenced
 events, and survives a Chrome service-worker restart.
 
-> **Status: P0.** Page text, selection, streaming answers, stop, and reconnect
-> work. Approvals, project mode, screenshot input, session picking, and the
-> packaged native-messaging installer are not implemented yet.
+> **Status: P0 plus the first P1 slice.** Page text, selection, streaming
+> answers, stop, reconnect, a host-managed workspace allowlist, and explicit
+> project mode work. Approvals, screenshot input, session picking, durable event
+> storage, and the packaged native-messaging installer are not implemented yet.
 
 ## How it works
 
@@ -31,8 +32,34 @@ records into protocol-v1 events, and streams them back. Stop sends SIGINT to the
 Cake process group. The daemon retains a bounded event history so a reconnecting
 panel can replay what it missed.
 
-The extension has no provider keys, makes no model calls, and cannot choose a
-working directory, model, profile, or sandbox. Page-first turns expose no tools.
+The extension has no provider keys and makes no model calls. It cannot choose
+an arbitrary directory, model, profile, or sandbox. Page mode runs in the
+host-managed page workspace with no tools; project mode can select only a
+directory from the host's allowlist.
+
+## Project mode
+
+Add a project once, then choose it in the side panel's **Workspace** selector:
+
+```sh
+cake-chrome-host workspace add ~/Projects/example --name example
+cake-chrome-host workspace list
+cake-chrome-host workspace remove ~/Projects/example
+```
+
+The allowlist is `workspaces.json` in the host state directory, written `0600`.
+The host canonicalizes each path, checks it on every prompt, and rejects paths
+outside the list. The extension cannot add or remove entries.
+
+Project mode runs Cake in the selected directory with only
+`--output-format stream-json --fail-on-error -`. It does not pass
+`--no-tools`, `--no-skills`, `--no-project-config`, `--trust-project`, or
+`--sandbox`: Cake's normal project trust decision, configured sandbox, and tools
+apply. Select **Page only — no tools** to return to the page-first default.
+
+The structured approval card and timeout deny are still pending; project mode
+therefore relies on the allowlist, explicit selection, Cake's trust decision,
+and Cake's sandbox.
 
 ## Build and check
 
@@ -55,7 +82,7 @@ Testing into `.smoke/browsers`, uses a throwaway profile and profile-local
 native manifest, and therefore needs a normal terminal plus the provider
 environment Cake needs. It is intentionally not part of `just ci`.
 
-## Try the P0
+## Try it
 
 For the repeatable version of the page-question and Stop check, run:
 
@@ -82,6 +109,9 @@ For the desktop-Chrome flow:
    access and opens the side panel; then choose **Attach current page**.
 5. Ask a question. Use **Stop** to interrupt; close and reopen the panel to test
    reconnect.
+6. For project mode, add a workspace with the host CLI and refresh the panel's
+   **Workspace** selector. Project mode uses Cake's normal trust, sandbox, and
+   tools; page mode remains the default.
 
 The native host starts on the first extension connection. `CAKE_BIN` overrides
 Cake discovery for a GUI-launched Chrome.
@@ -100,6 +130,7 @@ that exports them, or set them in launchd, before asking a page question.
 | `extension/` | MV3 background worker, side panel HTML/CSS/JS. No build step. |
 | `host/cmd/cake-chrome-host/` | Host binary entry point. |
 | `host/internal/native/` | Native framing, chunking, daemon autostart. |
+| `host/internal/config/` | State paths, Cake discovery, and the workspace allowlist. |
 | `host/internal/daemon/` | Unix socket server, event history, turn ownership. |
 | `host/internal/cake/` | Cake process lifecycle and stream-json translation. |
 | `host/internal/protocol/` | Protocol v1 Go types and tests. |
@@ -112,13 +143,17 @@ that exports them, or set them in launchd, before asking a page question.
 ## Security
 
 - The socket is owner-only (`0600`) under an owner-only state directory.
+- The workspace allowlist is owner-only (`0600`), canonicalized, and validated
+  on every prompt. The extension cannot change it.
 - The native manifest names one absolute host path and exact extension origins;
   wildcards are rejected.
 - Page text is explicit, previewable, and wrapped as untrusted reference data in
-  the prompt. Page-first turns use no tools and ignore project configuration.
+  the prompt. Page mode uses no tools and ignores project configuration.
+- Project mode is explicit and allowlisted; Cake's trust decision, configured
+  sandbox, and normal tools apply. The approval card is still pending.
 - No automatic tab reads, no remote scripts, no provider credentials in the
   extension.
-- The host is Unix-only in P0.
+- The host is Unix-only.
 
 Read [docs/design.md](docs/design.md) before changing the process model or the
 protocol. Future work belongs in ahm; do not add a `TODO.md`.

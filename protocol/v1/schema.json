@@ -15,6 +15,15 @@
       },
       "additionalProperties": true
     },
+    "workspace": {
+      "type": "object",
+      "required": ["path"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "name": {"type": "string", "maxLength": 120}
+      },
+      "additionalProperties": true
+    },
     "client": {
       "oneOf": [
         {
@@ -35,7 +44,18 @@
             "type": {"const": "prompt"},
             "request_id": {"type": "string", "minLength": 1},
             "prompt": {"type": "string", "minLength": 1, "maxLength": 120000},
-            "page": {"$ref": "#/$defs/page"}
+            "page": {"$ref": "#/$defs/page"},
+            "workspace": {"type": "string", "maxLength": 4096}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["v", "type"],
+          "properties": {
+            "v": {"const": 1},
+            "type": {"const": "workspaces"},
+            "request_id": {"type": "string"}
           },
           "additionalProperties": true
         },
@@ -75,7 +95,8 @@
             "type": {"const": "turn.accepted"},
             "turn_id": {"type": "string"},
             "request_id": {"type": "string"},
-            "workspace": {"type": "string"}
+            "workspace": {"type": "string"},
+            "mode": {"enum": ["page", "project"]}
           },
           "additionalProperties": true
         },
@@ -171,6 +192,7 @@
             "is_error": {"type": "boolean"},
             "result": {"type": "string"},
             "error": {"type": "string"},
+            "resume_command": {"type": "string"},
             "duration_ms": {"type": "integer", "minimum": 0},
             "turn_count": {"type": "integer", "minimum": 0},
             "tool_call_count": {"type": "integer", "minimum": 0},
@@ -204,6 +226,20 @@
             "protocol_version": {"const": 1},
             "daemon_version": {"type": "string"},
             "latest_seq": {"type": "integer", "minimum": 0}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["v", "type", "workspaces"],
+          "properties": {
+            "v": {"const": 1},
+            "type": {"const": "workspaces"},
+            "request_id": {"type": "string"},
+            "workspaces": {
+              "type": "array",
+              "items": {"$ref": "#/$defs/workspace"}
+            }
           },
           "additionalProperties": true
         },

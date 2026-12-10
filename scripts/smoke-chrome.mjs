@@ -638,7 +638,7 @@ async function runSmoke() {
   note(`Page answer: ${oneLine(answer).slice(0, 240)}`);
 
   const resume = await transcriptText();
-  if (!resume.includes("Continue in terminal: cake --resume")) {
+  if (!resume.includes("Continue in terminal:") || !resume.includes("cake --resume")) {
     throw new Error("page answer did not include a resume command");
   }
 

@@ -28,6 +28,8 @@ const html = readFileSync(join(extension, "panel.html"), "utf8");
 for (const relative of ["panel.js", "panel.css"]) {
   assert(html.includes(relative), `panel.html must reference ${relative}`);
 }
+assert(html.includes('id="workspace"'), "panel.html must include the workspace selector");
+assert(html.includes('id="refresh-workspaces"'), "panel.html must include the workspace refresh control");
 
 for (const relative of ["background.js", "panel.js"]) {
   const result = spawnSync(process.execPath, ["--check", join(extension, relative)], {
@@ -45,6 +47,10 @@ const panel = readFileSync(join(extension, "panel.js"), "utf8");
 assert(
   panel.includes('const HOST = "com.travisennis.cake_chrome"'),
   "panel.js must use the com.travisennis.cake_chrome native host",
+);
+assert(
+  panel.includes('type: "workspaces"'),
+  "panel.js must request the host workspace allowlist",
 );
 
 const background = readFileSync(join(extension, "background.js"), "utf8");

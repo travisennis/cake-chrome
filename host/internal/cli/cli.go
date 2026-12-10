@@ -6,6 +6,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"github.com/travisennis/cake-chrome/host/internal/config"
 	"github.com/travisennis/cake-chrome/host/internal/daemon"
 	"github.com/travisennis/cake-chrome/host/internal/native"
+	"github.com/travisennis/cake-chrome/host/internal/protocol"
 	"github.com/travisennis/cake-chrome/host/internal/version"
 )
 
@@ -23,6 +25,9 @@ const usage = `cake-chrome-host — native host for the Cake Chrome extension
 Usage:
   cake-chrome-host native          Relay Chrome native messages to the host
   cake-chrome-host daemon run      Run the detached host in the foreground
+  cake-chrome-host workspace list [--json]
+  cake-chrome-host workspace add <path> [--name NAME]
+  cake-chrome-host workspace remove <path>
   cake-chrome-host doctor [--json] Check Cake, the host, and native manifests
   cake-chrome-host version         Print the build identity
 
@@ -51,6 +56,8 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runNative(stdin, stdout, stderr)
 	case "daemon":
 		return runDaemon(args[1:], stderr)
+	case "workspace":
+		return runWorkspace(args[1:], stdout, stderr)
 	case "doctor":
 		return runDoctor(args[1:], stdout, stderr)
 	default:
@@ -115,6 +122,132 @@ type doctorCheck struct {
 	Name   string `json:"name"`
 	Status string `json:"status"`
 	Detail string `json:"detail"`
+}
+
+func runWorkspace(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprintln(stderr, "usage: cake-chrome-host workspace list|add|remove")
+		return 2
+	}
+	root, err := config.Root()
+	if err != nil {
+		fmt.Fprintf(stderr, "cake-chrome-host: %v\n", err)
+		return 1
+	}
+	if err := config.EnsureRoot(root); err != nil {
+		fmt.Fprintf(stderr, "cake-chrome-host: %v\n", err)
+		return 1
+	}
+	switch args[0] {
+	case "list":
+		return runWorkspaceList(root, args[1:], stdout, stderr)
+	case "add":
+		return runWorkspaceAdd(root, args[1:], stdout, stderr)
+	case "remove":
+		return runWorkspaceRemove(root, args[1:], stdout, stderr)
+	default:
+		fmt.Fprintf(stderr, "cake-chrome-host: unknown workspace command %q\n", args[0])
+		return 2
+	}
+}
+
+func runWorkspaceList(root string, args []string, stdout, stderr io.Writer) int {
+	set := flag.NewFlagSet("workspace list", flag.ContinueOnError)
+	set.SetOutput(stderr)
+	asJSON := set.Bool("json", false, "print JSON")
+	if err := set.Parse(args); err != nil {
+		return 2
+	}
+	if set.NArg() != 0 {
+		fmt.Fprintln(stderr, "usage: cake-chrome-host workspace list [--json]")
+		return 2
+	}
+	workspaces, err := config.LoadWorkspaces(root)
+	if err != nil {
+		fmt.Fprintf(stderr, "cake-chrome-host: %v\n", err)
+		return 1
+	}
+	if *asJSON {
+		encoder := json.NewEncoder(stdout)
+		encoder.SetIndent("", "  ")
+		if err := encoder.Encode(struct {
+			Workspaces []protocol.Workspace `json:"workspaces"`
+		}{Workspaces: workspaces}); err != nil {
+			fmt.Fprintf(stderr, "cake-chrome-host: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+	if len(workspaces) == 0 {
+		fmt.Fprintln(stdout, "No allowlisted workspaces. Add one with: cake-chrome-host workspace add <path>")
+		return 0
+	}
+	for _, workspace := range workspaces {
+		fmt.Fprintf(stdout, "%-24s %s\n", workspace.Name, workspace.Path)
+	}
+	return 0
+}
+
+func runWorkspaceAdd(root string, args []string, stdout, stderr io.Writer) int {
+	path, name, err := parseWorkspaceAdd(args)
+	if err != nil {
+		fmt.Fprintln(stderr, "usage: cake-chrome-host workspace add <path> [--name NAME]")
+		return 2
+	}
+	workspace, err := config.AddWorkspace(root, path, name)
+	if err != nil {
+		fmt.Fprintf(stderr, "cake-chrome-host: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "Added %s: %s\n", workspace.Name, workspace.Path)
+	return 0
+}
+
+func parseWorkspaceAdd(args []string) (string, string, error) {
+	var path string
+	var name string
+	for index := 0; index < len(args); index++ {
+		arg := args[index]
+		switch {
+		case arg == "--name" || arg == "-name":
+			if index+1 >= len(args) {
+				return "", "", errors.New("missing value for --name")
+			}
+			index++
+			name = args[index]
+		case strings.HasPrefix(arg, "--name="):
+			name = strings.TrimPrefix(arg, "--name=")
+		case strings.HasPrefix(arg, "-"):
+			return "", "", fmt.Errorf("unknown option %s", arg)
+		case path == "":
+			path = arg
+		default:
+			return "", "", errors.New("too many paths")
+		}
+	}
+	if path == "" {
+		return "", "", errors.New("missing path")
+	}
+	return path, name, nil
+}
+
+func runWorkspaceRemove(root string, args []string, stdout, stderr io.Writer) int {
+	set := flag.NewFlagSet("workspace remove", flag.ContinueOnError)
+	set.SetOutput(stderr)
+	if err := set.Parse(args); err != nil {
+		return 2
+	}
+	if set.NArg() != 1 {
+		fmt.Fprintln(stderr, "usage: cake-chrome-host workspace remove <path>")
+		return 2
+	}
+	workspace, err := config.RemoveWorkspace(root, set.Arg(0))
+	if err != nil {
+		fmt.Fprintf(stderr, "cake-chrome-host: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "Removed %s: %s\n", workspace.Name, workspace.Path)
+	return 0
 }
 
 func runDoctor(args []string, stdout, stderr io.Writer) int {

@@ -7,6 +7,9 @@ const ui = {
   status: document.getElementById("status"),
   reconnect: document.getElementById("reconnect"),
   error: document.getElementById("error"),
+  workspace: document.getElementById("workspace"),
+  workspaceNote: document.getElementById("workspace-note"),
+  refreshWorkspaces: document.getElementById("refresh-workspaces"),
   attach: document.getElementById("attach"),
   detach: document.getElementById("detach"),
   pageMeta: document.getElementById("page-meta"),
@@ -28,6 +31,9 @@ let reconnectTimer = null;
 let currentRequest = null;
 let currentTurn = null;
 let busy = false;
+let workspaces = [];
+let selectedWorkspace = "";
+let currentWorkspace = "";
 let attachedPage = null;
 let assistantNode = null;
 let assistantItem = null;
@@ -55,11 +61,85 @@ function setBusy(next) {
   busy = next;
   ui.stop.hidden = !next;
   ui.stop.disabled = !next;
+  updateWorkspaceControls();
   updateSend();
 }
 
 function updateSend() {
   ui.send.disabled = busy || !hadHello || !ui.prompt.value.trim();
+}
+
+function updateWorkspaceControls() {
+  ui.workspace.disabled = busy || !hadHello;
+  ui.refreshWorkspaces.disabled = !hadHello;
+}
+
+function saveWorkspaceSelection() {
+  chrome.storage.session.set({workspace: selectedWorkspace}).catch(() => {});
+}
+
+async function loadWorkspaceSelection() {
+  try {
+    const stored = await chrome.storage.session.get("workspace");
+    selectedWorkspace = String(stored?.workspace || "");
+  } catch {
+    selectedWorkspace = "";
+  }
+}
+
+function requestWorkspaces() {
+  if (!hadHello) {
+    return;
+  }
+  post({v: PROTOCOL_VERSION, type: "workspaces", request_id: crypto.randomUUID()});
+}
+
+function setWorkspaces(value) {
+  if (!Array.isArray(value)) {
+    return;
+  }
+  workspaces = value
+    .filter((workspace) => workspace && typeof workspace.path === "string" && workspace.path)
+    .map((workspace) => ({
+      path: workspace.path,
+      name: String(workspace.name || workspace.path),
+    }));
+  renderWorkspaces();
+}
+
+function renderWorkspaces() {
+  const previous = selectedWorkspace || ui.workspace.value;
+  ui.workspace.replaceChildren();
+  const pageOnly = document.createElement("option");
+  pageOnly.value = "";
+  pageOnly.textContent = "Page only — no tools";
+  ui.workspace.append(pageOnly);
+  for (const workspace of workspaces) {
+    const option = document.createElement("option");
+    option.value = workspace.path;
+    option.textContent = `${workspace.name} — ${workspace.path}`;
+    option.title = workspace.path;
+    ui.workspace.append(option);
+  }
+  selectedWorkspace = workspaces.some((workspace) => workspace.path === previous)
+    ? previous
+    : "";
+  ui.workspace.value = selectedWorkspace;
+  saveWorkspaceSelection();
+  renderWorkspaceNote();
+}
+
+function renderWorkspaceNote() {
+  const selected = workspaces.find((workspace) => workspace.path === selectedWorkspace);
+  if (!workspaces.length) {
+    ui.workspaceNote.textContent =
+      "Page-only mode. Add a project with: cake-chrome-host workspace add <path>";
+  } else if (selected) {
+    ui.workspaceNote.textContent =
+      "Project mode: Cake's normal trust, sandbox, and tools apply.";
+  } else {
+    ui.workspaceNote.textContent = "Page-only mode: no tools or project configuration.";
+  }
 }
 
 function saveSeq() {
@@ -124,6 +204,7 @@ function hostUnavailable(error) {
   setBusy(false);
   setStatus("Offline", "offline");
   const detail = error?.message ? ` (${error.message})` : "";
+  updateWorkspaceControls();
   showError(
     `The local Cake host is not available${detail}. Build it with \`just build\` and install the native-messaging manifest; see packaging/README.md.`,
   );
@@ -135,6 +216,7 @@ function handleDisconnect() {
   port = null;
   hadHello = false;
   chunkBuffers.clear();
+  updateWorkspaceControls();
   setStatus("Offline", "offline");
   if (busy) {
     setBusy(false);
@@ -177,7 +259,12 @@ function handleNativeMessage(message) {
       hadHello = true;
       clearError();
       setStatus("Connected", "connected");
+      updateWorkspaceControls();
       updateSend();
+      requestWorkspaces();
+      break;
+    case "workspaces":
+      setWorkspaces(message.workspaces);
       break;
     case "pong":
       break;
@@ -185,6 +272,17 @@ function handleNativeMessage(message) {
       showError(message.message || message.code || "The host rejected the request.");
       if (message.code === "busy" || message.code === "no_active_turn") {
         setBusy(false);
+      }
+      if (
+        ["workspace_not_allowed", "workspaces_unavailable", "invalid_message"].includes(message.code) &&
+        !currentTurn
+      ) {
+        currentRequest = null;
+        setBusy(false);
+        setStatus("Connected", "connected");
+      }
+      if (message.code === "workspace_not_allowed") {
+        requestWorkspaces();
       }
       break;
     case "reset":
@@ -273,6 +371,11 @@ function applyEvent(event) {
     case "turn.accepted":
       currentTurn = event.turn_id || null;
       currentRequest = event.request_id || currentRequest;
+      currentWorkspace = String(event.workspace || "");
+      if (event.mode === "project") {
+        const workspace = workspaces.find((item) => item.path === currentWorkspace);
+        addSystem(`Project workspace: ${workspace?.name || currentWorkspace}`);
+      }
       sawAssistantFinal = false;
       setBusy(true);
       setStatus("Starting Cake…", "streaming");
@@ -435,7 +538,8 @@ function completeTurn(event) {
     addSystem(`Done${elapsed}.`);
   }
   if (event.session_id) {
-    addSystem(`Continue in terminal: cake --resume ${event.session_id}`);
+    const command = event.resume_command || fallbackResumeCommand(event.session_id);
+    addSystem(`Continue in terminal: ${command}`);
   }
   if (Array.isArray(event.permission_denials) && event.permission_denials.length) {
     addSystem(`Permission denials: ${event.permission_denials.join(", ")}`);
@@ -460,6 +564,14 @@ function failTurn(event) {
   assistantItem = null;
   assistantByItem.clear();
   toolNodes.clear();
+}
+
+function fallbackResumeCommand(sessionID) {
+  const command = `cake --resume ${sessionID}`;
+  if (!currentWorkspace) {
+    return command;
+  }
+  return `cd '${currentWorkspace.replaceAll("'", "'\\''")}' && ${command}`;
 }
 
 function addMessage(role, label, text) {
@@ -603,6 +715,9 @@ function sendPrompt() {
     request_id: requestId,
     prompt,
   };
+  if (selectedWorkspace) {
+    message.workspace = selectedWorkspace;
+  }
   if (attachedPage) {
     message.page = attachedPage;
   }
@@ -638,6 +753,12 @@ function stopTurn() {
   });
 }
 
+ui.workspace.addEventListener("change", () => {
+  selectedWorkspace = ui.workspace.value;
+  saveWorkspaceSelection();
+  renderWorkspaceNote();
+});
+ui.refreshWorkspaces.addEventListener("click", requestWorkspaces);
 ui.attach.addEventListener("click", attachCurrentPage);
 ui.detach.addEventListener("click", detachPage);
 ui.reconnect.addEventListener("click", connect);
@@ -661,8 +782,9 @@ document.addEventListener("keydown", (event) => {
 });
 
 async function init() {
-  await loadSeq();
+  await Promise.all([loadSeq(), loadWorkspaceSelection()]);
   clearTranscript();
+  updateWorkspaceControls();
   updateSend();
   connect();
 }

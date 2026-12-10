@@ -31,7 +31,25 @@ ahead or has fallen out of the retained history.
 `page` is optional. The extension sends it only after the user explicitly
 clicks **Attach current page** and can edit the preview. `prompt` is required.
 Maximum lengths: URL 4,096; title 1,024; page text 120,000; selection 20,000;
-prompt 120,000 characters.
+prompt 120,000 characters; workspace path 4,096; workspace name 120.
+
+`workspace` is optional and names an absolute path from the host's allowlist.
+When present the host runs a project-mode turn in that directory with Cake's
+normal project configuration, trust decision, sandbox, and tools. When absent
+the host runs the page-only mode with no tools, skills, or project config. The
+host canonicalizes and validates the path against its owner-only allowlist on
+every prompt; the extension cannot add entries.
+
+```json
+{"v":1,"type":"prompt","request_id":"req-2","prompt":"Fix the build.","workspace":"/Users/example/Projects/cake"}
+```
+
+```json
+{"v":1,"type":"workspaces","request_id":"ws-1"}
+```
+
+The `workspaces` request asks for the current allowlist. It is not sequenced and
+returns a normal response rather than an event.
 
 ```json
 {"v":1,"type":"stop","request_id":"req-1","turn_id":"turn-1"}
@@ -56,6 +74,14 @@ group; Cake's normal interruption path emits `task_complete` with subtype
 numbers greater than the extension's `last_seq` follow, then live events.
 
 ```json
+{"v":1,"type":"workspaces","request_id":"ws-1","workspaces":[{"path":"/Users/example/Projects/cake","name":"cake"}]}
+```
+
+The `workspaces` response carries the current host-managed allowlist. The
+response is not sequenced because it is configuration, not turn history. An
+empty list is allowed.
+
+```json
 {"v":1,"type":"event","seq":43,"event":{"type":"assistant.delta","turn_id":"turn-1","item_id":"msg-1","text":"The page"}}
 ```
 
@@ -78,13 +104,14 @@ renders the events that follow. Reasons are `history_expired` and
 
 Errors are not turn events and do not consume a sequence. Codes currently
 include `invalid_json`, `invalid_message`, `hello_required`, `already_attached`,
-`busy`, `no_active_turn`, `turn_mismatch`, and `request_mismatch`.
+`busy`, `no_active_turn`, `turn_mismatch`, `request_mismatch`,
+`workspace_not_allowed`, and `workspaces_unavailable`.
 
 ## Events
 
 | Type | Required fields | Meaning |
 | --- | --- | --- |
-| `turn.accepted` | `turn_id`, `request_id`, `workspace` | The host accepted a prompt and is starting Cake. |
+| `turn.accepted` | `turn_id`, `request_id`, `workspace` | The host accepted a prompt and is starting Cake. `mode` is `page` or `project`. |
 | `turn.started` | `turn_id`, `session_id` | Cake emitted `task_start`; `model` and `model_config` may be present. |
 | `assistant.delta` | `turn_id`, `text` | Incremental assistant text. `item_id` correlates the eventual message. |
 | `assistant.message` | `turn_id` | Completed assistant text. It replaces accumulated deltas. |
@@ -92,7 +119,7 @@ include `invalid_json`, `invalid_message`, `hello_required`, `already_attached`,
 | `tool.call` | `turn_id`, `call_id`, `name` | Cake requested a tool. `arguments` is the raw JSON string. |
 | `tool.output` | `turn_id`, `call_id` | Tool result, capped at 64,000 characters. |
 | `usage` | `turn_id`, `total_tokens` | Main-agent attempt usage; context fields are optional. |
-| `turn.completed` | `turn_id`, `subtype` | Terminal Cake outcome. `is_error`, `result`, `error`, counts, denials, and the session id may be present. |
+| `turn.completed` | `turn_id`, `subtype` | Terminal Cake outcome. `is_error`, `result`, `error`, `resume_command`, counts, denials, and the session id may be present. |
 | `turn.failed` | `turn_id`, `error` | The host could not run Cake or Cake exited without a terminal record. |
 
 `task_complete.usage` remains the aggregate. `usage` events are per-attempt and

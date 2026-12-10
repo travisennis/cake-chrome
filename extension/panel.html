@@ -21,6 +21,23 @@
     <main>
       <div id="error" class="error" role="alert" hidden></div>
 
+      <section class="card workspace-card" aria-labelledby="workspace-heading">
+        <div class="card-row">
+          <div>
+            <h2 id="workspace-heading">Workspace</h2>
+            <p id="workspace-note" class="muted">Page-only mode: no tools.</p>
+          </div>
+          <div class="workspace-controls">
+            <select id="workspace" aria-label="Workspace">
+              <option value="">Page only — no tools</option>
+            </select>
+            <button id="refresh-workspaces" class="quiet" type="button" title="Reload the host allowlist">
+              Refresh
+            </button>
+          </div>
+        </div>
+      </section>
+
       <section class="card page-card" aria-labelledby="page-heading">
         <div class="card-row">
           <div>

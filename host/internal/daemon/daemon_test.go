@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/travisennis/cake-chrome/host/internal/config"
 	"github.com/travisennis/cake-chrome/host/internal/protocol"
 )
 
@@ -24,6 +25,16 @@ printf '%s\n' '{"type":"message_delta","task_id":"t1","delta":"world","id":"msg-
 printf '%s\n' '{"type":"message","task_id":"t1","role":"assistant","content":"Hello world","id":"msg-1"}'
 printf '%s\n' '{"type":"turn_usage","task_id":"t1","usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12},"context_window":100,"remaining_context_tokens":90}'
 printf '%s\n' '{"type":"task_complete","task_id":"t1","session_id":"11111111-1111-1111-1111-111111111111","subtype":"success","is_error":false,"duration_ms":5,"turn_count":1,"tool_call_count":0,"result":"Hello world"}'
+`
+
+const projectCake = `#!/bin/sh
+set -eu
+printf '%s\n' "$PWD" > "$CAKE_CHROME_TEST_CWD"
+printf '%s\n' "$@" > "$CAKE_CHROME_TEST_ARGS"
+cat > "$CAKE_CHROME_TEST_PROMPT"
+printf '%s\n' '{"type":"task_start","session_id":"33333333-3333-3333-3333-333333333333","task_id":"t3"}'
+printf '%s\n' '{"type":"message","task_id":"t3","role":"assistant","content":"Project answer","id":"msg-3"}'
+printf '%s\n' '{"type":"task_complete","task_id":"t3","session_id":"33333333-3333-3333-3333-333333333333","subtype":"success","is_error":false,"duration_ms":5,"turn_count":1,"result":"Project answer"}'
 `
 
 const stoppableCake = `#!/bin/sh
@@ -132,6 +143,120 @@ func TestTurnStreamsAndReplays(t *testing.T) {
 	wait()
 }
 
+func TestProjectMode(t *testing.T) {
+	root := t.TempDir()
+	promptFile := filepath.Join(root, "project-prompt.txt")
+	cwdFile := filepath.Join(root, "project-cwd.txt")
+	argsFile := filepath.Join(root, "project-args.txt")
+	t.Setenv("CAKE_CHROME_TEST_PROMPT", promptFile)
+	t.Setenv("CAKE_CHROME_TEST_CWD", cwdFile)
+	t.Setenv("CAKE_CHROME_TEST_ARGS", argsFile)
+	binary := writeCake(t, root, projectCake)
+	workspace := filepath.Join(root, "project")
+	if err := os.MkdirAll(workspace, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	allowed, err := config.AddWorkspace(root, workspace, "project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(root, "other")
+	if err := os.MkdirAll(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	socket, wait := startDaemon(t, ctx, root, binary)
+
+	conn := dial(t, socket)
+	defer conn.Close()
+	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(uint64(0))})
+	readServer(t, conn)
+	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "workspaces", RequestID: "ws-1"})
+	list := readServer(t, conn)
+	if list.Type != "workspaces" || list.Workspaces == nil || len(*list.Workspaces) != 1 {
+		t.Fatalf("unexpected workspace list: %+v", list)
+	}
+	if (*list.Workspaces)[0].Path != allowed.Path {
+		t.Fatalf("workspace list = %+v, want %s", *list.Workspaces, allowed.Path)
+	}
+
+	sendClient(t, conn, protocol.ClientMessage{
+		V:         1,
+		Type:      "prompt",
+		RequestID: "req-project",
+		Prompt:    "Fix the build.",
+		Workspace: allowed.Path,
+	})
+	var accepted *protocol.Event
+	var completed *protocol.Event
+	for completed == nil {
+		message := readServer(t, conn)
+		if message.Type == "error" {
+			t.Fatalf("server error: %+v", message)
+		}
+		if message.Type != "event" {
+			continue
+		}
+		switch message.Event.Type {
+		case "turn.accepted":
+			copy := *message.Event
+			accepted = &copy
+		case "turn.completed":
+			copy := *message.Event
+			completed = &copy
+		}
+	}
+	if accepted == nil || accepted.Mode != "project" || accepted.Workspace != allowed.Path {
+		t.Fatalf("unexpected project acceptance: %+v", accepted)
+	}
+	if completed.Subtype != "success" || completed.ResumeCommand == "" {
+		t.Fatalf("unexpected project completion: %+v", completed)
+	}
+
+	cwd, err := os.ReadFile(cwdFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(cwd)); got != allowed.Path {
+		t.Fatalf("cake cwd = %q, want %q", got, allowed.Path)
+	}
+	args, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	argsText := string(args)
+	if strings.Contains(argsText, "--no-tools") || strings.Contains(argsText, "--no-skills") || strings.Contains(argsText, "--no-project-config") || strings.Contains(argsText, "--trust-project") {
+		t.Fatalf("project mode changed Cake's normal authority flags:\n%s", argsText)
+	}
+	if !strings.Contains(argsText, "--output-format\nstream-json") || !strings.Contains(argsText, "--fail-on-error") {
+		t.Fatalf("project mode did not use stream-json:\n%s", argsText)
+	}
+	prompt, err := os.ReadFile(promptFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(prompt), "project-mode turn") {
+		t.Fatalf("cake did not receive the project prompt:\n%s", prompt)
+	}
+
+	sendClient(t, conn, protocol.ClientMessage{
+		V:         1,
+		Type:      "prompt",
+		RequestID: "req-other",
+		Prompt:    "Read the other directory.",
+		Workspace: other,
+	})
+	rejected := readServer(t, conn)
+	if rejected.Type != "error" || rejected.Code != "workspace_not_allowed" {
+		t.Fatalf("unexpected unallowlisted workspace response: %+v", rejected)
+	}
+
+	cancel()
+	wait()
+}
+
 func TestStopInterruptsTurn(t *testing.T) {
 	root := t.TempDir()
 	binary := writeCake(t, root, stoppableCake)
@@ -196,6 +321,11 @@ func startDaemon(t *testing.T, ctx context.Context, root, binary string) (string
 	}()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
+		select {
+		case err := <-done:
+			t.Fatalf("daemon exited before start: %v", err)
+		default:
+		}
 		conn, err := dialOnce(socket)
 		if err == nil {
 			_ = conn.Close()

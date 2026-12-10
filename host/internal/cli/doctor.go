@@ -89,6 +89,22 @@ func doctor() (doctorReport, bool) {
 		add("page-workspace", "ok", workspace)
 	}
 
+	workspaces, workspacesErr := config.LoadWorkspaces(root)
+	switch {
+	case workspacesErr != nil:
+		add("workspaces", "fail", workspacesErr.Error())
+	case len(workspaces) == 0:
+		add("workspaces", "warn", "none allowlisted; add one with cake-chrome-host workspace add <path>")
+	default:
+		detail := fmt.Sprintf("%d allowlisted (%s)", len(workspaces), config.WorkspacesPath(root))
+		status := "ok"
+		if info, err := os.Stat(config.WorkspacesPath(root)); err == nil && info.Mode().Perm()&0o077 != 0 {
+			status = "warn"
+			detail += fmt.Sprintf("; permissions are %04o, expected 0600", info.Mode().Perm())
+		}
+		add("workspaces", status, detail)
+	}
+
 	extension, extensionErr := findExtensionManifest()
 	if extensionErr != nil {
 		add("extension", "warn", extensionErr.Error())

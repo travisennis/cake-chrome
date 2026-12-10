@@ -22,6 +22,22 @@ Chromium browser, an unpacked extension, and a native-messaging host. Keep that
 work in a disposable profile; do not load development builds into the desktop
 profile.
 
+## Project mode
+
+The smoke covers page mode. To exercise project mode, allowlist a disposable
+project and select it in the side panel:
+
+```sh
+cake-chrome-host workspace add /path/to/project --name project
+```
+
+Click **Refresh** in the **Workspace** card if the panel is already open. Project
+mode runs Cake in that directory without the page-mode restrictions; Cake's
+normal trust decision, configured sandbox, tools, and project configuration
+apply. The approval card is not implemented yet, so use a disposable project and
+a sandbox policy you are willing to run. Select **Page only — no tools** to
+return to the page-first default.
+
 ## Chrome for Testing
 
 Branded Google Chrome ignores `--load-extension` and

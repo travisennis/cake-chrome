@@ -52,6 +52,7 @@ type Daemon struct {
 type activeTurn struct {
 	id            string
 	requestID     string
+	mode          string
 	mu            sync.Mutex
 	turn          *cake.Turn
 	stopRequested bool
@@ -236,6 +237,8 @@ func (d *Daemon) handle(conn net.Conn) {
 			client.enqueue(protocol.ErrorMessage("", "already_attached", "this connection already sent hello"))
 		case "ping":
 			client.enqueue(protocol.Pong(message.RequestID))
+		case "workspaces":
+			d.workspaces(client, message)
 		case "prompt":
 			d.prompt(client, message)
 		case "stop":
@@ -248,13 +251,23 @@ func (d *Daemon) handle(conn net.Conn) {
 }
 
 func (d *Daemon) prompt(client *client, message protocol.ClientMessage) {
+	workspace, mode, err := d.resolveWorkspace(message.Workspace)
+	if err != nil {
+		code := "workspace_not_allowed"
+		if errors.Is(err, config.ErrWorkspaceAllowlist) {
+			code = "workspaces_unavailable"
+		}
+		client.enqueue(protocol.ErrorMessage(message.RequestID, code, err.Error()))
+		return
+	}
+
 	d.activeMu.Lock()
 	if d.active != nil {
 		d.activeMu.Unlock()
 		client.enqueue(protocol.ErrorMessage(message.RequestID, "busy", "a turn is already running"))
 		return
 	}
-	active := &activeTurn{id: newID("turn"), requestID: message.RequestID}
+	active := &activeTurn{id: newID("turn"), requestID: message.RequestID, mode: mode}
 	d.active = active
 	d.activeMu.Unlock()
 
@@ -262,20 +275,22 @@ func (d *Daemon) prompt(client *client, message protocol.ClientMessage) {
 		Type:      "turn.accepted",
 		TurnID:    active.id,
 		RequestID: active.requestID,
-		Workspace: d.opts.PageWorkdir,
+		Workspace: workspace,
+		Mode:      mode,
 	})
 	d.wg.Add(1)
 	go func() {
 		defer d.wg.Done()
-		d.runTurn(active, message)
+		d.runTurn(active, message, workspace)
 	}()
 }
 
-func (d *Daemon) runTurn(active *activeTurn, message protocol.ClientMessage) {
+func (d *Daemon) runTurn(active *activeTurn, message protocol.ClientMessage, workspace string) {
 	turn, err := cake.Start(d.ctx, cake.Options{
-		Binary:    d.opts.CakeBin,
-		Workspace: d.opts.PageWorkdir,
-		TurnID:    active.id,
+		Binary:      d.opts.CakeBin,
+		Workspace:   workspace,
+		TurnID:      active.id,
+		ProjectMode: active.mode == "project",
 	}, message.Page, message.Prompt)
 	if err != nil {
 		d.finish(active)
@@ -321,6 +336,26 @@ func (d *Daemon) runTurn(active *activeTurn, message protocol.ClientMessage) {
 		})
 	}
 	d.finish(active)
+}
+
+func (d *Daemon) resolveWorkspace(requested string) (string, string, error) {
+	if requested == "" {
+		return d.opts.PageWorkdir, "page", nil
+	}
+	workspace, err := config.LookupWorkspace(d.opts.Root, requested)
+	if err != nil {
+		return "", "", err
+	}
+	return workspace.Path, "project", nil
+}
+
+func (d *Daemon) workspaces(client *client, message protocol.ClientMessage) {
+	workspaces, err := config.LoadWorkspaces(d.opts.Root)
+	if err != nil {
+		client.enqueue(protocol.ErrorMessage(message.RequestID, "workspaces_unavailable", err.Error()))
+		return
+	}
+	client.enqueue(protocol.WorkspacesMessage(message.RequestID, workspaces))
 }
 
 func (d *Daemon) finish(active *activeTurn) {

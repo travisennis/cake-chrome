@@ -52,6 +52,7 @@ body {
 }
 
 button,
+select,
 textarea {
   font: inherit;
   color: inherit;
@@ -87,6 +88,26 @@ button.danger {
 
 button.icon-button {
   font-size: 12px;
+}
+
+.workspace-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+#workspace {
+  min-width: 0;
+  max-width: min(20rem, 55vw);
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  padding: 0.42rem 0.5rem;
+  text-overflow: ellipsis;
 }
 
 .topbar {
