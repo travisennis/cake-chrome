@@ -178,4 +178,7 @@ host, native messaging, and Chrome, and spent no model quota.
 Linux, Edge, Brave, and the Chrome Beta/Dev/Canary channels were not run. The
 Chrome stable run covered the four UI checks above, not the full lifecycle and
 approval matrix. Markdown row 19 passed the separate Chrome for Testing run
-above, but it has not been run in desktop Chrome stable.
+above. A visual check in desktop Chrome stable on 2026-12-10, after reloading
+the unpacked extension, showed the Markdown answer rendered as formatted HTML;
+that was a user report, not a scripted run, and did not exercise every item in
+row 19.
