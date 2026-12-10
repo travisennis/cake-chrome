@@ -30,6 +30,7 @@ for (const relative of ["panel.js", "panel.css"]) {
 }
 assert(html.includes('id="workspace"'), "panel.html must include the workspace selector");
 assert(html.includes('id="refresh-workspaces"'), "panel.html must include the workspace refresh control");
+assert(html.includes('id="approvals"'), "panel.html must include the approval area");
 
 for (const relative of ["background.js", "panel.js"]) {
   const result = spawnSync(process.execPath, ["--check", join(extension, relative)], {
@@ -52,6 +53,11 @@ assert(
   panel.includes('type: "workspaces"'),
   "panel.js must request the host workspace allowlist",
 );
+for (const marker of ['type: "approval"', '"approval.request"', '"approval.resolved"', '"approval.pending"']) {
+  assert(panel.includes(marker), `panel.js must handle ${marker}`);
+}
+const css = readFileSync(join(extension, "panel.css"), "utf8");
+assert(css.includes(".approval"), "panel.css must style approval cards");
 
 const background = readFileSync(join(extension, "background.js"), "utf8");
 assert(

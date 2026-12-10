@@ -27,6 +27,11 @@ the wire shape, or the page-first boundary.
 - The workspace allowlist is host-managed in `workspaces.json` (`0600`) under
   the state directory. Change it only through `cake-chrome-host workspace`; the
   extension is read-only.
+- Project-mode tool calls use the user-level `PreToolUse` approval bridge. Install
+  it only through `cake-chrome-host approval install`; the entry is tagged and
+  inert without the per-turn `CAKE_CHROME_APPROVAL_*` environment. The daemon
+  validates the token and turn, and a missing, disconnected, stopped, or timed-out
+  approval denies the tool. Do not make approval sticky or bypass it in the host.
 - Never pass `--model`, `--profile`, or `--reasoning-effort` to Cake on the
   user's behalf.
 - The native host is Unix-only. The socket is `0600` under a `0700` state
@@ -58,12 +63,16 @@ just install        # builds into ~/bin; not run by CI
 cake-chrome-host workspace list [--json]
 cake-chrome-host workspace add <path> [--name NAME]
 cake-chrome-host workspace remove <path>
+cake-chrome-host approval install
+cake-chrome-host approval status [--json]
+cake-chrome-host approval uninstall
 ```
 
 `just smoke` is the explicit end-to-end developer check. It downloads Chrome
-for Testing, launches a throwaway profile, and asks a real model; run it from a
-normal terminal because Chrome cannot start inside Cake's sandbox. Unit and
-integration tests in `just ci` use the fake Cake binary and never call a model.
+for Testing, launches a throwaway profile, asks a real model, and exercises a
+fake project approval turn; run it from a normal terminal because Chrome cannot
+start inside Cake's sandbox. Unit and integration tests in `just ci` use the
+fake Cake binary and never call a model.
 
 ## Workflow
 

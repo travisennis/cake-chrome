@@ -44,7 +44,20 @@ reads manifests from `<user-data-dir>/NativeMessagingHosts/`. Use the same file
 there when developing the extension without touching the desktop browser
 profile. `just smoke` does this automatically for its throwaway profile.
 
-## 3. Verify
+## 3. Install the approval bridge
+
+Project-mode tool calls use a user-level Cake `PreToolUse` hook:
+
+```sh
+cake-chrome-host approval install
+cake-chrome-host approval status
+```
+
+The hook points at the absolute host path used for the install. If you rebuild or
+move the host, run `approval install` again so the command matches; `doctor`
+warns when it is stale.
+
+## 4. Verify
 
 ```sh
 just doctor

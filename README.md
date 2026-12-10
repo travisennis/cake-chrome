@@ -6,10 +6,11 @@ Ask Cake about the page in front of you from a Chrome side panel.
 extension is a reattachable view. The host owns Cake children, buffers sequenced
 events, and survives a Chrome service-worker restart.
 
-> **Status: P0 plus the first P1 slice.** Page text, selection, streaming
-> answers, stop, reconnect, a host-managed workspace allowlist, and explicit
-> project mode work. Approvals, screenshot input, session picking, durable event
-> storage, and the packaged native-messaging installer are not implemented yet.
+> **Status: P0 plus the first P1 slices.** Page text, selection, streaming
+> answers, stop, reconnect, a host-managed workspace allowlist, explicit project
+> mode, and per-call tool approval work. Screenshot input, session picking,
+> durable event storage, and the packaged native-messaging installer are not
+> implemented yet.
 
 ## How it works
 
@@ -57,9 +58,20 @@ Project mode runs Cake in the selected directory with only
 `--sandbox`: Cake's normal project trust decision, configured sandbox, and tools
 apply. Select **Page only — no tools** to return to the page-first default.
 
-The structured approval card and timeout deny are still pending; project mode
-therefore relies on the allowlist, explicit selection, Cake's trust decision,
-and Cake's sandbox.
+Install the approval bridge before using project mode:
+
+```sh
+cake-chrome-host approval install
+cake-chrome-host approval status
+```
+
+It adds one inert, tagged `PreToolUse` entry to Cake's global `hooks.json` and
+preserves every other hook. Outside a Cake Chrome project turn the entry allows
+the call immediately and does not start the host. During a project turn, every
+tool call opens a card in the side panel with **Allow once** and **Deny**. If
+nothing answers within 45 seconds, the call is denied. Stop, turn end, daemon
+shutdown, and hook disconnects also deny outstanding approvals. `approval
+uninstall` removes only the Cake Chrome entry.
 
 ## Build and check
 
@@ -69,6 +81,10 @@ just build
 just ci
 just doctor
 just smoke
+
+cake-chrome-host approval install
+cake-chrome-host approval status
+cake-chrome-host approval uninstall
 ```
 
 `just build` writes `dist/cake-chrome-host` and copies the extension to
@@ -77,14 +93,15 @@ build, and a version check. CI tests use a fake Cake binary and never call a
 model.
 
 `just smoke` is a separate developer check that drives a real Chrome for
-Testing side panel through a page question and a Stop. It downloads Chrome for
-Testing into `.smoke/browsers`, uses a throwaway profile and profile-local
-native manifest, and therefore needs a normal terminal plus the provider
-environment Cake needs. It is intentionally not part of `just ci`.
+Testing side panel through a page question, a Stop, and a project-mode approval
+card. It downloads Chrome for Testing into `.smoke/browsers`, uses a throwaway
+profile and profile-local native manifest, and therefore needs a normal terminal
+plus the provider environment Cake needs. It is intentionally not part of
+`just ci`.
 
 ## Try it
 
-For the repeatable version of the page-question and Stop check, run:
+For the repeatable version of the page-question, Stop, and approval check, run:
 
 ```sh
 just smoke
@@ -92,8 +109,10 @@ just smoke
 
 It builds the extension and host, uses a disposable Chrome for Testing profile,
 serves a fixture page, attaches it, asks a real question, starts a second turn,
-and clicks **Stop**. Success requires the phrase `walnut-orbit-42`, a resume
-command, `Stopped.`, and no active Cake child under the smoke daemon. See
+and clicks **Stop**. It then selects a fake project workspace and verifies the
+approval card, **Allow once**, and completion. Success requires the phrase
+`walnut-orbit-42`, a resume command, `Stopped.`, `Allowed once`, and no active
+Cake child under the smoke daemon. See
 [docs/extension-development.md](docs/extension-development.md) for prerequisites
 and the manual debugging workflow.
 
@@ -109,9 +128,10 @@ For the desktop-Chrome flow:
    access and opens the side panel; then choose **Attach current page**.
 5. Ask a question. Use **Stop** to interrupt; close and reopen the panel to test
    reconnect.
-6. For project mode, add a workspace with the host CLI and refresh the panel's
-   **Workspace** selector. Project mode uses Cake's normal trust, sandbox, and
-   tools; page mode remains the default.
+6. For project mode, run `cake-chrome-host approval install`, add a workspace
+   with the host CLI, and refresh the panel's **Workspace** selector. Project
+   mode uses Cake's normal trust, sandbox, and tools; each tool call asks for
+   approval, and page mode remains the default.
 
 The native host starts on the first extension connection. `CAKE_BIN` overrides
 Cake discovery for a GUI-launched Chrome.
@@ -133,11 +153,12 @@ that exports them, or set them in launchd, before asking a page question.
 | `host/internal/config/` | State paths, Cake discovery, and the workspace allowlist. |
 | `host/internal/daemon/` | Unix socket server, event history, turn ownership. |
 | `host/internal/cake/` | Cake process lifecycle and stream-json translation. |
+| `host/internal/approval/` | Cake `PreToolUse` hook bridge and project-turn environment. |
 | `host/internal/protocol/` | Protocol v1 Go types and tests. |
 | `protocol/v1/` | Schema, fixtures, and the wire contract. |
 | `docs/design.md` | Process model, security boundaries, and phase plan. |
 | `docs/extension-development.md` | Repeatable Chrome for Testing and side-panel smoke workflow. |
-| `scripts/smoke-chrome.mjs` | Automated `just smoke` driver for the page-question and Stop checks. |
+| `scripts/smoke-chrome.mjs` | Automated `just smoke` driver for page question, Stop, and approval checks. |
 | `packaging/` | Manual native-messaging manifest for P0. |
 
 ## Security
@@ -150,7 +171,12 @@ that exports them, or set them in launchd, before asking a page question.
 - Page text is explicit, previewable, and wrapped as untrusted reference data in
   the prompt. Page mode uses no tools and ignores project configuration.
 - Project mode is explicit and allowlisted; Cake's trust decision, configured
-  sandbox, and normal tools apply. The approval card is still pending.
+  sandbox, and normal tools apply. Every tool call is gated by a per-turn
+  approval token and a 45-second timeout deny.
+- The global approval hook is tagged and owner-only; uninstall removes only the
+  Cake Chrome entry. Like any Cake hook, it runs outside the model tool sandbox
+  with your host authority; it only emits an allow/deny decision and connects to
+  the owner-only daemon socket.
 - No automatic tab reads, no remote scripts, no provider credentials in the
   extension.
 - The host is Unix-only.

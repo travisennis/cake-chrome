@@ -6,8 +6,10 @@
 Chrome for Testing under `.smoke/browsers` if needed, creates a throwaway
 profile and profile-local native manifest, serves a fixture page, triggers the
 toolbar action, attaches the page, asks a real question, starts a second turn,
-and clicks **Stop**. It verifies the fixture phrase, the resume command,
-`Stopped.`, and that the smoke daemon has no active Cake child afterward.
+and clicks **Stop**. It then selects a fake project workspace and checks that
+the approval card appears, **Allow once** is sent, and the project turn
+completes. It verifies the fixture phrase, the resume command, `Stopped.`,
+`Allowed once`, and that the smoke daemon has no active Cake child afterward.
 
 Run it from a normal terminal outside Cake's sandbox with the provider
 environment exported. It is not part of `just ci`. On failure it leaves
@@ -28,15 +30,20 @@ The smoke covers page mode. To exercise project mode, allowlist a disposable
 project and select it in the side panel:
 
 ```sh
+cake-chrome-host approval install
 cake-chrome-host workspace add /path/to/project --name project
 ```
 
 Click **Refresh** in the **Workspace** card if the panel is already open. Project
 mode runs Cake in that directory without the page-mode restrictions; Cake's
 normal trust decision, configured sandbox, tools, and project configuration
-apply. The approval card is not implemented yet, so use a disposable project and
-a sandbox policy you are willing to run. Select **Page only — no tools** to
-return to the page-first default.
+apply. Each tool call opens an approval card showing the tool name, call id, and
+bounded tool input. **Allow once** runs that call; **Deny** blocks it. No answer
+within 45 seconds denies it. Stop, turn end, daemon shutdown, and hook disconnect
+also deny outstanding approvals. `cake-chrome-host approval status` checks the
+installed hook; `cake-chrome-host doctor` warns when it is missing or points at
+a different host binary. Select **Page only — no tools** to return to the
+page-first default.
 
 ## Chrome for Testing
 

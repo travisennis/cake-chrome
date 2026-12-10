@@ -37,6 +37,16 @@ printf '%s\n' '{"type":"message","task_id":"t3","role":"assistant","content":"Pr
 printf '%s\n' '{"type":"task_complete","task_id":"t3","session_id":"33333333-3333-3333-3333-333333333333","subtype":"success","is_error":false,"duration_ms":5,"turn_count":1,"result":"Project answer"}'
 `
 
+const approvalCake = `#!/bin/sh
+set -eu
+cat > "$CAKE_CHROME_TEST_PROMPT"
+printf '%s\n' "$CAKE_CHROME_APPROVAL_TOKEN" > "$CAKE_CHROME_TEST_TOKEN"
+printf '%s\n' "$CAKE_CHROME_APPROVAL_SOCKET" > "$CAKE_CHROME_TEST_SOCKET"
+printf '%s\n' '{"type":"task_start","session_id":"44444444-4444-4444-4444-444444444444","task_id":"t4"}'
+sleep 2
+printf '%s\n' '{"type":"task_complete","task_id":"t4","session_id":"44444444-4444-4444-4444-444444444444","subtype":"success","is_error":false,"duration_ms":5,"turn_count":1,"result":"Approved"}'
+`
+
 const stoppableCake = `#!/bin/sh
 set -eu
 trap 'printf "%s\n" "{\"type\":\"task_complete\",\"task_id\":\"t2\",\"session_id\":\"22222222-2222-2222-2222-222222222222\",\"subtype\":\"interrupted\",\"is_error\":true,\"error\":\"stopped by user\",\"duration_ms\":5,\"turn_count\":1}"; exit 130' INT
@@ -255,6 +265,225 @@ func TestProjectMode(t *testing.T) {
 
 	cancel()
 	wait()
+}
+
+func TestApprovalAllow(t *testing.T) {
+	root, workspace, socket, wait, cancel := startApprovalDaemon(t, 2*time.Second)
+	defer wait()
+	defer cancel()
+
+	extension := dial(t, socket)
+	defer extension.Close()
+	sendClient(t, extension, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(uint64(0))})
+	readServer(t, extension)
+	sendClient(t, extension, protocol.ClientMessage{
+		V:         1,
+		Type:      "prompt",
+		RequestID: "req-approval",
+		Prompt:    "Run the tests.",
+		Workspace: workspace,
+	})
+
+	var turnID string
+	for turnID == "" {
+		message := readServer(t, extension)
+		if message.Type == "error" {
+			t.Fatalf("server error: %+v", message)
+		}
+		if message.Type == "event" && message.Event.Type == "turn.accepted" {
+			turnID = message.Event.TurnID
+		}
+	}
+	token := readFileEventually(t, filepath.Join(root, "approval-token"))
+	hook := dial(t, socket)
+	defer hook.Close()
+	sendClient(t, hook, protocol.ClientMessage{
+		V:         1,
+		Type:      "approval.request",
+		Token:     token,
+		TurnID:    turnID,
+		CallID:    "call-1",
+		ToolName:  "Bash",
+		ToolInput: `{"command":"go test ./..."}`,
+	})
+
+	var approvalID string
+	for approvalID == "" {
+		message := readServer(t, extension)
+		if message.Type == "error" {
+			t.Fatalf("server error: %+v", message)
+		}
+		if message.Type == "event" && message.Event.Type == "approval.request" {
+			approvalID = message.Event.ApprovalID
+			if approvalID == "" || message.Event.ToolName != "Bash" || message.Event.ToolInput == "" {
+				t.Fatalf("unexpected approval request: %+v", message.Event)
+			}
+			sendClient(t, extension, protocol.ClientMessage{
+				V:          1,
+				Type:       "approval",
+				ApprovalID: approvalID,
+				Decision:   protocol.ApprovalAllow,
+			})
+		}
+	}
+	response := readServer(t, hook)
+	if response.Type != "approval.response" || response.Decision != protocol.ApprovalAllow {
+		t.Fatalf("hook response = %+v, want allow", response)
+	}
+
+	var resolved *protocol.Event
+	for resolved == nil {
+		message := readServer(t, extension)
+		if message.Type == "event" && message.Event.Type == "approval.resolved" {
+			copy := *message.Event
+			resolved = &copy
+		}
+	}
+	if resolved.Decision != protocol.ApprovalAllow || resolved.ApprovalID != approvalID {
+		t.Fatalf("approval resolution = %+v", resolved)
+	}
+	for {
+		message := readServer(t, extension)
+		if message.Type == "event" && message.Event.Type == "turn.completed" {
+			break
+		}
+	}
+}
+
+func TestApprovalTimeout(t *testing.T) {
+	root, workspace, socket, wait, cancel := startApprovalDaemon(t, 100*time.Millisecond)
+	defer wait()
+	defer cancel()
+
+	extension := dial(t, socket)
+	defer extension.Close()
+	sendClient(t, extension, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(uint64(0))})
+	readServer(t, extension)
+	sendClient(t, extension, protocol.ClientMessage{
+		V:         1,
+		Type:      "prompt",
+		RequestID: "req-timeout",
+		Prompt:    "Run the tests.",
+		Workspace: workspace,
+	})
+
+	var turnID string
+	for turnID == "" {
+		message := readServer(t, extension)
+		if message.Type == "error" {
+			t.Fatalf("server error: %+v", message)
+		}
+		if message.Type == "event" && message.Event.Type == "turn.accepted" {
+			turnID = message.Event.TurnID
+		}
+	}
+	token := readFileEventually(t, filepath.Join(root, "approval-token"))
+	hook := dial(t, socket)
+	defer hook.Close()
+	sendClient(t, hook, protocol.ClientMessage{
+		V:         1,
+		Type:      "approval.request",
+		Token:     token,
+		TurnID:    turnID,
+		CallID:    "call-1",
+		ToolName:  "Edit",
+		ToolInput: `{"path":"main.go"}`,
+	})
+
+	var request *protocol.Event
+	for request == nil {
+		message := readServer(t, extension)
+		if message.Type == "error" {
+			t.Fatalf("server error: %+v", message)
+		}
+		if message.Type == "event" && message.Event.Type == "approval.request" {
+			copy := *message.Event
+			request = &copy
+		}
+	}
+	response := readServer(t, hook)
+	if response.Type != "approval.response" || response.Decision != protocol.ApprovalDeny {
+		t.Fatalf("hook response = %+v, want deny", response)
+	}
+	var resolved *protocol.Event
+	for resolved == nil {
+		message := readServer(t, extension)
+		if message.Type == "event" && message.Event.Type == "approval.resolved" {
+			copy := *message.Event
+			resolved = &copy
+		}
+	}
+	if resolved.ApprovalID != request.ApprovalID || resolved.Decision != protocol.ApprovalTimeout {
+		t.Fatalf("approval resolution = %+v", resolved)
+	}
+}
+
+func startApprovalDaemon(t *testing.T, timeout time.Duration) (string, string, string, func(), context.CancelFunc) {
+	t.Helper()
+	root := t.TempDir()
+	workspace := filepath.Join(root, "project")
+	if err := os.MkdirAll(workspace, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.AddWorkspace(root, workspace, "project"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CAKE_CHROME_TEST_PROMPT", filepath.Join(root, "prompt.txt"))
+	t.Setenv("CAKE_CHROME_TEST_TOKEN", filepath.Join(root, "approval-token"))
+	t.Setenv("CAKE_CHROME_TEST_SOCKET", filepath.Join(root, "approval-socket"))
+	binary := writeCake(t, root, approvalCake)
+	ctx, cancel := context.WithCancel(context.Background())
+	socket := filepath.Join(root, "host.sock")
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(ctx, Options{
+			Root:            root,
+			Socket:          socket,
+			CakeBin:         binary,
+			Version:         "test",
+			ApprovalTimeout: timeout,
+		})
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case err := <-done:
+			t.Fatalf("daemon exited before start: %v", err)
+		default:
+		}
+		conn, err := dialOnce(socket)
+		if err == nil {
+			_ = conn.Close()
+			wait := func() {
+				select {
+				case err := <-done:
+					if err != nil {
+						t.Errorf("daemon: %v", err)
+					}
+				case <-time.After(5 * time.Second):
+					t.Error("daemon did not stop")
+				}
+			}
+			return root, workspace, socket, wait, cancel
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatal("daemon did not start")
+	return "", "", "", nil, nil
+}
+
+func readFileEventually(t *testing.T, path string) string {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		raw, err := os.ReadFile(path)
+		if err == nil && len(raw) > 0 {
+			return strings.TrimSpace(string(raw))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", path)
+	return ""
 }
 
 func TestStopInterruptsTurn(t *testing.T) {

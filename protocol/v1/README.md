@@ -31,7 +31,9 @@ ahead or has fallen out of the retained history.
 `page` is optional. The extension sends it only after the user explicitly
 clicks **Attach current page** and can edit the preview. `prompt` is required.
 Maximum lengths: URL 4,096; title 1,024; page text 120,000; selection 20,000;
-prompt 120,000 characters; workspace path 4,096; workspace name 120.
+prompt 120,000 characters; workspace path 4,096; workspace name 120. Approval
+fields: approval id 128; tool name 128; call id 128; tool input 32,000; reason
+4,000.
 
 `workspace` is optional and names an absolute path from the host's allowlist.
 When present the host runs a project-mode turn in that directory with Cake's
@@ -61,6 +63,25 @@ group; Cake's normal interruption path emits `task_complete` with subtype
 `interrupted`.
 
 ```json
+{"v":1,"type":"approval","approval_id":"approval-1","decision":"allow"}
+```
+
+The panel sends `allow` or `deny` for a pending project-mode approval. The host
+rejects a decision that is no longer pending. The host also enforces the
+declared timeout and sends a sequenced `approval.resolved` event with decision
+`timeout`.
+
+```json
+{"v":1,"type":"approval.request","token":"...","turn_id":"turn-1","call_id":"call-1","tool_name":"Bash","tool_input":"{\"command\":\"go test ./...\"}"}
+```
+
+`approval.request` is the internal Cake `PreToolUse` hook protocol. The hook
+connects directly to the daemon and sends this message **before** `hello`; the
+daemon does not attach the connection to the event stream. `token` is a random
+per-turn value inherited from the project-mode Cake process. A missing or stale
+token is rejected. Extension clients cannot use this message.
+
+```json
 {"v":1,"type":"ping","request_id":"ping-1"}
 ```
 
@@ -80,6 +101,22 @@ numbers greater than the extension's `last_seq` follow, then live events.
 The `workspaces` response carries the current host-managed allowlist. The
 response is not sequenced because it is configuration, not turn history. An
 empty list is allowed.
+
+```json
+{"v":1,"type":"approval.pending","events":[{"type":"approval.request","turn_id":"turn-1","approval_id":"approval-1","tool_name":"Bash","tool_input":"{\"command\":\"go test ./...\"}","expires_at":"2026-12-10T18:30:45Z","timeout_ms":45000}]}
+```
+
+After replay, the host sends the approvals that are still pending so a
+reconnected panel can re-enable their cards. This message is not sequenced.
+
+```json
+{"v":1,"type":"approval.response","approval_id":"approval-1","decision":"allow","reason":"Approved in Cake Chrome"}
+```
+
+`approval.response` goes only to an internal approval hook connection. Cake's
+hook runner converts it to the hook decision JSON. A timeout is sent to the hook
+as `deny`; the panel receives a sequenced `approval.resolved` event with
+decision `timeout`.
 
 ```json
 {"v":1,"type":"event","seq":43,"event":{"type":"assistant.delta","turn_id":"turn-1","item_id":"msg-1","text":"The page"}}
@@ -105,7 +142,9 @@ renders the events that follow. Reasons are `history_expired` and
 Errors are not turn events and do not consume a sequence. Codes currently
 include `invalid_json`, `invalid_message`, `hello_required`, `already_attached`,
 `busy`, `no_active_turn`, `turn_mismatch`, `request_mismatch`,
-`workspace_not_allowed`, and `workspaces_unavailable`.
+`workspace_not_allowed`, `workspaces_unavailable`, `approval_unavailable`,
+`approval_unauthorized`, `approval_mismatch`, `approval_limit`, and
+`approval_expired`.
 
 ## Events
 
@@ -119,6 +158,8 @@ include `invalid_json`, `invalid_message`, `hello_required`, `already_attached`,
 | `tool.call` | `turn_id`, `call_id`, `name` | Cake requested a tool. `arguments` is the raw JSON string. |
 | `tool.output` | `turn_id`, `call_id` | Tool result, capped at 64,000 characters. |
 | `usage` | `turn_id`, `total_tokens` | Main-agent attempt usage; context fields are optional. |
+| `approval.request` | `turn_id`, `approval_id`, `tool_name`, `expires_at` | Project-mode tool approval. `tool_input` is bounded JSON text; `timeout_ms` and `call_id` may be present. |
+| `approval.resolved` | `turn_id`, `approval_id`, `decision` | Approval outcome: `allow`, `deny`, or `timeout`. `reason` may be present. |
 | `turn.completed` | `turn_id`, `subtype` | Terminal Cake outcome. `is_error`, `result`, `error`, `resume_command`, counts, denials, and the session id may be present. |
 | `turn.failed` | `turn_id`, `error` | The host could not run Cake or Cake exited without a terminal record. |
 

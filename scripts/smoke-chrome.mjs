@@ -26,6 +26,8 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const smokeDir = resolve(process.env.CAKE_CHROME_SMOKE_DIR || join(root, ".smoke"));
 const profileDir = join(smokeDir, "profile");
 const stateDir = join(smokeDir, "state");
+const projectDir = join(smokeDir, "project");
+const wrapperPath = join(smokeDir, "cake-wrapper");
 const browsersDir = join(smokeDir, "browsers");
 const extensionDir = join(root, "dist", "extension");
 const hostBin = join(root, "dist", "cake-chrome-host");
@@ -254,6 +256,7 @@ async function prepare() {
   await stopPreviousSmokeProcesses();
   rmSync(profileDir, {recursive: true, force: true, maxRetries: 3, retryDelay: 100});
   rmSync(stateDir, {recursive: true, force: true, maxRetries: 3, retryDelay: 100});
+  rmSync(projectDir, {recursive: true, force: true, maxRetries: 3, retryDelay: 100});
   mkdirSync(profileDir, {recursive: true});
   mkdirSync(stateDir, {recursive: true});
   rmSync(smokeLogPath, {force: true});
@@ -307,7 +310,7 @@ function writeNativeManifest(extensionId) {
   );
 }
 
-function launchChrome(chromePath, cakeBin) {
+function launchChrome(chromePath, cakeBin, extraEnv = {}) {
   chromeLogFd = openSync(chromeLogPath, "w");
   const args = [
     `--user-data-dir=${profileDir}`,
@@ -322,7 +325,7 @@ function launchChrome(chromePath, cakeBin) {
     "--window-size=1100,850",
     "about:blank",
   ];
-  const env = {...process.env, CAKE_CHROME_STATE_DIR: stateDir};
+  const env = {...process.env, ...extraEnv, CAKE_CHROME_STATE_DIR: stateDir};
   if (cakeBin) {
     env.CAKE_BIN = cakeBin;
   }
@@ -487,6 +490,100 @@ async function discoverExtensionId() {
   return await waitFor("extension service worker", extensionServiceWorkerId, 20_000);
 }
 
+function shellQuote(value) {
+  return `'${String(value).replaceAll("'", "'\\''")}'`;
+}
+
+function prepareProjectCake(realCake) {
+  mkdirSync(projectDir, {recursive: true});
+  const project = realpathSync(projectDir);
+  const hookPayload = JSON.stringify({
+    hook_event_name: "PreToolUse",
+    tool_name: "Bash",
+    tool_use_id: "call-project-1",
+    tool_input_json: JSON.stringify({command: "echo project-approved"}),
+  });
+  const projectCake = join(project, "cake");
+  writeFileSync(
+    projectCake,
+    `#!/bin/sh
+set -eu
+cat >/dev/null
+printf '%s\n' '{"type":"task_start","session_id":"55555555-5555-5555-5555-555555555555","task_id":"t5"}'
+decision=$(printf '%s' ${shellQuote(hookPayload)} | "$CAKE_CHROME_HOST" approval-hook)
+case "$decision" in
+  *'"permission":"allow"'*) result="Project approval allowed" ;;
+  *) result="Project approval denied" ;;
+esac
+printf '{"type":"task_complete","task_id":"t5","session_id":"55555555-5555-5555-5555-555555555555","subtype":"success","is_error":false,"duration_ms":5,"turn_count":1,"result":"%s"}\n' "$result"
+`,
+    {mode: 0o700},
+  );
+  writeFileSync(
+    wrapperPath,
+    `#!/bin/sh
+set -eu
+if [ "$PWD" = ${shellQuote(project)} ]; then exec ${shellQuote(projectCake)} "$@"; fi
+exec ${shellQuote(realCake)} "$@"
+`,
+    {mode: 0o700},
+  );
+  return {project, wrapper: wrapperPath};
+}
+
+async function runProjectApprovalSmoke(evaluate, statusText, transcriptText, panelError, project) {
+  await waitFor("workspace option", async () => {
+    const error = await panelError();
+    if (error) {
+      throw new Error(`project workspace setup failed: ${error}`);
+    }
+    return await evaluate(panelExpression(`
+      return Array.from(document.querySelectorAll('#workspace option')).some((option) => option.value === ${JSON.stringify(project)});
+    `));
+  }, 10_000);
+  await evaluate(panelExpression(`
+    const select = document.getElementById('workspace');
+    select.value = ${JSON.stringify(project)};
+    select.dispatchEvent(new Event('change', {bubbles: true}));
+    return select.value;
+  `));
+  await waitFor("project prompt", async () => {
+    return await evaluate(panelExpression(`
+      const prompt = document.getElementById('prompt');
+      prompt.value = 'Use the project approval smoke tool.';
+      prompt.dispatchEvent(new Event('input', {bubbles: true}));
+      return !document.getElementById('send').disabled;
+    `));
+  }, 5_000);
+  await evaluate("document.getElementById('send').click()");
+
+  const card = await waitFor("approval card", async () => {
+    const error = await panelError();
+    if (error) {
+      throw new Error(`project approval failed: ${error}`);
+    }
+    const text = String(await evaluate("document.querySelector('#approvals .approval')?.innerText || ''"));
+    return text.includes("Bash") && text.includes("echo project-approved") ? text : false;
+  }, 30_000);
+  note(`Approval card: ${oneLine(card).slice(0, 240)}`);
+  await evaluate("document.querySelector('#approvals .approval .approval-allow').click()");
+
+  await waitFor("project approval completion", async () => {
+    const error = await panelError();
+    if (error) {
+      throw new Error(`project approval completion failed: ${error}`);
+    }
+    const text = await transcriptText();
+    const result = String(await evaluate("document.querySelector('#approvals .approval')?.innerText || ''"));
+    return text.includes("Project approval allowed") &&
+      text.includes("Done") &&
+      result.includes("Allowed once") &&
+      (await statusText()) === "Connected";
+  }, 30_000);
+  note("Project approval: allowed");
+  return oneLine(card);
+}
+
 async function runSmoke() {
   if (!isExecutable(hostBin)) {
     throw new Error(`missing host binary: ${hostBin}; run \`just build\``);
@@ -499,12 +596,18 @@ async function runSmoke() {
     throw new Error("cake was not found; set CAKE_BIN or add cake to PATH");
   }
   note(`Cake: ${cakeBin}`);
+  const project = prepareProjectCake(cakeBin);
+  execFileSync(hostBin, ["workspace", "add", project.project, "--name", "smoke"], {
+    env: {...process.env, CAKE_CHROME_STATE_DIR: stateDir},
+    stdio: "pipe",
+  });
+  note(`Project workspace: ${project.project}`);
 
   const chromePath = await ensureChrome();
   note(`Chrome for Testing: ${chromePath}`);
   const pageUrl = await serveFixture();
   note(`Fixture: ${pageUrl}`);
-  launchChrome(chromePath, cakeBin);
+  launchChrome(chromePath, project.wrapper, {CAKE_CHROME_HOST: realpathSync(hostBin)});
   const websocketUrl = await waitForDevTools();
   note(`DevTools: ${websocketUrl}`);
 
@@ -669,6 +772,8 @@ async function runSmoke() {
   }, 30_000);
   note("Stop: Stopped.");
 
+  const approvalCard = await runProjectApprovalSmoke(evaluate, statusText, transcriptText, panelError, project.project);
+
   const hostPid = Number(readFileSync(join(stateDir, "host.pid"), "utf8").trim());
   if (!Number.isInteger(hostPid) || !isAlive(hostPid)) {
     throw new Error("the smoke daemon is not running after Stop");
@@ -682,13 +787,14 @@ async function runSmoke() {
     phrase,
     answer: oneLine(answer),
     stopped: true,
+    approvalCard,
     extensionId,
     daemonPid: hostPid,
     completedAt: new Date().toISOString(),
   };
   writeFileSync(resultPath, `${JSON.stringify(result, null, 2)}\n`);
   success = true;
-  note("PASS: page question and Stop completed");
+  note("PASS: page question, Stop, and project approval completed");
 }
 
 function childPids(pid) {
@@ -743,6 +849,8 @@ async function cleanup() {
   if (success) {
     rmSync(profileDir, {recursive: true, force: true, maxRetries: 3, retryDelay: 100});
     rmSync(stateDir, {recursive: true, force: true, maxRetries: 3, retryDelay: 100});
+    rmSync(projectDir, {recursive: true, force: true, maxRetries: 3, retryDelay: 100});
+    rmSync(wrapperPath, {force: true});
   }
 }
 

@@ -79,6 +79,47 @@ func TestWorkspaceCommands(t *testing.T) {
 	}
 }
 
+func TestApprovalCommands(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	host := filepath.Join(t.TempDir(), "cake-chrome-host")
+	if err := os.WriteFile(host, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CAKE_CHROME_HOST_BIN", host)
+
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"approval", "install"}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("approval install exit %d: %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "Installed approval hook") {
+		t.Fatalf("install output = %q", stdout.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run([]string{"approval", "status", "--json"}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("approval status exit %d: %s", code, stderr.String())
+	}
+	var status config.ApprovalHookStatus
+	if err := json.Unmarshal(stdout.Bytes(), &status); err != nil {
+		t.Fatal(err)
+	}
+	if !status.Installed || !status.MatchesCurrent {
+		t.Fatalf("approval status = %+v", status)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run([]string{"approval", "uninstall"}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("approval uninstall exit %d: %s", code, stderr.String())
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run([]string{"approval", "status"}, strings.NewReader(""), &stdout, &stderr); code != 1 {
+		t.Fatalf("approval status after uninstall exit %d, want 1", code)
+	}
+}
+
 func TestChromeOriginSelectsNativeMode(t *testing.T) {
 	t.Setenv("CAKE_CHROME_NO_AUTOSTART", "1")
 	t.Setenv("CAKE_CHROME_STATE_DIR", t.TempDir())

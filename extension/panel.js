@@ -17,6 +17,7 @@ const ui = {
   pageText: document.getElementById("page-text"),
   pageCount: document.getElementById("page-count"),
   selectionNote: document.getElementById("selection-note"),
+  approvals: document.getElementById("approvals"),
   transcript: document.getElementById("transcript"),
   prompt: document.getElementById("prompt"),
   send: document.getElementById("send"),
@@ -39,6 +40,7 @@ let assistantNode = null;
 let assistantItem = null;
 let assistantByItem = new Map();
 let toolNodes = new Map();
+let approvalCards = new Map();
 let chunkBuffers = new Map();
 let sawAssistantFinal = false;
 
@@ -216,6 +218,7 @@ function handleDisconnect() {
   port = null;
   hadHello = false;
   chunkBuffers.clear();
+  disableApprovals("Host disconnected. Reconnect to answer.");
   updateWorkspaceControls();
   setStatus("Offline", "offline");
   if (busy) {
@@ -266,12 +269,20 @@ function handleNativeMessage(message) {
     case "workspaces":
       setWorkspaces(message.workspaces);
       break;
+    case "approval.pending":
+      for (const event of message.events || []) {
+        addApprovalRequest(event);
+      }
+      break;
     case "pong":
       break;
     case "error":
       showError(message.message || message.code || "The host rejected the request.");
       if (message.code === "busy" || message.code === "no_active_turn") {
         setBusy(false);
+      }
+      if (String(message.code || "").startsWith("approval_") && message.request_id) {
+        settleApproval(message.request_id, "deny", message.message || message.code);
       }
       if (
         ["workspace_not_allowed", "workspaces_unavailable", "invalid_message"].includes(message.code) &&
@@ -305,6 +316,7 @@ function resetStream(message) {
   lastSeq = Math.max(0, Number(message.oldest_seq || 0) - 1);
   saveSeq();
   chunkBuffers.clear();
+  clearApprovals();
   clearTranscript();
   addSystem("The host trimmed older events; showing the retained stream.");
   currentTurn = null;
@@ -369,6 +381,7 @@ function base64Bytes(value) {
 function applyEvent(event) {
   switch (event.type) {
     case "turn.accepted":
+      finishPendingApprovals("Previous turn ended.");
       currentTurn = event.turn_id || null;
       currentRequest = event.request_id || currentRequest;
       currentWorkspace = String(event.workspace || "");
@@ -404,6 +417,12 @@ function applyEvent(event) {
       break;
     case "usage":
       showUsage(event);
+      break;
+    case "approval.request":
+      addApprovalRequest(event);
+      break;
+    case "approval.resolved":
+      settleApproval(event.approval_id, event.decision, event.reason);
       break;
     case "turn.completed":
       completeTurn(event);
@@ -519,7 +538,222 @@ function showUsage(event) {
   }
 }
 
+function addApprovalRequest(event) {
+  const id = String(event.approval_id || "");
+  if (!id) {
+    return;
+  }
+  const existing = approvalCards.get(id);
+  if (existing) {
+    existing.event = event;
+    if (!existing.resolved) {
+      existing.allow.disabled = false;
+      existing.deny.disabled = false;
+      startApprovalCountdown(existing);
+    }
+    ui.approvals.hidden = false;
+    return;
+  }
+
+  const root = document.createElement("section");
+  root.className = "approval";
+  root.dataset.state = "pending";
+  root.setAttribute("role", "group");
+  root.setAttribute("aria-label", "Tool approval required");
+
+  const head = document.createElement("div");
+  head.className = "approval-head";
+  const title = document.createElement("h3");
+  title.textContent = "Approval required";
+  const tool = document.createElement("span");
+  tool.className = "approval-tool";
+  tool.textContent = String(event.tool_name || "tool");
+  head.append(title, tool);
+
+  const note = document.createElement("p");
+  note.className = "approval-note";
+  const workspacePath = String(event.workspace || currentWorkspace || "");
+  const workspace = workspaces.find((item) => item.path === workspacePath);
+  note.textContent = `Cake wants to use this tool in ${workspace?.name || workspacePath || "the project workspace"}.`;
+  if (event.call_id) {
+    note.textContent += ` Call ${event.call_id}.`;
+  }
+
+  const input = document.createElement("pre");
+  input.className = "approval-input";
+  input.textContent = formatApprovalInput(event.tool_input);
+
+  const actions = document.createElement("div");
+  actions.className = "approval-actions";
+  const allow = document.createElement("button");
+  allow.type = "button";
+  allow.className = "approval-allow";
+  allow.textContent = "Allow once";
+  const deny = document.createElement("button");
+  deny.type = "button";
+  deny.className = "approval-deny danger";
+  deny.textContent = "Deny";
+  const countdown = document.createElement("span");
+  countdown.className = "approval-countdown";
+  const result = document.createElement("span");
+  result.className = "approval-result";
+  result.hidden = true;
+  actions.append(allow, deny, countdown, result);
+  root.append(head, note, input, actions);
+
+  const card = {
+    id,
+    root,
+    allow,
+    deny,
+    countdown,
+    result,
+    event,
+    resolved: false,
+    timer: null,
+  };
+  allow.addEventListener("click", () => answerApproval(card, "allow"));
+  deny.addEventListener("click", () => answerApproval(card, "deny"));
+  approvalCards.set(id, card);
+  ui.approvals.append(root);
+  ui.approvals.hidden = false;
+  setStatus("Approval needed", "streaming");
+  startApprovalCountdown(card);
+  scrollToBottom();
+}
+
+function formatApprovalInput(value) {
+  const raw = String(value || "");
+  if (!raw.trim()) {
+    return "No arguments";
+  }
+  try {
+    return JSON.stringify(JSON.parse(raw), null, 2);
+  } catch {
+    return raw;
+  }
+}
+
+function approvalDeadline(event) {
+  const parsed = Date.parse(String(event.expires_at || ""));
+  if (Number.isFinite(parsed)) {
+    return parsed;
+  }
+  const timeout = Number(event.timeout_ms);
+  return Date.now() + (timeout > 0 ? timeout : 45000);
+}
+
+function startApprovalCountdown(card) {
+  if (card.timer) {
+    clearInterval(card.timer);
+  }
+  const deadline = approvalDeadline(card.event);
+  const tick = () => {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      card.countdown.textContent = "Timed out; waiting for host";
+      card.allow.disabled = true;
+      card.deny.disabled = true;
+      if (card.timer) {
+        clearInterval(card.timer);
+        card.timer = null;
+      }
+      return;
+    }
+    card.countdown.textContent = `Denies in ${Math.ceil(remaining / 1000)}s`;
+  };
+  tick();
+  card.timer = setInterval(tick, 500);
+}
+
+function answerApproval(card, decision) {
+  if (card.resolved) {
+    return;
+  }
+  card.allow.disabled = true;
+  card.deny.disabled = true;
+  card.countdown.textContent = "Sending…";
+  if (!post({
+    v: PROTOCOL_VERSION,
+    type: "approval",
+    approval_id: card.id,
+    decision,
+  })) {
+    card.allow.disabled = false;
+    card.deny.disabled = false;
+    card.countdown.textContent = "Not sent";
+  }
+}
+
+function settleApproval(id, decision, reason) {
+  const card = approvalCards.get(String(id || ""));
+  if (!card || card.resolved) {
+    return;
+  }
+  card.resolved = true;
+  if (card.timer) {
+    clearInterval(card.timer);
+    card.timer = null;
+  }
+  const state = ["allow", "deny", "timeout"].includes(decision) ? decision : "deny";
+  card.root.dataset.state = state;
+  card.allow.hidden = true;
+  card.deny.hidden = true;
+  card.countdown.hidden = true;
+  card.result.hidden = false;
+  if (state === "allow") {
+    card.result.textContent = "Allowed once. Cake continued.";
+  } else if (state === "timeout") {
+    card.result.textContent = "Denied: no answer before the timeout.";
+  } else {
+    card.result.textContent = "Denied.";
+  }
+  const detail = String(reason || "").trim();
+  if (detail && state !== "allow" && !detail.startsWith("Denied")) {
+    card.result.textContent += ` ${detail}`;
+  }
+  if (busy) {
+    const pending = [...approvalCards.values()].some((item) => !item.resolved);
+    setStatus(pending ? "Approval needed" : "Streaming", "streaming");
+  }
+}
+
+function disableApprovals(reason) {
+  for (const card of approvalCards.values()) {
+    if (card.resolved) {
+      continue;
+    }
+    if (card.timer) {
+      clearInterval(card.timer);
+      card.timer = null;
+    }
+    card.allow.disabled = true;
+    card.deny.disabled = true;
+    card.countdown.textContent = reason;
+  }
+}
+
+function finishPendingApprovals(reason) {
+  for (const card of approvalCards.values()) {
+    if (!card.resolved) {
+      settleApproval(card.id, "deny", reason);
+    }
+  }
+}
+
+function clearApprovals() {
+  for (const card of approvalCards.values()) {
+    if (card.timer) {
+      clearInterval(card.timer);
+    }
+  }
+  approvalCards.clear();
+  ui.approvals.replaceChildren();
+  ui.approvals.hidden = true;
+}
+
 function completeTurn(event) {
+  finishPendingApprovals("Turn ended before an answer.");
   setBusy(false);
   setStatus("Connected", "connected");
   const interrupted = event.subtype === "interrupted" || event.error === "stopped by user";
@@ -553,6 +787,7 @@ function completeTurn(event) {
 }
 
 function failTurn(event) {
+  finishPendingApprovals("Turn ended before an answer.");
   setBusy(false);
   setStatus("Connected", "connected");
   const message = event.error || "Cake failed.";
@@ -723,6 +958,7 @@ function sendPrompt() {
   }
   currentRequest = requestId;
   currentTurn = null;
+  clearApprovals();
   assistantNode = null;
   assistantItem = null;
   assistantByItem.clear();

@@ -8,9 +8,10 @@ stream. A service-worker restart, panel close, or browser restart must not
 orphan a running turn.
 
 P0 deliberately keeps the surface small: current-page text, an editable prompt,
-a streamed answer, stop, and reconnect. The first P1 slice adds a host-managed
-workspace allowlist and explicit project mode. Approvals, screenshots, session
-picking, and packaged installation come later.
+a streamed answer, stop, and reconnect. The first P1 slices add a host-managed
+workspace allowlist, explicit project mode, and a structured tool-approval
+bridge. Screenshots, session picking, durable replay, and packaged installation
+come later.
 
 ## Process model
 
@@ -31,7 +32,9 @@ side panel ──connectNative──▶ native shim ──0600 Unix socket──
   the selected workspace. Page mode adds `--no-tools --no-skills
   --no-project-config` so a page attachment cannot gain tool authority. Project
   mode omits those flags and uses Cake's normal project configuration, trust
-  decision, sandbox, and tools.
+  decision, sandbox, and tools. A project turn also receives a random approval
+  token and socket address; the installed `PreToolUse` hook uses them to ask the
+  daemon before each tool call.
 
 The daemon starts on the first native connection. `CAKE_CHROME_NO_AUTOSTART=1`
 disables that for debugging. A lock file prevents two daemons; the socket is
@@ -83,6 +86,44 @@ The toolbar action must remain an `action.onClicked` handler that calls
 click only toggles the side panel through `setPanelBehavior`, so using that
 shortcut would leave the panel unable to read the page that invoked it.
 
+## Tool approvals
+
+The approval bridge is a user-level Cake `PreToolUse` hook installed by
+`cake-chrome-host approval install`. The command edits
+`<config>/cake/hooks.json` in place, preserving every other event and entry, and
+tags its entry with `x-cake-chrome: "approval"`. `approval status` reports the
+installed command and `approval uninstall` removes only the tagged entry.
+
+The installed shell entry is deliberately inert outside a Cake Chrome project
+turn: when `CAKE_CHROME_APPROVAL_SOCKET` or `CAKE_CHROME_APPROVAL_TOKEN` is
+missing it prints `{"continue":true}` without starting the host. A stale host
+path therefore cannot break unrelated Cake runs. In a project turn the host
+sets both variables plus `CAKE_CHROME_APPROVAL_TURN` and a bounded timeout, and
+the entry executes `cake-chrome-host approval-hook`.
+
+The hook reads Cake's `PreToolUse` JSON, opens the owner-only Unix socket, and
+sends an `approval.request` before `hello`. The daemon checks the per-turn
+256-bit token and the active turn, records a pending approval, and broadcasts a
+sequenced `approval.request` event. The side panel renders one card per pending
+call with the tool name, call id, bounded structured input, **Allow once**, and
+**Deny** buttons. A reconnect receives the still-pending events after history
+replay, so the cards remain answerable. The decision is never sticky: every tool
+call gets a new card.
+
+The daemon denies a pending approval after 45 seconds and broadcasts
+`approval.resolved` with decision `timeout`; the hook receives `deny`, so Cake
+blocks the tool and records a permission denial. A stop, turn end, daemon
+shutdown, or hook disconnect also resolves pending approvals as `deny` with a
+reason. The hook itself waits slightly longer than the daemon and denies if the
+socket or token is unavailable, so the bridge fails closed in project mode. The
+hook entry is marked `fail_closed: true` for the same reason.
+
+This is approval, not sandbox bypass. Cake still applies its configured
+sandbox, trust decision, and tool policy after the user allows a call. A trusted
+user or project `PreToolUse` hook can independently rewrite tool arguments
+after Cake has already supplied the payload this bridge approved; those hooks
+carry the same host authority and are part of Cake's trust boundary.
+
 ## Protocol and replay
 
 Protocol v1 is documented in [`../protocol/v1/README.md`](../protocol/v1/README.md).
@@ -94,8 +135,8 @@ The important invariants:
 - If the requested sequence is ahead or older than the retained buffer, the
   daemon sends `reset` and replays the retained range. The extension clears the
   transcript and continues from `oldest_seq - 1`.
-- The `workspaces` request and response are configuration, not events; they do
-  not consume a sequence.
+- The `workspaces` and `approval.pending` messages are configuration, not
+  events; they do not consume a sequence.
 - Host messages above 1 MiB are split into unordered chunks with a shared
   `chunk_id`; the extension reassembles by index and parses the original JSON.
 - The history is bounded by event count and bytes. P0 does not persist it; a
@@ -117,7 +158,9 @@ the URL, title, page text, and selection.
 The host inherits Chrome's environment. A browser launched from Finder receives
 the launchd environment, not shell exports, so provider variables named in
 `settings.toml` must be present there (or Chrome must be started from a shell
-that exports them). `CAKE_BIN` selects Cake itself.
+that exports them). `CAKE_BIN` selects Cake itself. For project mode the host
+overrides `CAKE_CHROME_APPROVAL_*` with values for that turn; page mode strips
+any inherited approval variables.
 
 The daemon starts one turn at a time and rejects a second prompt with `busy`.
 Stop sends SIGINT to the Cake process group so child tools also stop. After five
@@ -145,6 +188,8 @@ picker and replay hydration remain P1.
   most 60,000.
 - Selection: 20,000 characters.
 - Tool output displayed by the extension: 64,000 characters.
+- Approval tool input: 32,000 characters; 32 pending approvals per turn.
+- Approval timeout: 45 seconds, then deny.
 - Event history: 2,000 events or 8 MiB, whichever comes first.
 
 The extension has no remote code, no remote images, no provider credentials, and
@@ -158,6 +203,10 @@ action. All rendered host and page text is assigned with `textContent`.
 | Native manifest missing | The panel shows the packaging instructions; no daemon starts. |
 | Workspace not allowlisted | The daemon rejects the prompt with `workspace_not_allowed`; no Cake process starts. |
 | Allowlist unreadable | Project prompts fail with `workspaces_unavailable`; page mode still works. |
+| Approval hook not installed | Project mode runs without approval cards; `doctor` warns. Run `cake-chrome-host approval install`. |
+| Approval hook unavailable | Its `fail_closed` entry denies project tools; unrelated Cake runs still print an allow from the inert shell branch. |
+| Approval timeout | The daemon resolves the card as `timeout`, the hook denies, and Cake records a permission denial. |
+| Panel closes during an approval | The daemon keeps waiting; a reopened panel receives the pending card and can answer until the timeout. |
 | Cake missing | `cake.Start` fails; `turn.failed` names `CAKE_BIN` and PATH. |
 | Cake exits before `task_start` | `turn.failed` includes the bounded stderr tail. |
 | Provider failure after `task_start` | Cake's `task_complete` carries the error subtype; the panel shows it. |
@@ -167,16 +216,15 @@ action. All rendered host and page text is assigned with `textContent`.
 
 ## Roadmap
 
-- **P1 (in progress)**: host-managed workspace allowlist and project mode are
-  implemented. Remaining: durable event storage; session picker via `cake
-  replay`; continue-in-terminal; structured approval bridge through a user-level
-  `PreToolUse` hook with timeout deny; `doctor` coverage for extension ID and GUI
-  environment.
+- **P1 (in progress)**: host-managed workspace allowlist, project mode, and the
+  `PreToolUse` approval bridge are implemented. Remaining: durable event
+  storage; session picker via `cake replay`; continue-in-terminal; `doctor`
+  coverage for extension ID and GUI environment.
 - **P2**: `cake serve --stdio` for queue/interrupt and one MCP handshake; prompt
   image attachments.
 - **P3**: browser tools with per-action approval.
 
-Page mode does not expose tools. Project mode does, so the allowlist, explicit
-selection, Cake's trust decision, and Cake's sandbox are the current boundary;
-the structured approval bridge is the remaining P1 hardening. Do not turn page
-mode into a tool-using mode by removing `--no-tools`.
+Page mode does not expose tools. Project mode exposes Cake's normal tools, so
+the allowlist, explicit selection, Cake's trust decision, Cake's sandbox, and
+per-call approval are the boundary. Do not turn page mode into a tool-using mode
+by removing `--no-tools`.

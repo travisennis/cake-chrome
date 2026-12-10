@@ -10,12 +10,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"github.com/travisennis/cake-chrome/host/internal/approval"
 	"github.com/travisennis/cake-chrome/host/internal/protocol"
 )
 
@@ -26,10 +28,13 @@ const (
 )
 
 type Options struct {
-	Binary      string
-	Workspace   string
-	TurnID      string
-	ProjectMode bool
+	Binary          string
+	Workspace       string
+	TurnID          string
+	ProjectMode     bool
+	ApprovalSocket  string
+	ApprovalToken   string
+	ApprovalTimeout time.Duration
 }
 
 type Turn struct {
@@ -91,6 +96,15 @@ type usage struct {
 func Start(ctx context.Context, opts Options, page *protocol.Page, prompt string) (*Turn, error) {
 	cmd := exec.CommandContext(ctx, opts.Binary, arguments(opts.ProjectMode)...)
 	cmd.Dir = opts.Workspace
+	if opts.ProjectMode && opts.ApprovalSocket != "" && opts.ApprovalToken != "" {
+		timeout := opts.ApprovalTimeout
+		if timeout <= 0 {
+			timeout = approval.DefaultTimeout
+		}
+		cmd.Env = approval.Environment(os.Environ(), opts.ApprovalSocket, opts.ApprovalToken, opts.TurnID, timeout)
+	} else {
+		cmd.Env = approval.WithoutTurn(os.Environ())
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {

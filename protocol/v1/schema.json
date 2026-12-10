@@ -76,6 +76,31 @@
         },
         {
           "type": "object",
+          "required": ["v", "type", "approval_id", "decision"],
+          "properties": {
+            "v": {"const": 1},
+            "type": {"const": "approval"},
+            "approval_id": {"type": "string", "minLength": 1, "maxLength": 128},
+            "decision": {"enum": ["allow", "deny"]}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["v", "type", "token", "tool_name"],
+          "properties": {
+            "v": {"const": 1},
+            "type": {"const": "approval.request"},
+            "token": {"type": "string", "minLength": 1, "maxLength": 256},
+            "turn_id": {"type": "string"},
+            "call_id": {"type": "string", "maxLength": 128},
+            "tool_name": {"type": "string", "minLength": 1, "maxLength": 128},
+            "tool_input": {"type": "string", "maxLength": 32000}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
           "required": ["v", "type"],
           "properties": {
             "v": {"const": 1},
@@ -183,6 +208,34 @@
         },
         {
           "type": "object",
+          "required": ["type", "turn_id", "approval_id", "tool_name", "expires_at"],
+          "properties": {
+            "type": {"const": "approval.request"},
+            "turn_id": {"type": "string", "minLength": 1},
+            "workspace": {"type": "string"},
+            "approval_id": {"type": "string", "minLength": 1, "maxLength": 128},
+            "call_id": {"type": "string", "maxLength": 128},
+            "tool_name": {"type": "string", "minLength": 1, "maxLength": 128},
+            "tool_input": {"type": "string", "maxLength": 32000},
+            "expires_at": {"type": "string", "minLength": 1},
+            "timeout_ms": {"type": "integer", "minimum": 1}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["type", "turn_id", "approval_id", "decision"],
+          "properties": {
+            "type": {"const": "approval.resolved"},
+            "turn_id": {"type": "string", "minLength": 1},
+            "approval_id": {"type": "string", "minLength": 1, "maxLength": 128},
+            "decision": {"enum": ["allow", "deny", "timeout"]},
+            "reason": {"type": "string", "maxLength": 4000}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
           "required": ["type", "turn_id", "subtype"],
           "properties": {
             "type": {"const": "turn.completed"},
@@ -285,6 +338,31 @@
             "v": {"const": 1},
             "type": {"const": "pong"},
             "request_id": {"type": "string"}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["v", "type", "events"],
+          "properties": {
+            "v": {"const": 1},
+            "type": {"const": "approval.pending"},
+            "events": {
+              "type": "array",
+              "items": {"$ref": "#/$defs/event"}
+            }
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["v", "type", "approval_id", "decision"],
+          "properties": {
+            "v": {"const": 1},
+            "type": {"const": "approval.response"},
+            "approval_id": {"type": "string", "minLength": 1, "maxLength": 128},
+            "decision": {"enum": ["allow", "deny"]},
+            "reason": {"type": "string", "maxLength": 4000}
           },
           "additionalProperties": true
         }
