@@ -157,7 +157,7 @@ action. All rendered host and page text is assigned with `textContent`.
 | --- | --- |
 | Native manifest missing | The panel shows the packaging instructions; no daemon starts. |
 | Workspace not allowlisted | The daemon rejects the prompt with `workspace_not_allowed`; no Cake process starts. |
-| Allowlist unreadable | The daemon rejects project prompts and the panel refreshes the list; page mode still works. |
+| Allowlist unreadable | Project prompts fail with `workspaces_unavailable`; page mode still works. |
 | Cake missing | `cake.Start` fails; `turn.failed` names `CAKE_BIN` and PATH. |
 | Cake exits before `task_start` | `turn.failed` includes the bounded stderr tail. |
 | Provider failure after `task_start` | Cake's `task_complete` carries the error subtype; the panel shows it. |
