@@ -37,13 +37,16 @@ build:
 version-check: build
     ./dist/cake-chrome-host version | grep -q 'cake-chrome-host '
 
-ci: fmt-check vet test extension-check build version-check
+ci: fmt-check vet test extension-check build version-check install-qa
 
 install:
     go build -o "{{env_var('HOME')}}/bin/cake-chrome-host" ./host/cmd/cake-chrome-host
 
+install-qa: build
+    bash scripts/install-qa.sh
+
 doctor: build
-    ./dist/cake-chrome-host doctor
+    if [ -x "$HOME/bin/cake-chrome-host" ]; then CAKE_CHROME_HOST_BIN="$HOME/bin/cake-chrome-host" ./dist/cake-chrome-host doctor; else ./dist/cake-chrome-host doctor; fi
 
 # Real Chrome for Testing page-question, Stop, and project approval smoke. Not part of CI.
 # Requires a normal terminal and the provider environment Cake needs.

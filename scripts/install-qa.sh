@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# Offline install QA for the native-messaging manifest. Uses a temporary HOME,
+# never starts Chrome, and never calls a model.
+set -euo pipefail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+host_source="$root/dist/cake-chrome-host"
+extension_source="$root/dist/extension"
+[ -x "$host_source" ] || {
+  echo "install-qa: missing $host_source; run just build" >&2
+  exit 1
+}
+[ -f "$extension_source/manifest.json" ] || {
+  echo "install-qa: missing $extension_source/manifest.json; run just build" >&2
+  exit 1
+}
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/cake-chrome-install-qa.XXXXXX")
+cleanup() { rm -rf "$tmp"; }
+trap cleanup EXIT
+
+home="$tmp/home"
+work="$tmp/work"
+mkdir -p "$home/bin" "$tmp/config" "$tmp/state" "$work/dist"
+cp "$host_source" "$home/bin/cake-chrome-host"
+chmod 700 "$home/bin/cake-chrome-host"
+cp -R "$extension_source" "$work/dist/extension"
+
+cat >"$home/bin/cake" <<'EOF'
+#!/bin/sh
+printf 'cake 0.0.0-install-qa\n'
+EOF
+chmod 700 "$home/bin/cake"
+
+export HOME="$home"
+export XDG_CONFIG_HOME="$tmp/config"
+export CAKE_CHROME_STATE_DIR="$tmp/state/cake-chrome"
+export CAKE_BIN="$home/bin/cake"
+unset CAKE_CHROME_HOST_BIN
+
+host_bin="$home/bin/cake-chrome-host"
+extension_id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+other_id=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+
+fail() {
+  echo "install-qa: $*" >&2
+  exit 1
+}
+
+resolve_path() {
+  if command -v realpath >/dev/null 2>&1; then
+    realpath "$1"
+    return
+  fi
+  local dir
+  dir=$(cd "$(dirname "$1")" && pwd -P)
+  printf '%s/%s\n' "$dir" "$(basename "$1")"
+}
+
+inode_of() {
+  case "$(uname -s)" in
+    Darwin) stat -f '%i' "$1" ;;
+    *) stat -c '%i' "$1" ;;
+  esac
+}
+
+if "$host_bin" install --browser chrome >/dev/null 2>&1; then
+  fail "install accepted a missing extension ID"
+fi
+if "$host_bin" install --extension-id short --browser chrome >/dev/null 2>&1; then
+  fail "install accepted an invalid extension ID"
+fi
+
+install_output=$("$host_bin" install --extension-id "$extension_id" --browser chrome)
+manifest=$(printf '%s\n' "$install_output" | sed -n 's/^  manifest: //p')
+host_path=$(printf '%s\n' "$install_output" | sed -n 's/^  host: //p')
+[ -n "$manifest" ] || fail "install did not print a manifest path"
+[ -n "$host_path" ] || fail "install did not print a host path"
+[ -f "$manifest" ] || fail "manifest $manifest was not written"
+host_real=$(resolve_path "$host_bin")
+[ "$host_path" = "$host_real" ] || fail "manifest host path is $host_path, want $host_real"
+grep -Fq "\"name\": \"com.travisennis.cake_chrome\"" "$manifest" ||
+  fail "manifest name is missing"
+grep -Fq "\"path\": \"$host_path\"" "$manifest" ||
+  fail "manifest host path is missing"
+grep -Fq "\"chrome-extension://$extension_id/\"" "$manifest" ||
+  fail "manifest extension origin is missing"
+case "$(uname -s)" in
+  Darwin) manifest_mode=$(stat -f '%Lp' "$manifest") ;;
+  *) manifest_mode=$(stat -c '%a' "$manifest") ;;
+esac
+[ "$manifest_mode" = 644 ] || fail "manifest mode is $manifest_mode, want 644"
+
+inode_before=$(inode_of "$manifest")
+repeat_output=$("$host_bin" install --extension-id "$extension_id" --browser chrome)
+inode_after=$(inode_of "$manifest")
+grep -Fq "already installed" <<<"$repeat_output" ||
+  fail "repeated install did not report an existing manifest"
+[ "$inode_before" = "$inode_after" ] || fail "repeated install rewrote the manifest"
+
+run_doctor() {
+  (cd "$work" && "$host_bin" doctor --json --extension-id "$extension_id")
+}
+
+if ! run_doctor >"$tmp/doctor.json" 2>&1; then
+  cat "$tmp/doctor.json" >&2
+  fail "doctor rejected the installed manifest"
+fi
+grep -Fq '"name": "native-manifest"' "$tmp/doctor.json" ||
+  fail "doctor did not report the native manifest"
+grep -Fq '"name": "extension-id"' "$tmp/doctor.json" ||
+  fail "doctor did not report the extension ID"
+grep -Fq "origin $extension_id" "$tmp/doctor.json" ||
+  fail "doctor did not report the installed origin"
+grep -Fq "$host_path" "$tmp/doctor.json" ||
+  fail "doctor did not report the installed host path"
+
+brave_output=$("$host_bin" install --extension-id "$extension_id" --browser brave)
+brave_manifest=$(printf '%s\n' "$brave_output" | sed -n 's/^  manifest: //p')
+[ -f "$brave_manifest" ] || fail "brave manifest was not written"
+"$host_bin" uninstall --browser brave >/dev/null
+[ -f "$manifest" ] || fail "uninstalling brave removed the chrome manifest"
+[ ! -e "$brave_manifest" ] || fail "brave manifest was not removed"
+
+sed "s|chrome-extension://$extension_id/|chrome-extension://$other_id/|" "$manifest" >"$manifest.tmp"
+mv "$manifest.tmp" "$manifest"
+if run_doctor >"$tmp/doctor-mismatch.json" 2>&1; then
+  fail "doctor accepted an origin mismatch"
+fi
+grep -Fq "does not match extension ID $extension_id" "$tmp/doctor-mismatch.json" ||
+  fail "doctor did not explain the origin mismatch"
+
+"$host_bin" install --extension-id "$extension_id" --browser chrome >/dev/null
+stale_host="$tmp/stale/cake-chrome-host"
+mkdir -p "$(dirname "$stale_host")"
+cp "$host_bin" "$stale_host"
+chmod 700 "$stale_host"
+sed "s|\"path\": \"$host_path\"|\"path\": \"$stale_host\"|" "$manifest" >"$manifest.tmp"
+mv "$manifest.tmp" "$manifest"
+if run_doctor >"$tmp/doctor-stale.json" 2>&1; then
+  fail "doctor accepted a stale host path"
+fi
+grep -Fq "is stale; expected $host_path" "$tmp/doctor-stale.json" ||
+  fail "doctor did not explain the stale host path"
+
+uninstall_output=$("$host_bin" uninstall --browser chrome)
+grep -Fq "Removed the native-messaging manifest" <<<"$uninstall_output" ||
+  fail "uninstall did not report a removal"
+[ ! -e "$manifest" ] || fail "uninstall left the manifest in place"
+repeat_uninstall=$("$host_bin" uninstall --browser chrome)
+grep -Fq "No native-messaging manifest" <<<"$repeat_uninstall" ||
+  fail "repeated uninstall was not idempotent"
+
+echo "PASS: install-qa (offline, temporary HOME)"

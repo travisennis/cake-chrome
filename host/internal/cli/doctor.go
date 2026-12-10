@@ -2,6 +2,8 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,13 +27,24 @@ type nativeManifest struct {
 	AllowedOrigins []string `json:"allowed_origins"`
 }
 
-func doctor() (doctorReport, bool) {
+func doctor(extensionID string) (doctorReport, bool) {
 	report := doctorReport{Version: version.String(), Protocol: protocol.Version}
 	failed := false
 	add := func(name, status, detail string) {
 		report.Checks = append(report.Checks, doctorCheck{Name: name, Status: status, Detail: detail})
 		if status == "fail" {
 			failed = true
+		}
+	}
+
+	expectedID := strings.TrimSpace(extensionID)
+	configuredID := expectedID != ""
+	if configuredID {
+		if err := config.ValidateExtensionID(expectedID); err != nil {
+			add("extension-id", "fail", err.Error())
+			expectedID = ""
+		} else {
+			add("extension-id", "ok", expectedID+" (configured)")
 		}
 	}
 
@@ -124,6 +137,7 @@ func doctor() (doctorReport, bool) {
 		var manifest struct {
 			Version     string   `json:"version"`
 			Permissions []string `json:"permissions"`
+			Key         string   `json:"key"`
 		}
 		raw, err := os.ReadFile(extension)
 		if err != nil {
@@ -134,7 +148,21 @@ func doctor() (doctorReport, bool) {
 			add("extension", "fail", "manifest lacks nativeMessaging")
 		} else {
 			add("extension", "ok", fmt.Sprintf("%s v%s", extension, manifest.Version))
+			if !configuredID {
+				id, source, err := extensionIDForManifest(extension, manifest.Key)
+				if err != nil {
+					add("extension-id", "warn", err.Error())
+				} else {
+					expectedID = id
+					add("extension-id", "ok", fmt.Sprintf("%s (%s)", id, source))
+				}
+			}
 		}
+	}
+
+	hostBin, hostErr := config.HostBinary()
+	if hostErr != nil {
+		add("host", "fail", hostErr.Error())
 	}
 
 	manifestCount := 0
@@ -163,12 +191,22 @@ func doctor() (doctorReport, bool) {
 			add("native-manifest", "fail", fmt.Sprintf("%s: host path is not absolute", path))
 		case !isExecutable(manifest.Path):
 			add("native-manifest", "fail", fmt.Sprintf("%s: host path is not executable", path))
-		case len(manifest.AllowedOrigins) == 0:
-			add("native-manifest", "fail", fmt.Sprintf("%s: allowed_origins is empty", path))
+		case hostErr == nil && !sameFile(manifest.Path, hostBin):
+			add("native-manifest", "fail", fmt.Sprintf("%s: host path %s is stale; expected %s; run cake-chrome-host install again", path, manifest.Path, hostBin))
+		case len(manifest.AllowedOrigins) != 1:
+			add("native-manifest", "fail", fmt.Sprintf("%s: allowed_origins has %d entries; want exactly one extension origin", path, len(manifest.AllowedOrigins)))
 		case hasWildcard(manifest.AllowedOrigins):
 			add("native-manifest", "fail", fmt.Sprintf("%s: allowed_origins contains a wildcard", path))
 		default:
-			add("native-manifest", "ok", fmt.Sprintf("%s -> %s", path, manifest.Path))
+			originID, err := extensionIDFromOrigin(manifest.AllowedOrigins[0])
+			switch {
+			case err != nil:
+				add("native-manifest", "fail", fmt.Sprintf("%s: %v", path, err))
+			case expectedID != "" && originID != expectedID:
+				add("native-manifest", "fail", fmt.Sprintf("%s: origin %s does not match extension ID %s; run cake-chrome-host install again", path, manifest.AllowedOrigins[0], expectedID))
+			default:
+				add("native-manifest", "ok", fmt.Sprintf("%s -> %s (origin %s)", path, manifest.Path, originID))
+			}
 		}
 	}
 	if manifestCount == 0 {
@@ -183,25 +221,87 @@ func doctor() (doctorReport, bool) {
 }
 
 func findExtensionManifest() (string, error) {
+	var candidates []string
 	if cwd, err := os.Getwd(); err == nil {
-		path := filepath.Join(cwd, "extension", "manifest.json")
-		if _, err := os.Stat(path); err == nil {
-			return path, nil
+		candidates = append(candidates,
+			filepath.Join(cwd, "dist", "extension", "manifest.json"),
+			filepath.Join(cwd, "extension", "manifest.json"),
+		)
+	}
+	if executable, err := os.Executable(); err == nil {
+		dir := filepath.Dir(executable)
+		candidates = append(candidates,
+			filepath.Join(dir, "extension", "manifest.json"),
+			filepath.Join(dir, "..", "extension", "manifest.json"),
+		)
+	}
+	for _, path := range candidates {
+		absolute, err := filepath.Abs(path)
+		if err != nil {
+			continue
+		}
+		if _, err := os.Stat(absolute); err == nil {
+			return absolute, nil
 		}
 	}
-	executable, err := os.Executable()
+	return "", errors.New("extension/manifest.json not found in ./dist/extension, ./extension, next to the host binary, or its parent")
+}
+
+// extensionIDForManifest derives the ID Chrome assigns to an unpacked
+// extension from its absolute directory, or from the manifest key when present.
+func extensionIDForManifest(manifestPath, key string) (string, string, error) {
+	if key = strings.TrimSpace(key); key != "" {
+		raw, err := base64.StdEncoding.DecodeString(key)
+		if err != nil {
+			return "", "", fmt.Errorf("extension manifest key is not valid base64: %w", err)
+		}
+		if len(raw) == 0 {
+			return "", "", errors.New("extension manifest key is empty")
+		}
+		return extensionIDFromDigest(sha256.Sum256(raw)), "manifest key", nil
+	}
+	dir, err := filepath.Abs(filepath.Dir(manifestPath))
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	path := filepath.Join(filepath.Dir(executable), "..", "extension", "manifest.json")
-	path, err = filepath.Abs(path)
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = resolved
+	}
+	return extensionIDFromDigest(sha256.Sum256([]byte(dir))), "unpacked path", nil
+}
+
+func extensionIDFromDigest(sum [sha256.Size]byte) string {
+	const alphabet = "abcdefghijklmnop"
+	id := make([]byte, 32)
+	for index := 0; index < 16; index++ {
+		id[index*2] = alphabet[sum[index]>>4]
+		id[index*2+1] = alphabet[sum[index]&0x0f]
+	}
+	return string(id)
+}
+
+func extensionIDFromOrigin(origin string) (string, error) {
+	const prefix = "chrome-extension://"
+	if !strings.HasPrefix(origin, prefix) || !strings.HasSuffix(origin, "/") {
+		return "", fmt.Errorf("origin %q is not a chrome-extension origin", origin)
+	}
+	id := strings.TrimSuffix(strings.TrimPrefix(origin, prefix), "/")
+	if err := config.ValidateExtensionID(id); err != nil {
+		return "", fmt.Errorf("origin %q: %w", origin, err)
+	}
+	return id, nil
+}
+
+func sameFile(left, right string) bool {
+	leftInfo, err := os.Stat(left)
 	if err != nil {
-		return "", err
+		return false
 	}
-	if _, err := os.Stat(path); err == nil {
-		return path, nil
+	rightInfo, err := os.Stat(right)
+	if err != nil {
+		return false
 	}
-	return "", errors.New("extension/manifest.json not found from the current directory or the host binary")
+	return os.SameFile(leftInfo, rightInfo)
 }
 
 func isExecutable(path string) bool {

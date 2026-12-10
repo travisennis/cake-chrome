@@ -8,9 +8,9 @@ events, and survives a Chrome service-worker restart.
 
 > **Status: P0 plus the first P1 slices.** Page text, selection, streaming
 > answers, stop, reconnect, a host-managed workspace allowlist, explicit project
-> mode, per-call tool approval, and native-messaging manifest install work.
-> Screenshot input, session picking, durable event storage, and a Homebrew or
-> signed package are not implemented yet.
+> mode, per-call tool approval, native-messaging manifest install, and offline
+> install QA work. Screenshot input, session picking, durable event storage, and
+> a Homebrew or signed package are not implemented yet.
 
 ## How it works
 
@@ -82,11 +82,13 @@ uninstall` removes only the Cake Chrome entry.
 just hooks
 just build
 just ci
+just install-qa
 just doctor
 just smoke
 
 cake-chrome-host install --extension-id ID [--browser chrome]
 cake-chrome-host uninstall [--browser chrome]
+cake-chrome-host doctor [--json] [--extension-id ID]
 cake-chrome-host approval install
 cake-chrome-host approval status
 cake-chrome-host approval uninstall
@@ -99,10 +101,19 @@ to `chrome`; use `chromium`, `edge`, or `brave`, or a Chrome channel name on
 macOS. Run the command from the installed host path so the manifest does not
 pin a build in `dist`.
 
+`cake-chrome-host doctor` derives the unpacked extension ID from the extension
+path (or accepts `--extension-id`), then fails when an installed manifest names
+a different origin, more than one origin, a non-extension origin, or a host path
+that is not the current binary. `just doctor` checks `~/bin/cake-chrome-host`
+when it exists.
+
 `just build` writes `dist/cake-chrome-host` and copies the extension to
 `dist/extension`. `just ci` runs formatting, vet, Go tests, extension checks,
-build, and a version check. CI tests use a fake Cake binary and never call a
-model.
+build, a version check, and the offline install QA. CI tests use a fake Cake
+binary and never call a model. `just install-qa` alone exercises install,
+repeat install, origin mismatch, stale host path, scoped uninstall, and repeated
+uninstall under a temporary `HOME`; it starts no browser and makes no model
+calls.
 
 `just smoke` is a separate developer check that drives a real Chrome for
 Testing side panel through a page question, a Stop, and a project-mode approval

@@ -44,6 +44,9 @@ the wire shape, or the page-first boundary.
   extension ID, writes mode `0644` atomically, and is idempotent. `uninstall`
   removes only Cake Chrome's manifest for that browser. Run install from the
   installed host path, not `dist`, so the manifest does not pin a build.
+  `doctor` derives the unpacked extension ID from `dist/extension` (or uses
+  `--extension-id`) and fails on an origin mismatch or a host path that is not
+  the current binary.
 - Protocol v1 is a compatibility surface. Additive fields are allowed; a
   breaking shape needs a new version and a migration in the extension.
 - Command output in the stream may be large. Keep the 1 MiB native outbound
@@ -63,6 +66,7 @@ just extension-check
 just check
 just build
 just ci
+just install-qa     # offline manifest QA with a temporary HOME
 just doctor
 just smoke          # real Chrome + model smoke; not run by CI
 just install        # builds into ~/bin; not run by CI
@@ -75,6 +79,7 @@ cake-chrome-host approval status [--json]
 cake-chrome-host approval uninstall
 cake-chrome-host install --extension-id ID [--browser NAME]
 cake-chrome-host uninstall [--browser NAME]
+cake-chrome-host doctor [--json] [--extension-id ID]
 ```
 
 `just smoke` is the explicit end-to-end developer check. It downloads Chrome

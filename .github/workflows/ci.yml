@@ -26,4 +26,9 @@ jobs:
       - name: Extension
         run: node scripts/check-extension.mjs
       - name: Build
-        run: go build -trimpath -o dist/cake-chrome-host ./host/cmd/cake-chrome-host
+        run: |
+          go build -trimpath -o dist/cake-chrome-host ./host/cmd/cake-chrome-host
+          rm -rf dist/extension
+          cp -R extension dist/extension
+      - name: Install QA
+        run: bash scripts/install-qa.sh

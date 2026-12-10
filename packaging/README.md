@@ -46,7 +46,11 @@ file is already gone and never removes another host's manifest.
 
 `cake-chrome-host doctor` checks the paths for Chrome, Chrome Beta/Dev/Canary,
 Chromium, Edge, and Brave on macOS, and for Chrome, Chromium, Edge, and Brave on
-Linux.
+Linux. It derives the unpacked extension ID from the extension path and fails
+when an installed manifest has a different origin, more than one origin, a
+non-extension origin, or a host path that is not the current host binary. Use
+`--extension-id ID` when the ID cannot be derived, for example for a packaged
+or profile-local extension.
 
 For an isolated Chrome for Testing or other disposable profile, Chrome reads
 manifests from `<user-data-dir>/NativeMessagingHosts/` instead. The install
@@ -82,8 +86,16 @@ install` again so the command matches; `doctor` warns when it is stale.
 ## 4. Verify
 
 ```sh
+just install-qa
 just doctor
 ```
+
+`just install-qa` builds and checks the manifest flow with a temporary `HOME`:
+first install, idempotent repeat, browser selection, origin mismatch, stale host
+path, scoped uninstall, and repeated uninstall. It starts no browser and spends
+no model quota. `just doctor` uses `~/bin/cake-chrome-host` as the expected
+host when that binary exists, so run `just install` first after changing the
+host.
 
 The host starts on the first `connectNative` call and stays detached. The
 extension has no provider keys and makes no model calls; it only talks to the

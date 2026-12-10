@@ -61,6 +61,21 @@ changing the host binary or extension ID replaces it atomically. Uninstall
 removes only that manifest path and is idempotent. Run install from the
 installed host path so the manifest does not pin a build under `dist`.
 
+`cake-chrome-host doctor` derives the unpacked extension ID from the extension
+directory, or from the manifest `key` when present. `--extension-id ID`
+overrides that when the extension was packaged or installed elsewhere. It fails
+when an installed manifest has a different origin, more than one origin, a
+non-extension origin, or a `path` that is not the current host binary. `just
+doctor` sets the expected host to `~/bin/cake-chrome-host` when that file
+exists, so it checks the installation Chrome will launch rather than the freshly
+built copy under `dist`.
+
+`just install-qa` is the offline check for this flow. It uses a temporary
+`HOME`, installs the built host and a fixed extension ID, and verifies the
+first install, an idempotent repeat, browser scoping, an origin mismatch, a
+stale host path, and both uninstall paths. It starts no browser and makes no
+model calls.
+
 For a disposable Chrome profile, Chrome reads manifests from
 `<user-data-dir>/NativeMessagingHosts/`; the CLI targets the browser's normal
 profile directory and the smoke script writes its own profile-local manifest.

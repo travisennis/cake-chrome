@@ -35,7 +35,8 @@ Usage:
                                   Write the native-messaging manifest
   cake-chrome-host uninstall [--browser NAME]
                                   Remove the native-messaging manifest
-  cake-chrome-host doctor [--json] Check Cake, the host, and native manifests
+  cake-chrome-host doctor [--json] [--extension-id ID]
+                                  Check Cake, the host, and native manifests
   cake-chrome-host version         Print the build identity
 
 Running with no arguments is the same as "native". Chrome starts the host with
@@ -398,10 +399,11 @@ func runDoctor(args []string, stdout, stderr io.Writer) int {
 	set := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	set.SetOutput(stderr)
 	asJSON := set.Bool("json", false, "print JSON")
+	extensionID := set.String("extension-id", "", "expected extension ID")
 	if err := set.Parse(args); err != nil {
 		return 2
 	}
-	report, failed := doctor()
+	report, failed := doctor(*extensionID)
 	if *asJSON {
 		encoder := json.NewEncoder(stdout)
 		encoder.SetIndent("", "  ")
