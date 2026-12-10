@@ -40,10 +40,11 @@ normal trust decision, configured sandbox, tools, and project configuration
 apply. Each tool call opens an approval card showing the tool name, call id, and
 bounded tool input. **Allow once** runs that call; **Deny** blocks it. No answer
 within 45 seconds denies it. Stop, turn end, daemon shutdown, and hook disconnect
-also deny outstanding approvals. `cake-chrome-host approval status` checks the
-installed hook; `cake-chrome-host doctor` warns when it is missing or points at
-a different host binary. Select **Page only — no tools** to return to the
-page-first default.
+also deny outstanding approvals. Project prompts are rejected with
+`approval_unavailable` before Cake starts when the tagged hook is missing,
+unreadable, or points at another host binary. `cake-chrome-host approval status`
+checks the installed hook; `cake-chrome-host doctor` warns when it is missing or
+stale. Select **Page only — no tools** to return to the page-first default.
 
 ## Chrome for Testing
 

@@ -144,7 +144,9 @@ include `invalid_json`, `invalid_message`, `hello_required`, `already_attached`,
 `busy`, `no_active_turn`, `turn_mismatch`, `request_mismatch`,
 `workspace_not_allowed`, `workspaces_unavailable`, `approval_unavailable`,
 `approval_unauthorized`, `approval_mismatch`, `approval_limit`, and
-`approval_expired`.
+`approval_expired`. A project prompt is rejected with `approval_unavailable`
+before `turn.accepted` when the tagged `PreToolUse` hook is missing, unreadable,
+or points at a different host binary; no Cake process starts.
 
 ## Events
 

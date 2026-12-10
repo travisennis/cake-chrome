@@ -101,6 +101,11 @@ path therefore cannot break unrelated Cake runs. In a project turn the host
 sets both variables plus `CAKE_CHROME_APPROVAL_TURN` and a bounded timeout, and
 the entry executes `cake-chrome-host approval-hook`.
 
+Before accepting a project prompt, the daemon reads the tagged entry and
+requires it to match the running host binary. A missing, unreadable, or stale
+entry rejects the prompt with `approval_unavailable`; no `turn.accepted` event is
+sent and no Cake process starts. Page mode is unaffected.
+
 The hook reads Cake's `PreToolUse` JSON, opens the owner-only Unix socket, and
 sends an `approval.request` before `hello`. The daemon checks the per-turn
 256-bit token and the active turn, records a pending approval, and broadcasts a
@@ -203,7 +208,8 @@ action. All rendered host and page text is assigned with `textContent`.
 | Native manifest missing | The panel shows the packaging instructions; no daemon starts. |
 | Workspace not allowlisted | The daemon rejects the prompt with `workspace_not_allowed`; no Cake process starts. |
 | Allowlist unreadable | Project prompts fail with `workspaces_unavailable`; page mode still works. |
-| Approval hook not installed | Project mode runs without approval cards; `doctor` warns. Run `cake-chrome-host approval install`. |
+| Approval hook not installed | Project prompts fail with `approval_unavailable`; no Cake process starts. Page mode still works. Run `cake-chrome-host approval install`. |
+| Approval hook stale or unreadable | Project prompts fail with `approval_unavailable`; no Cake process starts. Run `cake-chrome-host approval install` after fixing the hooks file. |
 | Approval hook unavailable | Its `fail_closed` entry denies project tools; unrelated Cake runs still print an allow from the inert shell branch. |
 | Approval timeout | The daemon resolves the card as `timeout`, the hook denies, and Cake records a permission denial. |
 | Panel closes during an approval | The daemon keeps waiting; a reopened panel receives the pending card and can answer until the timeout. |

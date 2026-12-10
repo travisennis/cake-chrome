@@ -53,9 +53,10 @@ cake-chrome-host approval install
 cake-chrome-host approval status
 ```
 
-The hook points at the absolute host path used for the install. If you rebuild or
-move the host, run `approval install` again so the command matches; `doctor`
-warns when it is stale.
+The hook points at the absolute host path used for the install. Project prompts
+are rejected with `approval_unavailable` until this entry is installed and
+matches the running host. If you rebuild or move the host, run `approval
+install` again so the command matches; `doctor` warns when it is stale.
 
 ## 4. Verify
 

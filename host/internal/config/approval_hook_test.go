@@ -130,6 +130,49 @@ func TestApprovalHookInstallCreatesFile(t *testing.T) {
 	}
 }
 
+func TestApprovalHookStatusRequiresTaggedEntry(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	host := filepath.Join(t.TempDir(), "cake-chrome-host")
+	if err := os.WriteFile(host, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CAKE_CHROME_HOST_BIN", host)
+	path, err := CakeHooksPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	document := map[string]any{
+		"version": 1,
+		"hooks": map[string]any{
+			"PreToolUse": []any{
+				map[string]any{
+					"matcher": "*",
+					"hooks": []any{
+						map[string]any{"type": "command", "command": ApprovalHookCommand(host)},
+					},
+				},
+			},
+		},
+	}
+	raw, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	status, err := ReadApprovalHookStatus()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Installed || status.MatchesCurrent {
+		t.Fatalf("untagged entry was treated as the approval bridge: %+v", status)
+	}
+}
+
 func TestApprovalHookCommandAllowsWithoutTurn(t *testing.T) {
 	t.Setenv("CAKE_CHROME_APPROVAL_SOCKET", "")
 	t.Setenv("CAKE_CHROME_APPROVAL_TOKEN", "")

@@ -53,7 +53,7 @@ assert(
   panel.includes('type: "workspaces"'),
   "panel.js must request the host workspace allowlist",
 );
-for (const marker of ['type: "approval"', '"approval.request"', '"approval.resolved"', '"approval.pending"']) {
+for (const marker of ['type: "approval"', '"approval.request"', '"approval.resolved"', '"approval.pending"', '"approval_unavailable"']) {
   assert(panel.includes(marker), `panel.js must handle ${marker}`);
 }
 const css = readFileSync(join(extension, "panel.css"), "utf8");

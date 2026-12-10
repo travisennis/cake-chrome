@@ -66,8 +66,11 @@ cake-chrome-host approval status
 ```
 
 It adds one inert, tagged `PreToolUse` entry to Cake's global `hooks.json` and
-preserves every other hook. Outside a Cake Chrome project turn the entry allows
-the call immediately and does not start the host. During a project turn, every
+preserves every other hook. A project prompt is rejected with
+`approval_unavailable` before a Cake process starts when that entry is missing,
+unreadable, or points at a different host binary; page mode still works.
+Outside a Cake Chrome project turn the entry allows the call immediately and
+does not start the host. During a project turn, every
 tool call opens a card in the side panel with **Allow once** and **Deny**. If
 nothing answers within 45 seconds, the call is denied. Stop, turn end, daemon
 shutdown, and hook disconnects also deny outstanding approvals. `approval
@@ -174,9 +177,10 @@ that exports them, or set them in launchd, before asking a page question.
   sandbox, and normal tools apply. Every tool call is gated by a per-turn
   approval token and a 45-second timeout deny.
 - The global approval hook is tagged and owner-only; uninstall removes only the
-  Cake Chrome entry. Like any Cake hook, it runs outside the model tool sandbox
-  with your host authority; it only emits an allow/deny decision and connects to
-  the owner-only daemon socket.
+  Cake Chrome entry. Project prompts are rejected before Cake starts when the
+  tagged hook is missing, unreadable, or stale. Like any Cake hook, it runs
+  outside the model tool sandbox with your host authority; it only emits an
+  allow/deny decision and connects to the owner-only daemon socket.
 - No automatic tab reads, no remote scripts, no provider credentials in the
   extension.
 - The host is Unix-only.

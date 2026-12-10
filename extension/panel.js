@@ -285,7 +285,12 @@ function handleNativeMessage(message) {
         settleApproval(message.request_id, "deny", message.message || message.code);
       }
       if (
-        ["workspace_not_allowed", "workspaces_unavailable", "invalid_message"].includes(message.code) &&
+        [
+          "workspace_not_allowed",
+          "workspaces_unavailable",
+          "approval_unavailable",
+          "invalid_message",
+        ].includes(message.code) &&
         !currentTurn
       ) {
         currentRequest = null;

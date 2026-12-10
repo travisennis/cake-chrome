@@ -300,6 +300,13 @@ func (d *Daemon) prompt(client *client, message protocol.ClientMessage) {
 		client.enqueue(protocol.ErrorMessage(message.RequestID, "busy", "a turn is already running"))
 		return
 	}
+	if mode == "project" {
+		if err := projectApprovalHookError(); err != nil {
+			d.activeMu.Unlock()
+			client.enqueue(protocol.ErrorMessage(message.RequestID, "approval_unavailable", err.Error()))
+			return
+		}
+	}
 	active := &activeTurn{
 		id:        newID("turn"),
 		requestID: message.RequestID,
@@ -382,6 +389,20 @@ func (d *Daemon) runTurn(active *activeTurn, message protocol.ClientMessage, wor
 		})
 	}
 	d.finish(active)
+}
+
+func projectApprovalHookError() error {
+	status, err := config.ReadApprovalHookStatus()
+	switch {
+	case err != nil:
+		return fmt.Errorf("project mode needs a readable approval hook: %v; run `cake-chrome-host approval install`, then retry", err)
+	case !status.Installed:
+		return fmt.Errorf("project mode requires the approval hook, but it is not installed in %s; run `cake-chrome-host approval install`", status.Path)
+	case !status.MatchesCurrent:
+		return fmt.Errorf("the approval hook in %s targets a different host binary; run `cake-chrome-host approval install`, then retry", status.Path)
+	default:
+		return nil
+	}
 }
 
 func (d *Daemon) resolveWorkspace(requested string) (string, string, error) {

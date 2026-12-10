@@ -152,17 +152,22 @@ func ReadApprovalHookStatus() (ApprovalHookStatus, error) {
 		if err := json.Unmarshal(raw, &entry); err != nil {
 			continue
 		}
+		if entry.Marker != ApprovalMarker {
+			continue
+		}
 		command := ""
 		if len(entry.Hooks) != 0 {
 			command = entry.Hooks[0].Command
 		}
-		if entry.Marker != ApprovalMarker && (current == "" || command != current) {
-			continue
+		if !status.Installed {
+			status.Installed = true
+			status.Command = command
 		}
-		status.Installed = true
-		status.Command = command
-		status.MatchesCurrent = current != "" && command == current
-		break
+		if current != "" && command == current {
+			status.Command = command
+			status.MatchesCurrent = true
+			break
+		}
 	}
 	return status, nil
 }

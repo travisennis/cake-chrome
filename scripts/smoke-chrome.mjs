@@ -26,6 +26,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const smokeDir = resolve(process.env.CAKE_CHROME_SMOKE_DIR || join(root, ".smoke"));
 const profileDir = join(smokeDir, "profile");
 const stateDir = join(smokeDir, "state");
+const configDir = join(smokeDir, "config");
 const projectDir = join(smokeDir, "project");
 const wrapperPath = join(smokeDir, "cake-wrapper");
 const browsersDir = join(smokeDir, "browsers");
@@ -256,6 +257,7 @@ async function prepare() {
   await stopPreviousSmokeProcesses();
   rmSync(profileDir, {recursive: true, force: true, maxRetries: 3, retryDelay: 100});
   rmSync(stateDir, {recursive: true, force: true, maxRetries: 3, retryDelay: 100});
+  rmSync(configDir, {recursive: true, force: true, maxRetries: 3, retryDelay: 100});
   rmSync(projectDir, {recursive: true, force: true, maxRetries: 3, retryDelay: 100});
   mkdirSync(profileDir, {recursive: true});
   mkdirSync(stateDir, {recursive: true});
@@ -602,12 +604,24 @@ async function runSmoke() {
     stdio: "pipe",
   });
   note(`Project workspace: ${project.project}`);
+  execFileSync(hostBin, ["approval", "install"], {
+    env: {
+      ...process.env,
+      CAKE_CHROME_HOST_BIN: realpathSync(hostBin),
+      XDG_CONFIG_HOME: configDir,
+    },
+    stdio: "pipe",
+  });
+  note(`Approval hook: ${join(configDir, "cake", "hooks.json")}`);
 
   const chromePath = await ensureChrome();
   note(`Chrome for Testing: ${chromePath}`);
   const pageUrl = await serveFixture();
   note(`Fixture: ${pageUrl}`);
-  launchChrome(chromePath, project.wrapper, {CAKE_CHROME_HOST: realpathSync(hostBin)});
+  launchChrome(chromePath, project.wrapper, {
+    CAKE_CHROME_HOST: realpathSync(hostBin),
+    XDG_CONFIG_HOME: configDir,
+  });
   const websocketUrl = await waitForDevTools();
   note(`DevTools: ${websocketUrl}`);
 

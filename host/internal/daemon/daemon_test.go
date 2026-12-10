@@ -5,6 +5,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -35,6 +36,14 @@ cat > "$CAKE_CHROME_TEST_PROMPT"
 printf '%s\n' '{"type":"task_start","session_id":"33333333-3333-3333-3333-333333333333","task_id":"t3"}'
 printf '%s\n' '{"type":"message","task_id":"t3","role":"assistant","content":"Project answer","id":"msg-3"}'
 printf '%s\n' '{"type":"task_complete","task_id":"t3","session_id":"33333333-3333-3333-3333-333333333333","subtype":"success","is_error":false,"duration_ms":5,"turn_count":1,"result":"Project answer"}'
+`
+
+const markerCake = `#!/bin/sh
+set -eu
+printf 'started\n' > "$CAKE_CHROME_TEST_STARTED"
+cat > "$CAKE_CHROME_TEST_PROMPT"
+printf '%s\n' '{"type":"task_start","session_id":"66666666-6666-6666-6666-666666666666","task_id":"t6"}'
+printf '%s\n' '{"type":"task_complete","task_id":"t6","session_id":"66666666-6666-6666-6666-666666666666","subtype":"success","is_error":false,"duration_ms":5,"turn_count":1,"result":"Marker answer"}'
 `
 
 const approvalCake = `#!/bin/sh
@@ -174,6 +183,7 @@ func TestProjectMode(t *testing.T) {
 	if err := os.MkdirAll(other, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	installTestApprovalHook(t, root)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -265,6 +275,125 @@ func TestProjectMode(t *testing.T) {
 
 	cancel()
 	wait()
+}
+
+func TestProjectModeRequiresApprovalHook(t *testing.T) {
+	tests := []struct {
+		name    string
+		prepare func(t *testing.T, root, currentHost string)
+	}{
+		{
+			name:    "missing hook",
+			prepare: func(t *testing.T, root, currentHost string) {},
+		},
+		{
+			name: "stale hook",
+			prepare: func(t *testing.T, root, currentHost string) {
+				oldHost := writeExecutable(t, filepath.Join(root, "old-host"), "#!/bin/sh\n")
+				t.Setenv("CAKE_CHROME_HOST_BIN", oldHost)
+				if _, err := config.InstallApprovalHook(); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("CAKE_CHROME_HOST_BIN", currentHost)
+			},
+		},
+		{
+			name: "unreadable hook",
+			prepare: func(t *testing.T, root, currentHost string) {
+				path, err := config.CakeHooksPath()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			root := shortTempDir(t)
+			workspace := filepath.Join(root, "project")
+			if err := os.MkdirAll(workspace, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := config.AddWorkspace(root, workspace, "project"); err != nil {
+				t.Fatal(err)
+			}
+			started := filepath.Join(root, "cake-started")
+			t.Setenv("CAKE_CHROME_TEST_STARTED", started)
+			t.Setenv("CAKE_CHROME_TEST_PROMPT", filepath.Join(root, "prompt.txt"))
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			currentHost := writeExecutable(t, filepath.Join(root, "current-host"), "#!/bin/sh\n")
+			t.Setenv("CAKE_CHROME_HOST_BIN", currentHost)
+			test.prepare(t, root, currentHost)
+
+			binary := writeCake(t, root, markerCake)
+			ctx, cancel := context.WithCancel(context.Background())
+			socket, wait := startDaemon(t, ctx, root, binary)
+			defer wait()
+			defer cancel()
+
+			conn := dial(t, socket)
+			defer conn.Close()
+			sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(uint64(0))})
+			readServer(t, conn)
+			sendClient(t, conn, protocol.ClientMessage{
+				V:         1,
+				Type:      "prompt",
+				RequestID: "req-project-rejected",
+				Prompt:    "Fix the build.",
+				Workspace: workspace,
+			})
+			response := readServer(t, conn)
+			if response.Type != "error" || response.Code != "approval_unavailable" {
+				t.Fatalf("project prompt response = %+v, want approval_unavailable", response)
+			}
+			if !strings.Contains(response.Message, "approval install") {
+				t.Fatalf("approval error is not actionable: %q", response.Message)
+			}
+			time.Sleep(150 * time.Millisecond)
+			if raw, err := os.ReadFile(started); err == nil {
+				t.Fatalf("Cake started despite the rejected project prompt: %s", raw)
+			} else if !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+
+			// A rejected project prompt must not leave an active turn behind.
+			sendClient(t, conn, protocol.ClientMessage{
+				V:         1,
+				Type:      "prompt",
+				RequestID: "req-page",
+				Prompt:    "Answer from the page.",
+			})
+			var accepted *protocol.Event
+			for {
+				message := readServer(t, conn)
+				if message.Type == "error" {
+					t.Fatalf("page prompt after rejection failed: %+v", message)
+				}
+				if message.Type != "event" {
+					continue
+				}
+				switch message.Event.Type {
+				case "turn.accepted":
+					copy := *message.Event
+					accepted = &copy
+				case "turn.completed":
+					if accepted == nil || accepted.Mode != "page" {
+						t.Fatalf("page turn was not accepted after rejection: %+v", accepted)
+					}
+					if _, err := os.Stat(started); err != nil {
+						t.Fatalf("page turn did not start Cake: %v", err)
+					}
+					return
+				}
+			}
+		})
+	}
 }
 
 func TestApprovalAllow(t *testing.T) {
@@ -431,6 +560,7 @@ func startApprovalDaemon(t *testing.T, timeout time.Duration) (string, string, s
 	t.Setenv("CAKE_CHROME_TEST_PROMPT", filepath.Join(root, "prompt.txt"))
 	t.Setenv("CAKE_CHROME_TEST_TOKEN", filepath.Join(root, "approval-token"))
 	t.Setenv("CAKE_CHROME_TEST_SOCKET", filepath.Join(root, "approval-socket"))
+	installTestApprovalHook(t, root)
 	binary := writeCake(t, root, approvalCake)
 	ctx, cancel := context.WithCancel(context.Background())
 	socket := filepath.Join(root, "host.sock")
@@ -575,13 +705,37 @@ func startDaemon(t *testing.T, ctx context.Context, root, binary string) (string
 	return "", nil
 }
 
+func shortTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "cc-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
 func writeCake(t *testing.T, root, script string) string {
 	t.Helper()
-	path := filepath.Join(root, "fake-cake")
+	return writeExecutable(t, filepath.Join(root, "fake-cake"), script)
+}
+
+func writeExecutable(t *testing.T, path, script string) string {
+	t.Helper()
 	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func installTestApprovalHook(t *testing.T, root string) {
+	t.Helper()
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	host := writeExecutable(t, filepath.Join(root, "cake-chrome-host"), "#!/bin/sh\n")
+	t.Setenv("CAKE_CHROME_HOST_BIN", host)
+	if _, err := config.InstallApprovalHook(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 type testClient struct {

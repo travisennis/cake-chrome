@@ -30,7 +30,9 @@ the wire shape, or the page-first boundary.
 - Project-mode tool calls use the user-level `PreToolUse` approval bridge. Install
   it only through `cake-chrome-host approval install`; the entry is tagged and
   inert without the per-turn `CAKE_CHROME_APPROVAL_*` environment. The daemon
-  validates the token and turn, and a missing, disconnected, stopped, or timed-out
+  refuses a project prompt before `turn.accepted` when the tagged entry is
+  missing, unreadable, or points at a different host binary. It also validates
+  the token and turn, and a missing, disconnected, stopped, or timed-out
   approval denies the tool. Do not make approval sticky or bypass it in the host.
 - Never pass `--model`, `--profile`, or `--reasoning-effort` to Cake on the
   user's behalf.
