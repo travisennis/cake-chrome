@@ -10,8 +10,8 @@ orphan a running turn.
 P0 deliberately keeps the surface small: current-page text, an editable prompt,
 a streamed answer, stop, and reconnect. The first P1 slices add a host-managed
 workspace allowlist, explicit project mode, and a structured tool-approval
-bridge. Screenshots, session picking, durable replay, and packaged installation
-come later.
+bridge, and native-messaging manifest install. Screenshots, session picking,
+durable replay, and signed packaging come later.
 
 ## Process model
 
@@ -39,6 +39,31 @@ side panel ──connectNative──▶ native shim ──0600 Unix socket──
 The daemon starts on the first native connection. `CAKE_CHROME_NO_AUTOSTART=1`
 disables that for debugging. A lock file prevents two daemons; the socket is
 created after the lock and removed on shutdown.
+
+## Native-messaging manifest
+
+Chrome finds the host through one manifest per browser profile. The manifest
+name is `com.travisennis.cake_chrome`, its `path` is the absolute current host
+binary, and `allowed_origins` contains exactly one
+`chrome-extension://<id>/` origin. The extension ID must be 32 characters in
+`a-p`; wildcards and arbitrary origins are rejected before writing.
+
+```sh
+cake-chrome-host install --extension-id ID [--browser chrome]
+cake-chrome-host uninstall [--browser chrome]
+```
+
+`--browser` defaults to `chrome`; supported names come from the platform's
+`NativeMessagingHosts` catalog (`chrome`, `chromium`, `edge`, `brave`, and the
+Chrome channels on macOS). Install writes mode `0644` through a temporary file
+and rename. Repeating the same install leaves the existing file untouched;
+changing the host binary or extension ID replaces it atomically. Uninstall
+removes only that manifest path and is idempotent. Run install from the
+installed host path so the manifest does not pin a build under `dist`.
+
+For a disposable Chrome profile, Chrome reads manifests from
+`<user-data-dir>/NativeMessagingHosts/`; the CLI targets the browser's normal
+profile directory and the smoke script writes its own profile-local manifest.
 
 ## Page-first boundary
 

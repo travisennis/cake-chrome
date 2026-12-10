@@ -31,6 +31,10 @@ Usage:
   cake-chrome-host workspace remove <path>
   cake-chrome-host approval install|status|uninstall [--json]
   cake-chrome-host approval-hook   Internal Cake PreToolUse hook
+  cake-chrome-host install --extension-id ID [--browser NAME]
+                                  Write the native-messaging manifest
+  cake-chrome-host uninstall [--browser NAME]
+                                  Remove the native-messaging manifest
   cake-chrome-host doctor [--json] Check Cake, the host, and native manifests
   cake-chrome-host version         Print the build identity
 
@@ -63,6 +67,10 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runWorkspace(args[1:], stdout, stderr)
 	case "approval":
 		return runApproval(args[1:], stdout, stderr)
+	case "install":
+		return runInstall(args[1:], stdout, stderr)
+	case "uninstall":
+		return runUninstall(args[1:], stdout, stderr)
 	case "approval-hook":
 		if len(args) != 1 {
 			fmt.Fprintln(stderr, "usage: cake-chrome-host approval-hook")
@@ -332,6 +340,56 @@ func runApprovalStatus(args []string, stdout, stderr io.Writer) int {
 	}
 	if !status.Installed || !status.MatchesCurrent {
 		return 1
+	}
+	return 0
+}
+
+func runInstall(args []string, stdout, stderr io.Writer) int {
+	set := flag.NewFlagSet("install", flag.ContinueOnError)
+	set.SetOutput(stderr)
+	extensionID := set.String("extension-id", "", "Chrome extension ID")
+	browser := set.String("browser", "chrome", "browser name")
+	if err := set.Parse(args); err != nil {
+		return 2
+	}
+	if set.NArg() != 0 || strings.TrimSpace(*extensionID) == "" {
+		fmt.Fprintln(stderr, "usage: cake-chrome-host install --extension-id ID [--browser NAME]")
+		return 2
+	}
+	status, err := config.InstallNativeManifest(*browser, strings.TrimSpace(*extensionID))
+	if err != nil {
+		fmt.Fprintf(stderr, "cake-chrome-host: %v\n", err)
+		return 1
+	}
+	if status.Changed {
+		fmt.Fprintf(stdout, "Installed native-messaging manifest for %s\n", status.Browser)
+	} else {
+		fmt.Fprintf(stdout, "Native-messaging manifest for %s is already installed\n", status.Browser)
+	}
+	fmt.Fprintf(stdout, "  manifest: %s\n  host: %s\n  extension: %s\n", status.Path, status.HostPath, config.ExtensionOrigin(status.ExtensionID))
+	return 0
+}
+
+func runUninstall(args []string, stdout, stderr io.Writer) int {
+	set := flag.NewFlagSet("uninstall", flag.ContinueOnError)
+	set.SetOutput(stderr)
+	browser := set.String("browser", "chrome", "browser name")
+	if err := set.Parse(args); err != nil {
+		return 2
+	}
+	if set.NArg() != 0 {
+		fmt.Fprintln(stderr, "usage: cake-chrome-host uninstall [--browser NAME]")
+		return 2
+	}
+	status, err := config.RemoveNativeManifest(*browser)
+	if err != nil {
+		fmt.Fprintf(stderr, "cake-chrome-host: %v\n", err)
+		return 1
+	}
+	if status.Changed {
+		fmt.Fprintf(stdout, "Removed the native-messaging manifest for %s\n  manifest: %s\n", status.Browser, status.Path)
+	} else {
+		fmt.Fprintf(stdout, "No native-messaging manifest for %s\n  manifest: %s\n", status.Browser, status.Path)
 	}
 	return 0
 }

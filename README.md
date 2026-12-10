@@ -8,9 +8,9 @@ events, and survives a Chrome service-worker restart.
 
 > **Status: P0 plus the first P1 slices.** Page text, selection, streaming
 > answers, stop, reconnect, a host-managed workspace allowlist, explicit project
-> mode, and per-call tool approval work. Screenshot input, session picking,
-> durable event storage, and the packaged native-messaging installer are not
-> implemented yet.
+> mode, per-call tool approval, and native-messaging manifest install work.
+> Screenshot input, session picking, durable event storage, and a Homebrew or
+> signed package are not implemented yet.
 
 ## How it works
 
@@ -85,10 +85,19 @@ just ci
 just doctor
 just smoke
 
+cake-chrome-host install --extension-id ID [--browser chrome]
+cake-chrome-host uninstall [--browser chrome]
 cake-chrome-host approval install
 cake-chrome-host approval status
 cake-chrome-host approval uninstall
 ```
+
+`cake-chrome-host install` writes the native-messaging manifest for one browser
+and the host binary that runs it; repeating the same install leaves the file
+unchanged. `uninstall` removes only Cake Chrome's manifest. `--browser` defaults
+to `chrome`; use `chromium`, `edge`, or `brave`, or a Chrome channel name on
+macOS. Run the command from the installed host path so the manifest does not
+pin a build in `dist`.
 
 `just build` writes `dist/cake-chrome-host` and copies the extension to
 `dist/extension`. `just ci` runs formatting, vet, Go tests, extension checks,
@@ -124,9 +133,11 @@ For the desktop-Chrome flow:
 1. `just build`
 2. Open `chrome://extensions`, enable Developer mode, choose **Load unpacked**,
    and select `dist/extension`.
-3. Install the native-messaging manifest using
-   [packaging/README.md](packaging/README.md). Copy the extension ID from
-   `chrome://extensions`.
+3. Copy the extension ID from `chrome://extensions`, then run
+   `cake-chrome-host install --extension-id <id> --browser chrome`. Use the
+   installed host (`~/bin/cake-chrome-host` after `just install`) so the
+   manifest does not point into `dist`. `cake-chrome-host uninstall` removes
+   only that manifest. See [packaging/README.md](packaging/README.md).
 4. Click the Cake toolbar icon on a page. The action click grants one-tab
    access and opens the side panel; then choose **Attach current page**.
 5. Ask a question. Use **Stop** to interrupt; close and reopen the panel to test
@@ -162,7 +173,7 @@ that exports them, or set them in launchd, before asking a page question.
 | `docs/design.md` | Process model, security boundaries, and phase plan. |
 | `docs/extension-development.md` | Repeatable Chrome for Testing and side-panel smoke workflow. |
 | `scripts/smoke-chrome.mjs` | Automated `just smoke` driver for page question, Stop, and approval checks. |
-| `packaging/` | Manual native-messaging manifest for P0. |
+| `packaging/` | Native-messaging manifest installer documentation and template. |
 
 ## Security
 

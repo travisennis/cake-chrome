@@ -5,8 +5,8 @@ manifest whose `path` is an absolute path and whose `allowed_origins` contains
 one exact extension origin. Wildcards are rejected by Chrome and by
 `cake-chrome-host doctor`.
 
-The P0 flow is manual. A later slice owns a Homebrew formula and an installer
-that writes and removes these manifests.
+`cake-chrome-host install` writes one manifest for one browser and the current
+host binary. A later slice owns the Homebrew formula and signed package.
 
 ## 1. Build and load the extension
 
@@ -19,30 +19,51 @@ select `dist/extension`. Copy the extension ID shown on the card.
 
 ## 2. Install the host manifest
 
-Use the built host path and the copied extension ID.
+Build the host into `~/bin`, then install the manifest from that binary so the
+manifest does not pin a build in `dist`:
 
-macOS Chrome:
+```sh
+just install
+EXTENSION_ID="paste-the-extension-id"
+"$HOME/bin/cake-chrome-host" install --extension-id "$EXTENSION_ID" --browser chrome
+```
+
+`--browser` defaults to `chrome`. Supported names are `chrome`, `chromium`,
+`edge`, and `brave`, plus `chrome-beta`, `chrome-dev`, and `chrome-canary` on
+macOS. The command writes `com.travisennis.cake_chrome.json` with mode `0644`,
+the absolute host path, and exactly one `chrome-extension://<id>/` origin. A
+repeated install with the same values leaves the file unchanged; a changed
+host path or extension ID replaces it atomically.
+
+Remove only Cake Chrome's manifest with:
+
+```sh
+"$HOME/bin/cake-chrome-host" uninstall --browser chrome
+```
+
+Uninstall is also idempotent: it reports that nothing was installed when the
+file is already gone and never removes another host's manifest.
+
+`cake-chrome-host doctor` checks the paths for Chrome, Chrome Beta/Dev/Canary,
+Chromium, Edge, and Brave on macOS, and for Chrome, Chromium, Edge, and Brave on
+Linux.
+
+For an isolated Chrome for Testing or other disposable profile, Chrome reads
+manifests from `<user-data-dir>/NativeMessagingHosts/` instead. The install
+command targets a browser's normal profile directory, so use the template or
+the smoke script for a throwaway profile. `just smoke` does this automatically.
+The template remains useful for a custom path:
 
 ```sh
 HOST_PATH="$PWD/dist/cake-chrome-host"
 EXTENSION_ID="paste-the-extension-id"
-DIR="$HOME/Library/Application Support/Google/Chrome/NativeMessagingHosts"
+DIR="$PROFILE/NativeMessagingHosts"
 mkdir -p "$DIR"
 sed \
   -e "s|__HOST_PATH__|$HOST_PATH|g" \
   -e "s|__EXTENSION_ID__|$EXTENSION_ID|g" \
   packaging/com.travisennis.cake_chrome.json.template > "$DIR/com.travisennis.cake_chrome.json"
 ```
-
-Other Chromium browsers use the same file in their own
-`NativeMessagingHosts` directory. `cake-chrome-host doctor` lists the paths it
-checks for Chrome, Chrome Beta/Dev/Canary, Chromium, Edge, and Brave on macOS,
-and for Chrome, Chromium, Edge, and Brave on Linux.
-
-For an isolated Chrome for Testing or other disposable profile, Chrome also
-reads manifests from `<user-data-dir>/NativeMessagingHosts/`. Use the same file
-there when developing the extension without touching the desktop browser
-profile. `just smoke` does this automatically for its throwaway profile.
 
 ## 3. Install the approval bridge
 

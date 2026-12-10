@@ -120,6 +120,66 @@ func TestApprovalCommands(t *testing.T) {
 	}
 }
 
+func TestNativeManifestCommands(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	host := filepath.Join(t.TempDir(), "cake-chrome-host")
+	if err := os.WriteFile(host, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CAKE_CHROME_HOST_BIN", host)
+	extensionID := strings.Repeat("a", 32)
+
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"install", "--extension-id", extensionID, "--browser", "chrome"}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("install exit %d: %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "Installed native-messaging manifest for chrome") {
+		t.Fatalf("install output = %q", stdout.String())
+	}
+	if !strings.Contains(stdout.String(), config.ExtensionOrigin(extensionID)) {
+		t.Fatalf("install output lacks the extension origin: %q", stdout.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run([]string{"install", "--extension-id", extensionID, "--browser", "chrome"}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("repeated install exit %d: %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "already installed") {
+		t.Fatalf("repeated install output = %q", stdout.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run([]string{"uninstall", "--browser", "chrome"}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("uninstall exit %d: %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "Removed the native-messaging manifest for chrome") {
+		t.Fatalf("uninstall output = %q", stdout.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run([]string{"uninstall", "--browser", "chrome"}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("repeated uninstall exit %d: %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "No native-messaging manifest for chrome") {
+		t.Fatalf("repeated uninstall output = %q", stdout.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run([]string{"install"}, strings.NewReader(""), &stdout, &stderr); code != 2 {
+		t.Fatalf("install without an extension ID exit %d, want 2", code)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run([]string{"install", "--extension-id", extensionID, "--browser", "firefox"}, strings.NewReader(""), &stdout, &stderr); code != 1 {
+		t.Fatalf("install with an unknown browser exit %d, want 1", code)
+	}
+}
+
 func TestChromeOriginSelectsNativeMode(t *testing.T) {
 	t.Setenv("CAKE_CHROME_NO_AUTOSTART", "1")
 	t.Setenv("CAKE_CHROME_STATE_DIR", t.TempDir())

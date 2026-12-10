@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
 
@@ -377,31 +376,13 @@ func ManifestName() string {
 }
 
 func NativeManifestDirs() []string {
-	home, err := os.UserHomeDir()
+	targets, err := browserTargets()
 	if err != nil {
 		return nil
 	}
-	switch runtime.GOOS {
-	case "darwin":
-		base := filepath.Join(home, "Library", "Application Support")
-		return []string{
-			filepath.Join(base, "Google", "Chrome", "NativeMessagingHosts"),
-			filepath.Join(base, "Google", "Chrome Beta", "NativeMessagingHosts"),
-			filepath.Join(base, "Google", "Chrome Dev", "NativeMessagingHosts"),
-			filepath.Join(base, "Google", "Chrome Canary", "NativeMessagingHosts"),
-			filepath.Join(base, "Chromium", "NativeMessagingHosts"),
-			filepath.Join(base, "Microsoft Edge", "NativeMessagingHosts"),
-			filepath.Join(base, "BraveSoftware", "Brave-Browser", "NativeMessagingHosts"),
-		}
-	case "linux":
-		base := filepath.Join(home, ".config")
-		return []string{
-			filepath.Join(base, "google-chrome", "NativeMessagingHosts"),
-			filepath.Join(base, "chromium", "NativeMessagingHosts"),
-			filepath.Join(base, "microsoft-edge", "NativeMessagingHosts"),
-			filepath.Join(base, "BraveSoftware", "Brave-Browser", "NativeMessagingHosts"),
-		}
-	default:
-		return nil
+	dirs := make([]string, 0, len(targets))
+	for _, target := range targets {
+		dirs = append(dirs, target.Dir)
 	}
+	return dirs
 }

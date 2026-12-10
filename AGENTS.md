@@ -39,6 +39,11 @@ the wire shape, or the page-first boundary.
 - The native host is Unix-only. The socket is `0600` under a `0700` state
   directory; the daemon starts detached and outlives the shim and service
   worker.
+- `cake-chrome-host install` writes one native-messaging manifest for one
+  browser and the current host binary. It validates the exact 32-character
+  extension ID, writes mode `0644` atomically, and is idempotent. `uninstall`
+  removes only Cake Chrome's manifest for that browser. Run install from the
+  installed host path, not `dist`, so the manifest does not pin a build.
 - Protocol v1 is a compatibility surface. Additive fields are allowed; a
   breaking shape needs a new version and a migration in the extension.
 - Command output in the stream may be large. Keep the 1 MiB native outbound
@@ -68,6 +73,8 @@ cake-chrome-host workspace remove <path>
 cake-chrome-host approval install
 cake-chrome-host approval status [--json]
 cake-chrome-host approval uninstall
+cake-chrome-host install --extension-id ID [--browser NAME]
+cake-chrome-host uninstall [--browser NAME]
 ```
 
 `just smoke` is the explicit end-to-end developer check. It downloads Chrome
