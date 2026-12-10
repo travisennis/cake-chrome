@@ -35,6 +35,7 @@ type Options struct {
 	ApprovalSocket  string
 	ApprovalToken   string
 	ApprovalTimeout time.Duration
+	Environment     []string
 }
 
 type Turn struct {
@@ -96,14 +97,18 @@ type usage struct {
 func Start(ctx context.Context, opts Options, page *protocol.Page, prompt string) (*Turn, error) {
 	cmd := exec.CommandContext(ctx, opts.Binary, arguments(opts.ProjectMode)...)
 	cmd.Dir = opts.Workspace
+	environment := opts.Environment
+	if environment == nil {
+		environment = os.Environ()
+	}
 	if opts.ProjectMode && opts.ApprovalSocket != "" && opts.ApprovalToken != "" {
 		timeout := opts.ApprovalTimeout
 		if timeout <= 0 {
 			timeout = approval.DefaultTimeout
 		}
-		cmd.Env = approval.Environment(os.Environ(), opts.ApprovalSocket, opts.ApprovalToken, opts.TurnID, timeout)
+		cmd.Env = approval.Environment(environment, opts.ApprovalSocket, opts.ApprovalToken, opts.TurnID, timeout)
 	} else {
-		cmd.Env = approval.WithoutTurn(os.Environ())
+		cmd.Env = approval.WithoutTurn(environment)
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {

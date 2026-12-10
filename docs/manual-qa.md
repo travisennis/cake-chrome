@@ -25,8 +25,19 @@ For the manual browser flow, a profile-local native manifest is enough:
 
 Its `allowed_origins` must name the exact extension ID Chrome shows. The page
 question needs the provider environment Cake names in `settings.toml`; Chrome
-launched from Finder does not inherit shell exports. All other checks can use a
-fake Cake and spend no model quota.
+launched from Finder does not inherit shell exports. Store each value in the
+host-owned private environment file so the GUI path does not depend on the
+terminal:
+
+```sh
+printf '%s' "$OPENCODE_ZEN_API_TOKEN" | \
+  cake-chrome-host env set OPENCODE_ZEN_API_TOKEN
+cake-chrome-host env list
+```
+
+The file is `<state>/env`, written `0600`, read before every turn, and never
+exposed to the extension. A file value overrides the same inherited name. All
+other checks can use a fake Cake and spend no model quota.
 
 For project checks:
 
@@ -59,6 +70,7 @@ want the checks to touch the desktop installation.
 | 15 | Chrome stable | Load `dist/extension` unpacked from `chrome://extensions`, copy the displayed ID, write the profile-local manifest, and run checks 1, 2, 7, and 8. | Same results as Chrome for Testing. Branded Chrome ignores `--load-extension`; the manual **Load unpacked** path is required. |
 | 16 | Chrome for Testing | Run the automated smoke and the full matrix in a disposable profile. | `just smoke-installed` passes, including page question, Stop, approval, and no orphan Cake. |
 | 17 | Linux / Edge / Brave | Run the same matrix on each target when a machine is available. | Record the browser version and any platform-specific native-manifest path. These are manual-only until runners exist. |
+| 18 | GUI provider credential | Launch Chrome from Finder or the Dock, not a shell. Store the provider variable with `cake-chrome-host env set NAME`, then ask a page question. | The answer succeeds without exporting the variable to the shell that launched Chrome. `cake-chrome-host env list` shows the name, not the value; `doctor` reports the file as present. |
 
 ## Automated coverage
 

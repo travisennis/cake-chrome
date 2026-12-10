@@ -198,3 +198,62 @@ func TestChromeOriginSelectsNativeMode(t *testing.T) {
 		t.Fatalf("origin was treated as a command: %s", stderr.String())
 	}
 }
+
+func TestEnvironmentCommands(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "state")
+	t.Setenv("CAKE_CHROME_STATE_DIR", root)
+	const secret = "cli-test-secret-do-not-print"
+
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"env", "set", "FAKE_API_KEY"}, strings.NewReader(secret+"\n"), &stdout, &stderr); code != 0 {
+		t.Fatalf("env set exit %d: %s", code, stderr.String())
+	}
+	if strings.Contains(stdout.String(), secret) || strings.Contains(stderr.String(), secret) {
+		t.Fatal("env set leaked the value")
+	}
+	info, err := os.Stat(config.EnvironmentPath(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("environment mode = %04o, want 0600", info.Mode().Perm())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run([]string{"env", "list", "--json"}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("env list exit %d: %s", code, stderr.String())
+	}
+	if strings.Contains(stdout.String(), secret) {
+		t.Fatal("env list leaked the value")
+	}
+	var listing struct {
+		Path    string   `json:"path"`
+		Present bool     `json:"present"`
+		Names   []string `json:"names"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &listing); err != nil {
+		t.Fatal(err)
+	}
+	if !listing.Present || listing.Path != config.EnvironmentPath(root) || len(listing.Names) != 1 || listing.Names[0] != "FAKE_API_KEY" {
+		t.Fatalf("env list = %+v", listing)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run([]string{"env", "unset", "FAKE_API_KEY"}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("env unset exit %d: %s", code, stderr.String())
+	}
+	if _, err := os.Stat(config.EnvironmentPath(root)); !os.IsNotExist(err) {
+		t.Fatalf("environment file still exists after unset: %v", err)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run([]string{"daemon", "stop"}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("daemon stop exit %d: %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "not running") {
+		t.Fatalf("daemon stop output = %q", stdout.String())
+	}
+}

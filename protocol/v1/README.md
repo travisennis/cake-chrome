@@ -142,11 +142,14 @@ renders the events that follow. Reasons are `history_expired` and
 Errors are not turn events and do not consume a sequence. Codes currently
 include `invalid_json`, `invalid_message`, `hello_required`, `already_attached`,
 `busy`, `no_active_turn`, `turn_mismatch`, `request_mismatch`,
-`workspace_not_allowed`, `workspaces_unavailable`, `approval_unavailable`,
-`approval_unauthorized`, `approval_mismatch`, `approval_limit`, and
-`approval_expired`. A project prompt is rejected with `approval_unavailable`
-before `turn.accepted` when the tagged `PreToolUse` hook is missing, unreadable,
-or points at a different host binary; no Cake process starts.
+`workspace_not_allowed`, `workspaces_unavailable`, `environment_unavailable`,
+`approval_unavailable`, `approval_unauthorized`, `approval_mismatch`,
+`approval_limit`, and `approval_expired`. A project prompt is rejected with
+`approval_unavailable` before `turn.accepted` when the tagged `PreToolUse` hook
+is missing, unreadable, or points at a different host binary. A prompt is
+rejected with `environment_unavailable` before `turn.accepted` when the private
+environment file is malformed, unreadable, or not owner-only. In both cases no
+Cake process starts.
 
 ## Events
 

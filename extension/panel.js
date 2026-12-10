@@ -288,6 +288,7 @@ function handleNativeMessage(message) {
         [
           "workspace_not_allowed",
           "workspaces_unavailable",
+          "environment_unavailable",
           "approval_unavailable",
           "invalid_message",
         ].includes(message.code) &&

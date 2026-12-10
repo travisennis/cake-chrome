@@ -69,12 +69,13 @@ non-extension origin, or a `path` that is not the current host binary. `just
 doctor` sets the expected host to `~/bin/cake-chrome-host` when that file
 exists, so it checks the installation Chrome will launch rather than the freshly
 built copy under `dist`. Doctor also runs `cake debug config --json` with
-page-mode flags, reporting the selected model and whether its credential
-environment variable is present. It reduces that report to the model name,
-source, configured flag, credential variable name, and presence; the credential
-value is never part of the report. The credential check describes the
-environment doctor runs in, which can differ from a Finder-launched Chrome's
-launchd environment.
+page-mode flags, reporting the selected model and whether its credential is
+present in the process environment or the private environment file. It reduces
+that report to the model name, source, configured flag, credential variable
+name, and presence; the credential value is never part of the report. A
+credential present only in the process environment is a warning, because a
+Finder-launched Chrome does not inherit shell exports. Doctor fails on a private
+environment file that is not owner-only, malformed, or unreadable.
 
 `just install-qa` is the offline check for this flow. It uses a temporary
 `HOME`, installs the built host and a fixed extension ID, and verifies the
@@ -211,10 +212,15 @@ the URL, title, page text, and selection.
 
 The host inherits Chrome's environment. A browser launched from Finder receives
 the launchd environment, not shell exports, so provider variables named in
-`settings.toml` must be present there (or Chrome must be started from a shell
-that exports them). `CAKE_BIN` selects Cake itself. For project mode the host
-overrides `CAKE_CHROME_APPROVAL_*` with values for that turn; page mode strips
-any inherited approval variables.
+`settings.toml` may be absent. The host reads its private environment file
+before every turn and overlays it on the inherited environment; a file value
+overrides the same inherited name. This is the reliable desktop path. The file
+is `<state>/env`, owner-only, one `NAME=VALUE` per line, and never exposed to
+the extension. A malformed, unreadable, or non-`0600` file rejects the prompt
+with `environment_unavailable` before `turn.accepted`, so Cake never starts with
+a partial credential set. `CAKE_BIN` selects Cake itself. For project mode the
+host overrides `CAKE_CHROME_APPROVAL_*` with values for that turn; page mode
+strips any inherited approval variables.
 
 The daemon starts one turn at a time and rejects a second prompt with `busy`.
 Stop sends SIGINT to the Cake process group so child tools also stop. After five
@@ -233,6 +239,9 @@ picker and replay hydration remain P1.
   else `~/.local/state/cake-chrome`; `0700`.
 - Workspace allowlist: `workspaces.json` under the state directory; `0600`.
   It is host-managed; the extension only receives the read-only list.
+- Private environment: `env` under the state directory; `0600`. It is
+  host-managed and read into the Cake child environment. The extension never
+  receives its names or values.
 - Socket: `host.sock` under the state directory; `0600`.
 - Log and pid files: `0600`.
 - Native host message limit: 1 MiB outbound; chunk raw size is 512 KiB before
@@ -258,6 +267,8 @@ action. All rendered host and page text is assigned with `textContent`.
 | Workspace not allowlisted | The daemon rejects the prompt with `workspace_not_allowed`; no Cake process starts. |
 | Allowlist unreadable | Project prompts fail with `workspaces_unavailable`; page mode still works. |
 | Approval hook not installed | Project prompts fail with `approval_unavailable`; no Cake process starts. Page mode still works. Run `cake-chrome-host approval install`. |
+| Private env file unsafe | Prompts fail with `environment_unavailable`; no Cake process starts. Run `cake-chrome-host doctor`, fix the file mode or syntax, or remove the file. |
+| Provider credential missing | Cake exits with its environment-variable error. The panel appends the `printf ... | cake-chrome-host env set NAME` command; the next prompt uses the file without a daemon restart. |
 | Approval hook stale or unreadable | Project prompts fail with `approval_unavailable`; no Cake process starts. Run `cake-chrome-host approval install` after fixing the hooks file. |
 | Approval hook unavailable | Its `fail_closed` entry denies project tools; unrelated Cake runs still print an allow from the inert shell branch. |
 | Approval timeout | The daemon resolves the card as `timeout`, the hook denies, and Cake records a permission denial. |

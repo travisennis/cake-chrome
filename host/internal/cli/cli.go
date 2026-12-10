@@ -11,7 +11,12 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"os"
+	"sort"
+	"strconv"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/travisennis/cake-chrome/host/internal/approval"
 	"github.com/travisennis/cake-chrome/host/internal/config"
@@ -26,6 +31,12 @@ const usage = `cake-chrome-host — native host for the Cake Chrome extension
 Usage:
   cake-chrome-host native          Relay Chrome native messages to the host
   cake-chrome-host daemon run      Run the detached host in the foreground
+  cake-chrome-host daemon stop     Stop the detached host
+  cake-chrome-host env set NAME    Read a value from stdin into the private env file
+  cake-chrome-host env unset NAME  Remove a value from the private env file
+  cake-chrome-host env list [--json]
+                                  List private env names, never values
+  cake-chrome-host env path        Print the private env file path
   cake-chrome-host workspace list [--json]
   cake-chrome-host workspace add <path> [--name NAME]
   cake-chrome-host workspace remove <path>
@@ -63,7 +74,9 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "native":
 		return runNative(stdin, stdout, stderr)
 	case "daemon":
-		return runDaemon(args[1:], stderr)
+		return runDaemon(args[1:], stdout, stderr)
+	case "env":
+		return runEnv(args[1:], stdin, stdout, stderr)
 	case "workspace":
 		return runWorkspace(args[1:], stdout, stderr)
 	case "approval":
@@ -103,15 +116,35 @@ func runNative(stdin io.Reader, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func runDaemon(args []string, stderr io.Writer) int {
-	if len(args) == 0 || args[0] != "run" {
-		fmt.Fprintln(stderr, "usage: cake-chrome-host daemon run")
+func runDaemon(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprintln(stderr, "usage: cake-chrome-host daemon run|stop")
 		return 2
 	}
 	root, err := config.Root()
 	if err != nil {
 		fmt.Fprintf(stderr, "cake-chrome-host: %v\n", err)
 		return 1
+	}
+	switch args[0] {
+	case "run":
+		return runDaemonForeground(root, args[1:], stderr)
+	case "stop":
+		if len(args) != 1 {
+			fmt.Fprintln(stderr, "usage: cake-chrome-host daemon stop")
+			return 2
+		}
+		return stopDaemon(root, stdout, stderr)
+	default:
+		fmt.Fprintf(stderr, "cake-chrome-host: unknown daemon command %q\n", args[0])
+		return 2
+	}
+}
+
+func runDaemonForeground(root string, args []string, stderr io.Writer) int {
+	if len(args) != 0 {
+		fmt.Fprintln(stderr, "usage: cake-chrome-host daemon run")
+		return 2
 	}
 	if err := config.EnsureRoot(root); err != nil {
 		fmt.Fprintf(stderr, "cake-chrome-host: %v\n", err)
@@ -132,6 +165,43 @@ func runDaemon(args []string, stderr io.Writer) int {
 	return 0
 }
 
+func stopDaemon(root string, stdout, stderr io.Writer) int {
+	pidPath := config.PIDPath(root)
+	raw, err := os.ReadFile(pidPath)
+	if errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintln(stdout, "The host daemon is not running.")
+		return 0
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "cake-chrome-host: %v\n", err)
+		return 1
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil || pid <= 0 {
+		fmt.Fprintf(stderr, "cake-chrome-host: invalid pid file %s\n", pidPath)
+		return 1
+	}
+	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
+		if errors.Is(err, syscall.ESRCH) {
+			_ = os.Remove(pidPath)
+			fmt.Fprintln(stdout, "The host daemon is not running.")
+			return 0
+		}
+		fmt.Fprintf(stderr, "cake-chrome-host: stop daemon: %v\n", err)
+		return 1
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
+			fmt.Fprintf(stdout, "Stopped the host daemon (pid %d).\n", pid)
+			return 0
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	fmt.Fprintf(stderr, "cake-chrome-host: daemon pid %d did not stop within 5 seconds\n", pid)
+	return 1
+}
+
 type doctorReport struct {
 	Version  string        `json:"version"`
 	Protocol int           `json:"protocol"`
@@ -142,6 +212,144 @@ type doctorCheck struct {
 	Name   string `json:"name"`
 	Status string `json:"status"`
 	Detail string `json:"detail"`
+}
+
+func runEnv(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprintln(stderr, "usage: cake-chrome-host env set|unset|list|path")
+		return 2
+	}
+	root, err := config.Root()
+	if err != nil {
+		fmt.Fprintf(stderr, "cake-chrome-host: %v\n", err)
+		return 1
+	}
+	switch args[0] {
+	case "set":
+		return runEnvSet(root, args[1:], stdin, stdout, stderr)
+	case "unset":
+		return runEnvUnset(root, args[1:], stdout, stderr)
+	case "list":
+		return runEnvList(root, args[1:], stdout, stderr)
+	case "path":
+		if len(args) != 1 {
+			fmt.Fprintln(stderr, "usage: cake-chrome-host env path")
+			return 2
+		}
+		fmt.Fprintln(stdout, config.EnvironmentPath(root))
+		return 0
+	default:
+		fmt.Fprintf(stderr, "cake-chrome-host: unknown env command %q\n", args[0])
+		return 2
+	}
+}
+
+func runEnvSet(root string, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(args) != 1 {
+		fmt.Fprintf(stderr, "usage: printf '%%s' \"$VALUE\" | cake-chrome-host env set NAME\n")
+		return 2
+	}
+	name := strings.TrimSpace(args[0])
+	value, err := readEnvironmentValue(stdin)
+	if err != nil {
+		fmt.Fprintf(stderr, "cake-chrome-host: %v\n", err)
+		return 1
+	}
+	existed, err := config.SetEnvironmentValue(root, name, value)
+	if err != nil {
+		fmt.Fprintf(stderr, "cake-chrome-host: %v\n", err)
+		return 1
+	}
+	action := "Stored"
+	if existed {
+		action = "Updated"
+	}
+	fmt.Fprintf(stdout, "%s %s in %s (value not read)\n", action, name, config.EnvironmentPath(root))
+	return 0
+}
+
+func readEnvironmentValue(stdin io.Reader) (string, error) {
+	const limit = 64 << 10
+	raw, err := io.ReadAll(io.LimitReader(stdin, limit+1))
+	if err != nil {
+		return "", err
+	}
+	if len(raw) > limit {
+		return "", fmt.Errorf("environment value exceeds %d bytes", limit)
+	}
+	value := strings.TrimSpace(string(raw))
+	if value == "" {
+		return "", errors.New("environment value is empty; pipe it on stdin")
+	}
+	if strings.ContainsAny(value, "\r\n") {
+		return "", errors.New("environment value must be one line")
+	}
+	return value, nil
+}
+
+func runEnvUnset(root string, args []string, stdout, stderr io.Writer) int {
+	if len(args) != 1 {
+		fmt.Fprintln(stderr, "usage: cake-chrome-host env unset NAME")
+		return 2
+	}
+	name := strings.TrimSpace(args[0])
+	removed, err := config.UnsetEnvironmentValue(root, name)
+	if err != nil {
+		fmt.Fprintf(stderr, "cake-chrome-host: %v\n", err)
+		return 1
+	}
+	if removed {
+		fmt.Fprintf(stdout, "Removed %s from %s\n", name, config.EnvironmentPath(root))
+	} else {
+		fmt.Fprintf(stdout, "%s is not set in %s\n", name, config.EnvironmentPath(root))
+	}
+	return 0
+}
+
+func runEnvList(root string, args []string, stdout, stderr io.Writer) int {
+	set := flag.NewFlagSet("env list", flag.ContinueOnError)
+	set.SetOutput(stderr)
+	asJSON := set.Bool("json", false, "print JSON")
+	if err := set.Parse(args); err != nil {
+		return 2
+	}
+	if set.NArg() != 0 {
+		fmt.Fprintln(stderr, "usage: cake-chrome-host env list [--json]")
+		return 2
+	}
+	values, present, err := config.LoadEnvironment(root)
+	if err != nil {
+		fmt.Fprintf(stderr, "cake-chrome-host: %v\n", err)
+		return 1
+	}
+	names := make([]string, 0, len(values))
+	for name := range values {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	if *asJSON {
+		encoder := json.NewEncoder(stdout)
+		encoder.SetIndent("", "  ")
+		if err := encoder.Encode(struct {
+			Path    string   `json:"path"`
+			Present bool     `json:"present"`
+			Names   []string `json:"names"`
+		}{Path: config.EnvironmentPath(root), Present: present, Names: names}); err != nil {
+			fmt.Fprintf(stderr, "cake-chrome-host: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+	if !present || len(names) == 0 {
+		fmt.Fprintf(stdout, "No private environment values in %s\n", config.EnvironmentPath(root))
+		fmt.Fprintf(stdout, "Add one with: printf '%%s' \"$VALUE\" | cake-chrome-host env set NAME\n")
+		return 0
+	}
+	fmt.Fprintf(stdout, "Private environment: %s\n", config.EnvironmentPath(root))
+	for _, name := range names {
+		fmt.Fprintln(stdout, name)
+	}
+	return 0
 }
 
 func runWorkspace(args []string, stdout, stderr io.Writer) int {

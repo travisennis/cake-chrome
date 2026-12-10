@@ -61,6 +61,7 @@ type activeTurn struct {
 	mode          string
 	workspace     string
 	approvalToken string
+	environment   []string
 	mu            sync.Mutex
 	turn          *cake.Turn
 	stopRequested bool
@@ -307,12 +308,19 @@ func (d *Daemon) prompt(client *client, message protocol.ClientMessage) {
 			return
 		}
 	}
+	environment, err := config.Environment(d.opts.Root)
+	if err != nil {
+		d.activeMu.Unlock()
+		client.enqueue(protocol.ErrorMessage(message.RequestID, "environment_unavailable", fmt.Sprintf("private environment file: %v; fix or remove %s", err, config.EnvironmentPath(d.opts.Root))))
+		return
+	}
 	active := &activeTurn{
-		id:        newID("turn"),
-		requestID: message.RequestID,
-		mode:      mode,
-		workspace: workspace,
-		approvals: make(map[string]*pendingApproval),
+		id:          newID("turn"),
+		requestID:   message.RequestID,
+		mode:        mode,
+		workspace:   workspace,
+		environment: environment,
+		approvals:   make(map[string]*pendingApproval),
 	}
 	if mode == "project" {
 		active.approvalToken = newToken()
@@ -343,6 +351,7 @@ func (d *Daemon) runTurn(active *activeTurn, message protocol.ClientMessage, wor
 		ApprovalSocket:  d.opts.Socket,
 		ApprovalToken:   active.approvalToken,
 		ApprovalTimeout: d.opts.ApprovalTimeout,
+		Environment:     active.environment,
 	}, message.Page, message.Prompt)
 	if err != nil {
 		d.finish(active)
@@ -376,6 +385,7 @@ func (d *Daemon) runTurn(active *activeTurn, message protocol.ClientMessage, wor
 		} else {
 			text = result.Err.Error() + ": " + text
 		}
+		text = environmentHint(text)
 		d.hub.broadcast(protocol.Event{
 			Type:   "turn.failed",
 			TurnID: active.id,
@@ -389,6 +399,24 @@ func (d *Daemon) runTurn(active *activeTurn, message protocol.ClientMessage, wor
 		})
 	}
 	d.finish(active)
+}
+
+func environmentHint(text string) string {
+	const prefix = "Environment variable '"
+	start := strings.Index(text, prefix)
+	if start < 0 {
+		return text
+	}
+	rest := text[start+len(prefix):]
+	end := strings.IndexByte(rest, '\'')
+	if end <= 0 {
+		return text
+	}
+	name := rest[:end]
+	if !config.ValidEnvironmentName(name) || strings.Contains(text, "cake-chrome-host env set") {
+		return text
+	}
+	return text + "\n\nStore it in the host's private environment file from a terminal:\n  printf '%s' \"$" + name + "\" | cake-chrome-host env set " + name + "\nThen retry; the daemon reads the file before every turn."
 }
 
 func projectApprovalHookError() error {

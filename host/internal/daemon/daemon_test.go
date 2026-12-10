@@ -781,3 +781,113 @@ func readServer(t *testing.T, conn *testClient) protocol.ServerMessage {
 func ptr[T any](value T) *T {
 	return &value
 }
+
+const environmentCake = `#!/bin/sh
+set -eu
+printf '%s' "${FAKE_API_KEY:-missing}" > "$CAKE_CHROME_TEST_ENV"
+cat >/dev/null
+printf '%s\n' '{"type":"task_start","session_id":"77777777-7777-7777-7777-777777777777","task_id":"t7"}'
+printf '%s\n' '{"type":"message","task_id":"t7","role":"assistant","content":"Env answer","id":"msg-7"}'
+printf '%s\n' '{"type":"task_complete","task_id":"t7","session_id":"77777777-7777-7777-7777-777777777777","subtype":"success","is_error":false,"duration_ms":5,"turn_count":1,"result":"Env answer"}'
+`
+
+func TestPrivateEnvironmentReachesCake(t *testing.T) {
+	root := shortTempDir(t)
+	valueFile := filepath.Join(root, "cake-env")
+	t.Setenv("CAKE_CHROME_TEST_ENV", valueFile)
+	t.Setenv("FAKE_API_KEY", "from-process")
+	if _, err := config.SetEnvironmentValue(root, "FAKE_API_KEY", "from-private-file"); err != nil {
+		t.Fatal(err)
+	}
+	binary := writeCake(t, root, environmentCake)
+	ctx, cancel := context.WithCancel(context.Background())
+	socket, wait := startDaemon(t, ctx, root, binary)
+	defer wait()
+	defer cancel()
+
+	conn := dial(t, socket)
+	defer conn.Close()
+	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(uint64(0))})
+	readServer(t, conn)
+	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "prompt", RequestID: "req-env", Prompt: "Answer."})
+	for {
+		message := readServer(t, conn)
+		if message.Type == "error" {
+			t.Fatalf("server error: %+v", message)
+		}
+		if message.Type == "event" && message.Event.Type == "turn.completed" {
+			break
+		}
+	}
+	raw, err := os.ReadFile(valueFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(raw)); got != "from-private-file" {
+		t.Fatalf("Cake received %q, want the private env value", got)
+	}
+}
+
+func TestInvalidPrivateEnvironmentRejectsBeforeCake(t *testing.T) {
+	root := shortTempDir(t)
+	started := filepath.Join(root, "cake-started")
+	t.Setenv("CAKE_CHROME_TEST_STARTED", started)
+	t.Setenv("CAKE_CHROME_TEST_PROMPT", filepath.Join(root, "prompt.txt"))
+	if err := os.WriteFile(config.EnvironmentPath(root), []byte("FAKE_API_KEY=value\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(config.EnvironmentPath(root), 0o644)
+	binary := writeCake(t, root, markerCake)
+	ctx, cancel := context.WithCancel(context.Background())
+	socket, wait := startDaemon(t, ctx, root, binary)
+	defer wait()
+	defer cancel()
+
+	conn := dial(t, socket)
+	defer conn.Close()
+	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(uint64(0))})
+	readServer(t, conn)
+	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "prompt", RequestID: "req-invalid-env", Prompt: "Answer."})
+	response := readServer(t, conn)
+	if response.Type != "error" || response.Code != "environment_unavailable" {
+		t.Fatalf("invalid env response = %+v, want environment_unavailable", response)
+	}
+	time.Sleep(150 * time.Millisecond)
+	if _, err := os.Stat(started); err == nil {
+		t.Fatal("Cake started despite the invalid private environment")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+
+	if err := os.Chmod(config.EnvironmentPath(root), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "prompt", RequestID: "req-fixed-env", Prompt: "Answer."})
+	for {
+		message := readServer(t, conn)
+		if message.Type == "error" {
+			t.Fatalf("prompt after fixing the env file failed: %+v", message)
+		}
+		if message.Type == "event" && message.Event.Type == "turn.completed" {
+			break
+		}
+	}
+	if _, err := os.Stat(started); err != nil {
+		t.Fatalf("Cake did not start after the env file was fixed: %v", err)
+	}
+}
+
+func TestEnvironmentHint(t *testing.T) {
+	raw := "exit status 3: Error: Environment variable 'OPENCODE_ZEN_API_TOKEN' is not set. Please set it to your API key: environment variable not found"
+	hint := environmentHint(raw)
+	if !strings.Contains(hint, "cake-chrome-host env set OPENCODE_ZEN_API_TOKEN") {
+		t.Fatalf("environment hint is not actionable: %q", hint)
+	}
+	if strings.Contains(hint, "environment variable not found\n\nStore it") == false {
+		t.Fatalf("environment hint did not extend the original error: %q", hint)
+	}
+	already := raw + "\nRun cake-chrome-host env set OPENCODE_ZEN_API_TOKEN"
+	if got := environmentHint(already); got != already {
+		t.Fatalf("environment hint duplicated itself: %q", got)
+	}
+}

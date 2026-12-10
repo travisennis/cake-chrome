@@ -90,7 +90,12 @@ just smoke-installed
 
 cake-chrome-host install --extension-id ID [--browser chrome]
 cake-chrome-host uninstall [--browser chrome]
+cake-chrome-host daemon stop
 cake-chrome-host doctor [--json] [--extension-id ID]
+cake-chrome-host env set NAME
+cake-chrome-host env list [--json]
+cake-chrome-host env unset NAME
+cake-chrome-host env path
 cake-chrome-host approval install
 cake-chrome-host approval status
 cake-chrome-host approval uninstall
@@ -108,9 +113,10 @@ path (or accepts `--extension-id`), then fails when an installed manifest names
 a different origin, more than one origin, a non-extension origin, or a host path
 that is not the current binary. `just doctor` checks `~/bin/cake-chrome-host`
 when it exists. Doctor also runs `cake debug config --json` with page-mode flags
-and reports the selected model and whether its credential environment variable
-is present; it never prints the value. Missing model or credential state is a
-warning.
+and reports the selected model and whether its credential is present in the
+process environment or the private host environment file. It fails on an
+unsafe private env file and warns when a credential exists only in the shell,
+because a Finder-launched Chrome will not inherit it. It never prints a value.
 
 `just build` writes `dist/cake-chrome-host` and copies the extension to
 `dist/extension`. `just ci` runs formatting, vet, Go tests, extension checks,
@@ -163,27 +169,55 @@ For the desktop-Chrome flow:
    installed host (`~/bin/cake-chrome-host` after `just install`) so the
    manifest does not point into `dist`. `cake-chrome-host uninstall` removes
    only that manifest. See [packaging/README.md](packaging/README.md).
-4. Click the Cake toolbar icon on a page. The action click grants one-tab
+4. Store any provider variable named by `settings.toml` in the host's private
+   environment file:
+   ```sh
+   printf '%s' "$OPENCODE_ZEN_API_TOKEN" | \
+     "$HOME/bin/cake-chrome-host" env set OPENCODE_ZEN_API_TOKEN
+   ```
+   This is the reliable path for a Finder-launched Chrome. The file is
+   `<state>/env`, written `0600`; the daemon reads it before every turn, and a
+   value in it overrides the same name inherited from Chrome. See
+   [GUI environment](#gui-environment).
+5. Click the Cake toolbar icon on a page. The action click grants one-tab
    access and opens the side panel; then choose **Attach current page**.
-5. Ask a question. Use **Stop** to interrupt; close and reopen the panel to test
+6. Ask a question. Use **Stop** to interrupt; close and reopen the panel to test
    reconnect.
-6. For project mode, run `cake-chrome-host approval install`, add a workspace
+7. For project mode, run `cake-chrome-host approval install`, add a workspace
    with the host CLI, and refresh the panel's **Workspace** selector. Project
    mode uses Cake's normal trust, sandbox, and tools; each tool call asks for
    approval, and page mode remains the default.
 
 The native host starts on the first extension connection. `CAKE_BIN` overrides
-Cake discovery for a GUI-launched Chrome.
+Cake discovery for a GUI-launched Chrome. After replacing the host binary, run
+`cake-chrome-host daemon stop`; the next panel connection starts the new daemon.
 
 ### GUI environment
 
 Chrome launched from Finder inherits the launchd environment, not your shell.
-Any provider environment variables named in Cake's `settings.toml` must be
-visible to Chrome, and therefore to the native host. Start Chrome from a shell
-that exports them, or set them in launchd, before asking a page question.
-Doctor reports credential presence from the environment it runs in; run it from
-a shell that matches Chrome's environment, or install the variable in launchd,
-if the two differ.
+Provider variables named by Cake's `settings.toml` therefore need a path that
+does not depend on the shell that launched Chrome. The host-owned private
+environment file is that path:
+
+```sh
+printf '%s' "$OPENCODE_ZEN_API_TOKEN" | \
+  cake-chrome-host env set OPENCODE_ZEN_API_TOKEN
+cake-chrome-host env list
+cake-chrome-host env path
+cake-chrome-host env unset OPENCODE_ZEN_API_TOKEN
+```
+
+The value is read from stdin so it does not enter shell history or the process
+argument list. `env list` prints names only. The file lives under the host state
+directory as `env`, is written `0600`, and is read before every turn; the daemon
+does not need a restart after an update. A value in the file overrides the same
+name inherited from Chrome. The extension never receives the file or its
+values.
+
+Launching Chrome from a shell that exports the variable, or installing it in
+launchd, still works. Doctor reports both sources: a credential present only in
+the process environment is a warning because Finder-launched Chrome cannot see
+it.
 
 ## Layout
 
@@ -192,7 +226,7 @@ if the two differ.
 | `extension/` | MV3 background worker, side panel HTML/CSS/JS. No build step. |
 | `host/cmd/cake-chrome-host/` | Host binary entry point. |
 | `host/internal/native/` | Native framing, chunking, daemon autostart. |
-| `host/internal/config/` | State paths, Cake discovery, and the workspace allowlist. |
+| `host/internal/config/` | State paths, Cake discovery, workspace allowlist, and private environment file. |
 | `host/internal/daemon/` | Unix socket server, event history, turn ownership. |
 | `host/internal/cake/` | Cake process lifecycle and stream-json translation. |
 | `host/internal/approval/` | Cake `PreToolUse` hook bridge and project-turn environment. |
@@ -209,6 +243,9 @@ if the two differ.
 - The socket is owner-only (`0600`) under an owner-only state directory.
 - The workspace allowlist is owner-only (`0600`), canonicalized, and validated
   on every prompt. The extension cannot change it.
+- The private environment file is owner-only (`0600`) in the owner-only state
+  directory. It is host-managed and read into the Cake child environment; the
+  extension never receives its values.
 - The native manifest names one absolute host path and exact extension origins;
   wildcards are rejected.
 - Page text is explicit, previewable, and wrapped as untrusted reference data in

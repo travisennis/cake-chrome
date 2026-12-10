@@ -138,6 +138,26 @@ if grep -Fq 'install-qa-secret-do-not-print' "$tmp/doctor.json"; then
   fail "doctor printed the credential value"
 fi
 
+env_secret='install-qa-private-env-secret-do-not-print'
+printf '%s\n' "$env_secret" | "$host_bin" env set INSTALL_QA_API_KEY >/dev/null
+case "$(uname -s)" in
+  Darwin) env_mode=$(stat -f '%Lp' "$CAKE_CHROME_STATE_DIR/env") ;;
+  *) env_mode=$(stat -c '%a' "$CAKE_CHROME_STATE_DIR/env") ;;
+esac
+[ "$env_mode" = 600 ] || fail "private environment mode is $env_mode, want 600"
+run_doctor >"$tmp/doctor-env.json" 2>&1 || {
+  cat "$tmp/doctor-env.json" >&2
+  fail "doctor rejected the private environment file"
+}
+grep -Fq '"name": "env-file"' "$tmp/doctor-env.json" ||
+  fail "doctor did not report the private environment file"
+grep -Fq 'private environment file' "$tmp/doctor-env.json" ||
+  fail "doctor did not report the private credential source"
+if grep -Fq "$env_secret" "$tmp/doctor-env.json"; then
+  fail "doctor printed the private environment value"
+fi
+"$host_bin" env unset INSTALL_QA_API_KEY >/dev/null
+
 brave_output=$("$host_bin" install --extension-id "$extension_id" --browser brave)
 brave_manifest=$(printf '%s\n' "$brave_output" | sed -n 's/^  manifest: //p')
 [ -f "$brave_manifest" ] || fail "brave manifest was not written"

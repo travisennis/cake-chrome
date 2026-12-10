@@ -122,8 +122,8 @@ func TestDoctorReportsCakeEnvironment(t *testing.T) {
 			exitCode:         "0",
 			modelStatus:      "ok",
 			modelDetail:      "fake-model (from default_model; page mode)",
-			credentialStatus: "ok",
-			credentialDetail: "FAKE_API_KEY is set (value not read)",
+			credentialStatus: "warn",
+			credentialDetail: "FAKE_API_KEY is set only in the process environment",
 		},
 		{
 			name:             "missing credential",
@@ -312,4 +312,60 @@ case "$1" in
     ;;
 esac
 `)
+}
+
+func TestDoctorReportsPrivateEnvironment(t *testing.T) {
+	const processSecret = "doctor-process-secret-do-not-print"
+	const fileSecret = "doctor-file-secret-do-not-print"
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	root := filepath.Join(home, "state")
+	t.Setenv("CAKE_CHROME_STATE_DIR", root)
+	t.Setenv("CAKE_CHROME_NO_AUTOSTART", "1")
+	t.Setenv("FAKE_API_KEY", processSecret)
+
+	host := filepath.Join(home, "bin", "cake-chrome-host")
+	writeExecutable(t, host, "#!/bin/sh\n")
+	t.Setenv("CAKE_CHROME_HOST_BIN", host)
+
+	fakeCake := filepath.Join(home, "cake")
+	writeFakeCake(t, fakeCake, `{"status":"ok","data":{"model":{"name":"fake-model","source":"default_model","configured":true,"credential":{"source":"environment","name":"FAKE_API_KEY","present":true}}}}`)
+	t.Setenv("CAKE_BIN", fakeCake)
+	t.Chdir(t.TempDir())
+
+	if _, err := config.SetEnvironmentValue(root, "FAKE_API_KEY", fileSecret); err != nil {
+		t.Fatal(err)
+	}
+	report, failed := doctor("")
+	if failed {
+		t.Fatalf("doctor failed with a valid private environment: %+v", report.Checks)
+	}
+	envCheck := checkNamed(t, report, "env-file")
+	if envCheck.Status != "ok" || !strings.Contains(envCheck.Detail, config.EnvironmentPath(root)) || !strings.Contains(envCheck.Detail, "1 values") {
+		t.Fatalf("env-file check = %+v", envCheck)
+	}
+	credentialCheck := checkNamed(t, report, "credential")
+	if credentialCheck.Status != "ok" || !strings.Contains(credentialCheck.Detail, "private environment file") {
+		t.Fatalf("credential check = %+v", credentialCheck)
+	}
+	raw, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), processSecret) || strings.Contains(string(raw), fileSecret) {
+		t.Fatal("doctor report leaked an environment value")
+	}
+
+	if err := os.Chmod(config.EnvironmentPath(root), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	report, failed = doctor("")
+	if !failed {
+		t.Fatal("doctor accepted a world-readable private environment")
+	}
+	envCheck = checkNamed(t, report, "env-file")
+	if envCheck.Status != "fail" || !strings.Contains(envCheck.Detail, "expected 0600") {
+		t.Fatalf("wide env-file check = %+v", envCheck)
+	}
 }

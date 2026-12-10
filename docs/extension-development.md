@@ -137,6 +137,17 @@ same command from a normal terminal, or through a small background
 LaunchServices helper app.
 
 Chrome inherits the launchd environment when it is started from Finder or
-LaunchServices. Provider variables named in Cake's `settings.toml` must be
-exported to that environment, or the page question fails with a missing
-environment-variable error. `CAKE_BIN` selects the Cake binary.
+LaunchServices. Provider variables named in Cake's `settings.toml` may be
+absent there. Store them in the host's private environment file before a manual
+desktop run:
+
+```sh
+printf '%s' "$OPENCODE_ZEN_API_TOKEN" | \
+  cake-chrome-host env set OPENCODE_ZEN_API_TOKEN
+cake-chrome-host env list
+```
+
+The file is `<state>/env`, written `0600`, read before every turn, and the
+extension never sees its values. A file value overrides the same name inherited
+from Chrome. `CAKE_BIN` selects the Cake binary. After installing a new host
+binary, run `cake-chrome-host daemon stop` so Chrome starts the new daemon.

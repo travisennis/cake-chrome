@@ -108,5 +108,18 @@ native host.
 
 `CAKE_BIN` overrides Cake resolution when Chrome's GUI environment cannot find
 `cake`. The host also checks `~/bin/cake`, Homebrew paths, and `PATH` before
-failing. Provider environment variables named by `settings.toml` must also be
-visible to the GUI-launched Chrome; it does not inherit shell exports.
+failing. Provider environment variables named by `settings.toml` can be stored
+in the host's private environment file, which is the reliable path when Chrome
+is launched from Finder:
+
+```sh
+printf '%s' "$OPENCODE_ZEN_API_TOKEN" | \
+  "$HOME/bin/cake-chrome-host" env set OPENCODE_ZEN_API_TOKEN
+"$HOME/bin/cake-chrome-host" env list
+```
+
+The file is `<state>/env`, written `0600`, read before every turn, and never
+exposed to the extension. A file value overrides the same inherited name. After
+replacing the host binary, run `"$HOME/bin/cake-chrome-host" daemon stop`; the
+next connection starts the new daemon. Doctor reports an unsafe or malformed
+file as a failure and a shell-only credential as a warning.

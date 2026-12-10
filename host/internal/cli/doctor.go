@@ -81,6 +81,7 @@ func doctor(extensionID string) (doctorReport, bool) {
 		}
 		add("state", "ok", fmt.Sprintf("%s (%s)", root, mode))
 	}
+	environment, privateEnvironment := doctorEnvironment(root, add)
 
 	socket := config.SocketPath(root)
 	if info, err := os.Stat(socket); err == nil {
@@ -111,7 +112,7 @@ func doctor(extensionID string) (doctorReport, bool) {
 		} else {
 			add("cake-version", "ok", line)
 		}
-		addCakeEnvironmentChecks(cakeBin, add)
+		addCakeEnvironmentChecks(cakeBin, environment, privateEnvironment, add)
 	}
 
 	workspace, err := config.EnsurePageWorkspace(root)
@@ -328,13 +329,32 @@ func isExecutable(path string) bool {
 	return err == nil && !info.IsDir() && info.Mode().Perm()&0o111 != 0
 }
 
+func doctorEnvironment(root string, add func(name, status, detail string)) ([]string, map[string]string) {
+	path := config.EnvironmentPath(root)
+	values, present, err := config.LoadEnvironment(root)
+	switch {
+	case err != nil:
+		add("env-file", "fail", fmt.Sprintf("%s: %v", path, err))
+		return os.Environ(), map[string]string{}
+	case present:
+		mode := "unknown"
+		if info, err := os.Stat(path); err == nil {
+			mode = fmt.Sprintf("%04o", info.Mode().Perm())
+		}
+		add("env-file", "ok", fmt.Sprintf("%s (%s, %d values)", path, mode, len(values)))
+	default:
+		add("env-file", "ok", fmt.Sprintf("not present (%s); using the process environment", path))
+	}
+	return config.MergeEnvironment(os.Environ(), values), values
+}
+
 // addCakeEnvironmentChecks reports the model a page-first turn would use and
 // whether its credential environment variable is present. Cake's debug config
 // output is reduced to these facts; the credential value is never kept.
-func addCakeEnvironmentChecks(cakeBin string, add func(name, status, detail string)) {
+func addCakeEnvironmentChecks(cakeBin string, environment []string, privateEnvironment map[string]string, add func(name, status, detail string)) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	model, err := readCakeModel(ctx, cakeBin)
+	model, err := readCakeModel(ctx, cakeBin, environment)
 	if err != nil {
 		add("model", "warn", fmt.Sprintf("could not inspect Cake settings: %v", err))
 		return
@@ -356,21 +376,25 @@ func addCakeEnvironmentChecks(cakeBin string, add func(name, status, detail stri
 		}
 		name := strings.TrimSpace(model.Credential.Name)
 		if name == "" {
-			name = "credential"
+			add("credential", "warn", "the selected model has no named environment credential")
+			return
 		}
-		if model.Credential.Present {
-			add("credential", "ok", fmt.Sprintf("%s is set (value not read)", name))
+		if _, ok := privateEnvironment[name]; ok {
+			add("credential", "ok", fmt.Sprintf("%s is set in the private environment file (value not read)", name))
+		} else if model.Credential.Present {
+			add("credential", "warn", fmt.Sprintf("%s is set only in the process environment; Finder-launched Chrome will not inherit it; run: cake-chrome-host env set %s", name, name))
 		} else {
-			add("credential", "warn", fmt.Sprintf("%s is not set; Chrome may not inherit this shell's exports", name))
+			add("credential", "warn", fmt.Sprintf("%s is not set; run: cake-chrome-host env set %s", name, name))
 		}
 	}
 }
 
-func readCakeModel(ctx context.Context, cakeBin string) (cakeModelReport, error) {
+func readCakeModel(ctx context.Context, cakeBin string, environment []string) (cakeModelReport, error) {
 	// These flags match a page-first turn: no project settings, tools, or
 	// skills, so this is the model and credential a panel question uses.
 	cmd := exec.CommandContext(ctx, cakeBin,
 		"debug", "config", "--json", "--no-project-config", "--no-tools", "--no-skills")
+	cmd.Env = environment
 	output, err := cmd.Output()
 	switch {
 	case ctx.Err() != nil:

@@ -24,6 +24,10 @@ the wire shape, or the page-first boundary.
   cannot choose an arbitrary cwd, model, profile, or sandbox. It can only select
   a workspace path supplied by the host allowlist; the daemon rechecks it on
   every prompt.
+- Provider variables for GUI-launched Chrome belong in the host-owned private
+  environment file (`<state>/env`, `0600`). The daemon reads it before every
+  turn and it overrides inherited names. The extension never receives its names
+  or values. Use `cake-chrome-host env set` so values stay out of shell history.
 - The workspace allowlist is host-managed in `workspaces.json` (`0600`) under
   the state directory. Change it only through `cake-chrome-host workspace`; the
   extension is read-only.
@@ -47,9 +51,9 @@ the wire shape, or the page-first boundary.
   `doctor` derives the unpacked extension ID from `dist/extension` (or uses
   `--extension-id`) and fails on an origin mismatch or a host path that is not
   the current binary. It also runs `cake debug config --json` with page-mode
-  flags and reports the selected model and whether its credential environment
-  variable is present, never the value. Missing model or credential state is a
-  warning; a Finder-launched Chrome may not inherit shell exports.
+  flags and reports the selected model and whether its credential is present in
+  the process environment or the private env file, never the value. A shell-only
+  credential is a warning; an unsafe private env file is a failure.
 - Protocol v1 is a compatibility surface. Additive fields are allowed; a
   breaking shape needs a new version and a migration in the extension.
 - Command output in the stream may be large. Keep the 1 MiB native outbound
@@ -75,6 +79,11 @@ just smoke          # real Chrome + model smoke; not run by CI
 just smoke-installed # same smoke against ~/bin; not run by CI
 just install        # builds into ~/bin; not run by CI
 
+cake-chrome-host daemon stop
+cake-chrome-host env set NAME
+cake-chrome-host env list [--json]
+cake-chrome-host env unset NAME
+cake-chrome-host env path
 cake-chrome-host workspace list [--json]
 cake-chrome-host workspace add <path> [--name NAME]
 cake-chrome-host workspace remove <path>
