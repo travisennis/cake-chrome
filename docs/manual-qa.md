@@ -76,7 +76,7 @@ want the checks to touch the desktop installation.
 
 | Command | Covers |
 | --- | --- |
-| `just ci` | Formatting, vet, host tests, extension checks, build, version, and offline install QA. Fake Cake; no model calls. |
+| `just ci` | Formatting, vet, host tests, extension checks, build, version, and offline install QA. Host tests cover private env parsing, `0600` enforcement, merge precedence, delivery to Cake, and pre-turn rejection. Fake Cake; no model calls. |
 | `just install-qa` | Native manifest install, repeat install, origin mismatch, stale host, scoped uninstall, repeated uninstall under a temporary HOME. |
 | `just smoke` | Real Chrome for Testing page question, Stop, and project allow-once with a fake project Cake. |
 | `just smoke-installed` | Same flow against `~/bin/cake-chrome-host`; verifies the installed manifest, daemon, and approval hook. |
@@ -129,6 +129,24 @@ Chrome stable passed page attach, page question, allow once, and deny through
 a disposable profile and the same installed host. The extension was loaded with
 the DevTools `Extensions.loadUnpacked` development path; a manual run should use
 **Load unpacked** from `chrome://extensions`.
+
+### 2026-12-10 — macOS private GUI environment
+
+| Field | Value |
+| --- | --- |
+| OS | macOS 27.2.1 (arm64) |
+| Browser | Google Chrome for Testing 160.0.8195.19 |
+| Host | `/Users/travisennis/bin/cake-chrome-host` (`dev`, new env-file build) |
+| Extension | `pbmjjcgpdndponmanngommecopioaboc` |
+| Mode | LaunchServices helper, disposable profile/state, fake Cake |
+
+The disposable state held `FAKE_QA_KEY=from-private-file` in the host's `env`
+file, written `0600`; the value was not exported to the shell or Chrome
+environment. The fake Cake exited with status 3 unless that variable reached
+its process. All 15 matrix checks passed, including page question, Stop,
+service-worker and daemon restarts, approvals, hooks, workspace rejection, and
+manifest reinstall. Results: `.smoke/qa-env/qa-results-cft.json`. This run
+spent no model quota.
 
 ### Not run in this record
 
