@@ -71,14 +71,15 @@ want the checks to touch the desktop installation.
 | 16 | Chrome for Testing | Run the automated smoke and the full matrix in a disposable profile. | `just smoke-installed` passes, including page question, Stop, approval, and no orphan Cake. |
 | 17 | Linux / Edge / Brave | Run the same matrix on each target when a machine is available. | Record the browser version and any platform-specific native-manifest path. These are manual-only until runners exist. |
 | 18 | GUI provider credential | Launch Chrome from Finder or the Dock, not a shell. Store the provider variable with `cake-chrome-host env set NAME`, then ask a page question. | The answer succeeds without exporting the variable to the shell that launched Chrome. `cake-chrome-host env list` shows the name, not the value; `doctor` reports the file as present. |
+| 19 | Markdown answer | Ask for a heading, bold and italic text, a bulleted list, inline code, a fenced code block, a table, and a link. Include a literal `<not-html>` token and a `javascript:` link. | The answer renders headings, lists, code, tables, and safe links; raw HTML and the unsafe link appear as text. No remote image is loaded or script executed. |
 
 ## Automated coverage
 
 | Command | Covers |
 | --- | --- |
-| `just ci` | Formatting, vet, host tests, extension checks, build, version, and offline install QA. Host tests cover private env parsing, `0600` enforcement, merge precedence, delivery to Cake, and pre-turn rejection. Fake Cake; no model calls. |
+| `just ci` | Formatting, vet, host tests, extension checks, build, version, and offline install QA. Extension checks include Markdown escaping, safe-link, and formatting tests. Host tests cover private env parsing, `0600` enforcement, merge precedence, delivery to Cake, and pre-turn rejection. Fake Cake; no model calls. |
 | `just install-qa` | Native manifest install, repeat install, origin mismatch, stale host, scoped uninstall, repeated uninstall under a temporary HOME. |
-| `just smoke` | Real Chrome for Testing page question, Stop, and project allow-once with a fake project Cake. |
+| `just smoke` | Real Chrome for Testing page question, Markdown assistant body, Stop, and project allow-once with a fake project Cake. |
 | `just smoke-installed` | Same flow against `~/bin/cake-chrome-host`; verifies the installed manifest, daemon, and approval hook. |
 
 ## Recorded runs
@@ -148,8 +149,33 @@ service-worker and daemon restarts, approvals, hooks, workspace rejection, and
 manifest reinstall. Results: `.smoke/qa-env/qa-results-cft.json`. This run
 spent no model quota.
 
+### 2026-12-10 — macOS Chrome for Testing Markdown run
+
+| Field | Value |
+| --- | --- |
+| OS | macOS 27.2.1 (arm64) |
+| Browser | Google Chrome for Testing 160.0.8195.19 |
+| Host | `/Users/travisennis/bin/cake-chrome-host` (`dev`) |
+| Extension | `pbmjjcgpdndponmanngommecopioaboc` |
+| Mode | Disposable profile/state/config, deterministic fake Cake |
+
+The disposable QA driver added a Markdown answer to the page-mode flow and
+checked the rendered DOM, not just the source text. The answer contained a
+heading, bold and italic text, a bulleted list, inline and fenced code, a table,
+a safe link, a literal `<not-html>` token, and a `javascript:` link. All 16
+checks passed with 0 failures, including `markdown.render`:
+
+```text
+PASS markdown.render: h1, strong, em, 2 list items, inline/block code,
+table, safe link; raw HTML and unsafe link stayed text
+```
+
+Results: `.smoke/qa/qa-results-cft.json`. The run used the real extension,
+host, native messaging, and Chrome, and spent no model quota.
+
 ### Not run in this record
 
 Linux, Edge, Brave, and the Chrome Beta/Dev/Canary channels were not run. The
 Chrome stable run covered the four UI checks above, not the full lifecycle and
-approval matrix.
+approval matrix. Markdown row 19 passed the separate Chrome for Testing run
+above, but it has not been run in desktop Chrome stable.

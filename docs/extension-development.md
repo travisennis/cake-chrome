@@ -8,8 +8,11 @@ profile and profile-local native manifest, serves a fixture page, triggers the
 toolbar action, attaches the page, asks a real question, starts a second turn,
 and clicks **Stop**. It then selects a fake project workspace and checks that
 the approval card appears, **Allow once** is sent, and the project turn
-completes. It verifies the fixture phrase, the resume command, `Stopped.`,
-`Allowed once`, and that the smoke daemon has no active Cake child afterward.
+completes. It verifies the fixture phrase, the Markdown-rendered assistant body,
+the resume command, `Stopped.`, `Allowed once`, and that the smoke daemon has
+no active Cake child afterward. The Markdown renderer's escaping and URL rules
+also have dependency-free unit tests in `scripts/markdown.test.mjs`, run by
+`just ci`.
 
 `just smoke-installed` runs `just install` first and repeats the same checks
 against `~/bin/cake-chrome-host`. It uses the same disposable profile and

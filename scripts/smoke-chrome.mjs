@@ -801,6 +801,13 @@ async function runSmoke() {
     return false;
   }, 120_000, 250);
   note(`Page answer: ${oneLine(answer).slice(0, 240)}`);
+  const markdownBodies = await evaluate(
+    "document.querySelectorAll('.message.assistant .message-body.markdown').length",
+  );
+  if (!markdownBodies) {
+    throw new Error("the assistant answer was not rendered through the Markdown view");
+  }
+  note("Markdown: assistant answer rendered");
 
   const resume = await transcriptText();
   if (!resume.includes("Continue in terminal:") || !resume.includes("cake --resume")) {

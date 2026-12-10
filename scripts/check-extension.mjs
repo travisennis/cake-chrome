@@ -20,6 +20,7 @@ for (const relative of [
   manifest.side_panel.default_path,
   "panel.js",
   "panel.css",
+  "markdown.js",
 ]) {
   assert(existsSync(join(extension, relative)), `extension file is missing: ${relative}`);
 }
@@ -32,7 +33,7 @@ assert(html.includes('id="workspace"'), "panel.html must include the workspace s
 assert(html.includes('id="refresh-workspaces"'), "panel.html must include the workspace refresh control");
 assert(html.includes('id="approvals"'), "panel.html must include the approval area");
 
-for (const relative of ["background.js", "panel.js"]) {
+for (const relative of ["background.js", "panel.js", "markdown.js"]) {
   const result = spawnSync(process.execPath, ["--check", join(extension, relative)], {
     encoding: "utf8",
   });
@@ -53,11 +54,16 @@ assert(
   panel.includes('type: "workspaces"'),
   "panel.js must request the host workspace allowlist",
 );
+assert(
+  panel.includes('from "./markdown.js"'),
+  "panel.js must load the local Markdown renderer",
+);
 for (const marker of ['type: "approval"', '"approval.request"', '"approval.resolved"', '"approval.pending"', '"approval_unavailable"']) {
   assert(panel.includes(marker), `panel.js must handle ${marker}`);
 }
 const css = readFileSync(join(extension, "panel.css"), "utf8");
 assert(css.includes(".approval"), "panel.css must style approval cards");
+assert(css.includes(".markdown"), "panel.css must style Markdown answers");
 
 const background = readFileSync(join(extension, "background.js"), "utf8");
 assert(

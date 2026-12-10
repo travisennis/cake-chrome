@@ -1,3 +1,5 @@
+import {renderMarkdown} from "./markdown.js";
+
 const HOST = "com.travisennis.cake_chrome";
 const PROTOCOL_VERSION = 1;
 const MAX_PAGE_TEXT = 60000;
@@ -42,6 +44,8 @@ let assistantByItem = new Map();
 let toolNodes = new Map();
 let approvalCards = new Map();
 let chunkBuffers = new Map();
+let markdownFrame = 0;
+let markdownPending = new Set();
 let sawAssistantFinal = false;
 
 function setStatus(label, state) {
@@ -456,7 +460,8 @@ function appendDelta(event) {
       assistantByItem.set(item, node);
     }
   }
-  node.body.textContent += text;
+  node.text += text;
+  scheduleMarkdown(node);
   scrollToBottom();
 }
 
@@ -471,7 +476,8 @@ function finalMessage(event) {
       assistantByItem.set(item, node);
     }
   }
-  node.body.textContent = text;
+  node.text = text;
+  renderMarkdownNode(node);
   assistantItem = item;
   sawAssistantFinal = true;
   scrollToBottom();
@@ -823,11 +829,42 @@ function addMessage(role, label, text) {
   meta.className = "message-meta";
   meta.textContent = label;
   const body = document.createElement("div");
+  body.className = "message-body";
+  if (role === "assistant") {
+    body.classList.add("markdown");
+  }
   body.textContent = text;
   root.append(meta, body);
   ui.transcript.append(root);
   scrollToBottom();
-  return {root, body};
+  return {root, body, text};
+}
+
+function scheduleMarkdown(node) {
+  if (node.root.classList.contains("assistant")) {
+    markdownPending.add(node);
+  }
+  if (markdownFrame) {
+    return;
+  }
+  markdownFrame = requestAnimationFrame(() => {
+    markdownFrame = 0;
+    const pending = [...markdownPending];
+    markdownPending.clear();
+    for (const item of pending) {
+      renderMarkdownNode(item);
+    }
+    scrollToBottom();
+  });
+}
+
+function renderMarkdownNode(node) {
+  if (!node?.root?.isConnected) {
+    return;
+  }
+  if (node.root.classList.contains("assistant")) {
+    node.body.innerHTML = renderMarkdown(node.text);
+  }
 }
 
 function addSystem(text) {
@@ -847,6 +884,7 @@ function removeEmpty() {
 }
 
 function clearTranscript() {
+  markdownPending.clear();
   ui.transcript.replaceChildren();
   const empty = document.createElement("div");
   empty.className = "empty";

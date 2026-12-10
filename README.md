@@ -7,11 +7,11 @@ extension is a reattachable view. The host owns Cake children, buffers sequenced
 events, and survives a Chrome service-worker restart.
 
 > **Status: P0 plus the first P1 slices.** Page text, selection, streaming
-> answers, stop, reconnect, a host-managed workspace allowlist, explicit project
-> mode, per-call tool approval, native-messaging manifest install, doctor
-> model/credential checks, and offline install QA work. Screenshot input,
-> session picking, durable event storage, and a Homebrew or signed package are
-> not implemented yet.
+> Markdown-rendered answers, stop, reconnect, a host-managed workspace allowlist,
+> explicit project mode, per-call tool approval, native-messaging manifest
+> install, doctor model/credential checks, and offline install QA work.
+> Screenshot input, session picking, durable event storage, and a Homebrew or
+> signed package are not implemented yet.
 
 ## How it works
 
@@ -38,6 +38,10 @@ The extension has no provider keys and makes no model calls. It cannot choose
 an arbitrary directory, model, profile, or sandbox. Page mode runs in the
 host-managed page workspace with no tools; project mode can select only a
 directory from the host's allowlist.
+
+Assistant answers are rendered as Markdown by a local, dependency-free
+renderer. It escapes all text, never interprets raw HTML, does not load remote
+images, and only makes `http`, `https`, and `mailto` links clickable.
 
 ## Project mode
 

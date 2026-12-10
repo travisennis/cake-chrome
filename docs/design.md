@@ -257,7 +257,13 @@ picker and replay hydration remain P1.
 
 The extension has no remote code, no remote images, no provider credentials, and
 no host permission. It uses `activeTab` and `scripting` after an explicit user
-action. All rendered host and page text is assigned with `textContent`.
+action. Host and page text is never interpreted as HTML. User and system
+messages and all tool output use `textContent`.
+
+Assistant answers use `extension/markdown.js`, a local renderer. It escapes
+every text segment, emits only a fixed tag set, and displays raw HTML literally.
+Image syntax becomes a link rather than a remote load. Link targets are limited
+to `http`, `https`, and `mailto`; unsafe schemes are rendered as plain text.
 
 ## Failure modes
 

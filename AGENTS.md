@@ -24,6 +24,10 @@ the wire shape, or the page-first boundary.
   cannot choose an arbitrary cwd, model, profile, or sandbox. It can only select
   a workspace path supplied by the host allowlist; the daemon rechecks it on
   every prompt.
+- Assistant Markdown is rendered by `extension/markdown.js`, a local renderer
+  that escapes every text segment and emits only a fixed tag set. Raw HTML is
+  text, images are links rather than remote loads, and link hrefs are limited to
+  `http`, `https`, and `mailto`. Do not replace it with raw model HTML.
 - Provider variables for GUI-launched Chrome belong in the host-owned private
   environment file (`<state>/env`, `0600`). The daemon reads it before every
   turn and it overrides inherited names. The extension never receives its names
