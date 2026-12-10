@@ -68,7 +68,13 @@ when an installed manifest has a different origin, more than one origin, a
 non-extension origin, or a `path` that is not the current host binary. `just
 doctor` sets the expected host to `~/bin/cake-chrome-host` when that file
 exists, so it checks the installation Chrome will launch rather than the freshly
-built copy under `dist`.
+built copy under `dist`. Doctor also runs `cake debug config --json` with
+page-mode flags, reporting the selected model and whether its credential
+environment variable is present. It reduces that report to the model name,
+source, configured flag, credential variable name, and presence; the credential
+value is never part of the report. The credential check describes the
+environment doctor runs in, which can differ from a Finder-launched Chrome's
+launchd environment.
 
 `just install-qa` is the offline check for this flow. It uses a temporary
 `HOME`, installs the built host and a fixed extension ID, and verifies the
@@ -263,9 +269,10 @@ action. All rendered host and page text is assigned with `textContent`.
 ## Roadmap
 
 - **P1 (in progress)**: host-managed workspace allowlist, project mode, and the
-  `PreToolUse` approval bridge are implemented. Remaining: durable event
-  storage; session picker via `cake replay`; continue-in-terminal; `doctor`
-  coverage for extension ID and GUI environment.
+  `PreToolUse` approval bridge are implemented. Doctor covers extension ID,
+  native manifests, and the current environment's model and credential presence.
+  Remaining: durable event storage; session picker via `cake replay`;
+  continue-in-terminal; panel-side diagnostics for the GUI environment.
 - **P2**: `cake serve --stdio` for queue/interrupt and one MCP handshake; prompt
   image attachments.
 - **P3**: browser tools with per-action approval.

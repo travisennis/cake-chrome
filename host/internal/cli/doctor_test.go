@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,7 +20,7 @@ func TestDoctorValidatesNativeManifest(t *testing.T) {
 	t.Setenv("CAKE_CHROME_NO_AUTOSTART", "1")
 
 	fakeCake := filepath.Join(home, "cake")
-	writeExecutable(t, fakeCake, "#!/bin/sh\nprintf 'cake 0.0.0-qa\\n'\n")
+	writeFakeCake(t, fakeCake, `{"status":"ok","data":{"model":{"name":"fake-model","source":"default_model","configured":true,"credential":{"source":"environment","name":"FAKE_API_KEY","present":true}}}}`)
 	t.Setenv("CAKE_BIN", fakeCake)
 
 	host := filepath.Join(home, "bin", "cake-chrome-host")
@@ -104,6 +105,120 @@ func TestDoctorValidatesNativeManifest(t *testing.T) {
 	}
 }
 
+func TestDoctorReportsCakeEnvironment(t *testing.T) {
+	const secret = "doctor-test-secret-do-not-print"
+	tests := []struct {
+		name             string
+		config           string
+		exitCode         string
+		modelStatus      string
+		modelDetail      string
+		credentialStatus string
+		credentialDetail string
+	}{
+		{
+			name:             "configured with credential",
+			config:           `{"status":"ok","data":{"model":{"name":"fake-model","source":"default_model","configured":true,"credential":{"source":"environment","name":"FAKE_API_KEY","present":true,"value":"` + secret + `"}}}}`,
+			exitCode:         "0",
+			modelStatus:      "ok",
+			modelDetail:      "fake-model (from default_model; page mode)",
+			credentialStatus: "ok",
+			credentialDetail: "FAKE_API_KEY is set (value not read)",
+		},
+		{
+			name:             "missing credential",
+			config:           `{"status":"ok","data":{"model":{"name":"fake-model","source":"default_model","configured":true,"credential":{"source":"environment","name":"FAKE_API_KEY","present":false}}}}`,
+			exitCode:         "0",
+			modelStatus:      "ok",
+			modelDetail:      "fake-model (from default_model; page mode)",
+			credentialStatus: "warn",
+			credentialDetail: "FAKE_API_KEY is not set",
+		},
+		{
+			name:        "unconfigured model",
+			config:      `{"status":"ok","data":{"model":{"name":"missing-model","source":"default_model","configured":false,"credential":null}}}`,
+			exitCode:    "0",
+			modelStatus: "warn",
+			modelDetail: "not configured",
+		},
+		{
+			name:        "no model selected",
+			config:      `{"status":"ok","data":{"model":{"name":null,"source":null,"configured":false,"credential":null}}}`,
+			exitCode:    "0",
+			modelStatus: "warn",
+			modelDetail: "no model selected",
+		},
+		{
+			name:        "debug config failure",
+			config:      `{"status":"ok","data":{"model":{}}}`,
+			exitCode:    "1",
+			modelStatus: "warn",
+			modelDetail: "cake debug config failed",
+		},
+		{
+			name:        "invalid debug config JSON",
+			config:      `{"status":"ok","data":`,
+			exitCode:    "0",
+			modelStatus: "warn",
+			modelDetail: "invalid JSON",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+			t.Setenv("CAKE_CHROME_STATE_DIR", filepath.Join(home, "state"))
+			t.Setenv("CAKE_CHROME_NO_AUTOSTART", "1")
+			t.Setenv("FAKE_API_KEY", secret)
+			t.Setenv("FAKE_CAKE_DEBUG_EXIT", test.exitCode)
+
+			host := filepath.Join(home, "bin", "cake-chrome-host")
+			writeExecutable(t, host, "#!/bin/sh\n")
+			t.Setenv("CAKE_CHROME_HOST_BIN", host)
+
+			fakeCake := filepath.Join(home, "cake")
+			writeFakeCake(t, fakeCake, test.config)
+			t.Setenv("CAKE_BIN", fakeCake)
+			argsPath := filepath.Join(home, "args")
+			t.Setenv("FAKE_CAKE_ARGS", argsPath)
+			t.Chdir(t.TempDir())
+
+			report, _ := doctor("")
+			modelCheck := checkNamed(t, report, "model")
+			if modelCheck.Status != test.modelStatus || !strings.Contains(modelCheck.Detail, test.modelDetail) {
+				t.Fatalf("model check = %+v, want status %q and detail %q", modelCheck, test.modelStatus, test.modelDetail)
+			}
+			if test.credentialStatus != "" {
+				credentialCheck := checkNamed(t, report, "credential")
+				if credentialCheck.Status != test.credentialStatus || !strings.Contains(credentialCheck.Detail, test.credentialDetail) {
+					t.Fatalf("credential check = %+v, want status %q and detail %q", credentialCheck, test.credentialStatus, test.credentialDetail)
+				}
+			}
+
+			raw, err := json.Marshal(report)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(raw), secret) {
+				t.Fatalf("doctor report leaked the credential value: %s", raw)
+			}
+
+			if test.name == "configured with credential" {
+				args, err := os.ReadFile(argsPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := strings.Fields(string(args))
+				want := []string{"debug", "config", "--json", "--no-project-config", "--no-tools", "--no-skills"}
+				if strings.Join(got, " ") != strings.Join(want, " ") {
+					t.Fatalf("cake debug config args = %v, want %v", got, want)
+				}
+			}
+		})
+	}
+}
+
 func TestExtensionIDFromOrigin(t *testing.T) {
 	valid := strings.Repeat("a", 32)
 	if id, err := extensionIDFromOrigin("chrome-extension://" + valid + "/"); err != nil || id != valid {
@@ -168,4 +283,33 @@ func writeExecutable(t *testing.T, path, content string) {
 	if err := os.WriteFile(path, []byte(content), 0o700); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func writeFakeCake(t *testing.T, path, config string) {
+	t.Helper()
+	configPath := path + ".json"
+	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_CAKE_CONFIG", configPath)
+	writeExecutable(t, path, `#!/bin/sh
+case "$1" in
+  --version|-version|version)
+    printf 'cake 0.0.0-qa\n'
+    ;;
+  debug)
+    if [ -n "${FAKE_CAKE_ARGS:-}" ]; then
+      printf '%s\n' "$@" >"$FAKE_CAKE_ARGS"
+    fi
+    if [ "${FAKE_CAKE_DEBUG_EXIT:-0}" != "0" ]; then
+      printf 'failure: %s\n' "${FAKE_API_KEY:-}" >&2
+      exit "$FAKE_CAKE_DEBUG_EXIT"
+    fi
+    cat "$FAKE_CAKE_CONFIG"
+    ;;
+  *)
+    exit 2
+    ;;
+esac
+`)
 }

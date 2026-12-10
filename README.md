@@ -8,9 +8,10 @@ events, and survives a Chrome service-worker restart.
 
 > **Status: P0 plus the first P1 slices.** Page text, selection, streaming
 > answers, stop, reconnect, a host-managed workspace allowlist, explicit project
-> mode, per-call tool approval, native-messaging manifest install, and offline
-> install QA work. Screenshot input, session picking, durable event storage, and
-> a Homebrew or signed package are not implemented yet.
+> mode, per-call tool approval, native-messaging manifest install, doctor
+> model/credential checks, and offline install QA work. Screenshot input,
+> session picking, durable event storage, and a Homebrew or signed package are
+> not implemented yet.
 
 ## How it works
 
@@ -105,7 +106,10 @@ pin a build in `dist`.
 path (or accepts `--extension-id`), then fails when an installed manifest names
 a different origin, more than one origin, a non-extension origin, or a host path
 that is not the current binary. `just doctor` checks `~/bin/cake-chrome-host`
-when it exists.
+when it exists. Doctor also runs `cake debug config --json` with page-mode flags
+and reports the selected model and whether its credential environment variable
+is present; it never prints the value. Missing model or credential state is a
+warning.
 
 `just build` writes `dist/cake-chrome-host` and copies the extension to
 `dist/extension`. `just ci` runs formatting, vet, Go tests, extension checks,
@@ -167,6 +171,9 @@ Chrome launched from Finder inherits the launchd environment, not your shell.
 Any provider environment variables named in Cake's `settings.toml` must be
 visible to Chrome, and therefore to the native host. Start Chrome from a shell
 that exports them, or set them in launchd, before asking a page question.
+Doctor reports credential presence from the environment it runs in; run it from
+a shell that matches Chrome's environment, or install the variable in launchd,
+if the two differ.
 
 ## Layout
 

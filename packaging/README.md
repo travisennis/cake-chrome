@@ -50,7 +50,10 @@ Linux. It derives the unpacked extension ID from the extension path and fails
 when an installed manifest has a different origin, more than one origin, a
 non-extension origin, or a host path that is not the current host binary. Use
 `--extension-id ID` when the ID cannot be derived, for example for a packaged
-or profile-local extension.
+or profile-local extension. It also reports the page-mode model and whether its
+credential environment variable is present, without printing the value. The
+credential is read from the environment doctor runs in, so compare it with the
+environment Chrome inherits when Chrome is launched from Finder.
 
 For an isolated Chrome for Testing or other disposable profile, Chrome reads
 manifests from `<user-data-dir>/NativeMessagingHosts/` instead. The install

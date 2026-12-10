@@ -46,7 +46,10 @@ the wire shape, or the page-first boundary.
   installed host path, not `dist`, so the manifest does not pin a build.
   `doctor` derives the unpacked extension ID from `dist/extension` (or uses
   `--extension-id`) and fails on an origin mismatch or a host path that is not
-  the current binary.
+  the current binary. It also runs `cake debug config --json` with page-mode
+  flags and reports the selected model and whether its credential environment
+  variable is present, never the value. Missing model or credential state is a
+  warning; a Finder-launched Chrome may not inherit shell exports.
 - Protocol v1 is a compatibility surface. Additive fields are allowed; a
   breaking shape needs a new version and a migration in the extension.
 - Command output in the stream may be large. Keep the 1 MiB native outbound

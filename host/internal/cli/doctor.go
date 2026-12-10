@@ -27,6 +27,24 @@ type nativeManifest struct {
 	AllowedOrigins []string `json:"allowed_origins"`
 }
 
+type cakeModelReport struct {
+	Name       string                `json:"name"`
+	Source     string                `json:"source"`
+	Configured bool                  `json:"configured"`
+	Credential *cakeCredentialReport `json:"credential"`
+}
+
+type cakeCredentialReport struct {
+	Name    string `json:"name"`
+	Present bool   `json:"present"`
+}
+
+type cakeConfigReport struct {
+	Data struct {
+		Model cakeModelReport `json:"model"`
+	} `json:"data"`
+}
+
 func doctor(extensionID string) (doctorReport, bool) {
 	report := doctorReport{Version: version.String(), Protocol: protocol.Version}
 	failed := false
@@ -93,6 +111,7 @@ func doctor(extensionID string) (doctorReport, bool) {
 		} else {
 			add("cake-version", "ok", line)
 		}
+		addCakeEnvironmentChecks(cakeBin, add)
 	}
 
 	workspace, err := config.EnsurePageWorkspace(root)
@@ -307,6 +326,63 @@ func sameFile(left, right string) bool {
 func isExecutable(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && !info.IsDir() && info.Mode().Perm()&0o111 != 0
+}
+
+// addCakeEnvironmentChecks reports the model a page-first turn would use and
+// whether its credential environment variable is present. Cake's debug config
+// output is reduced to these facts; the credential value is never kept.
+func addCakeEnvironmentChecks(cakeBin string, add func(name, status, detail string)) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	model, err := readCakeModel(ctx, cakeBin)
+	if err != nil {
+		add("model", "warn", fmt.Sprintf("could not inspect Cake settings: %v", err))
+		return
+	}
+	switch {
+	case model.Name == "":
+		add("model", "warn", "no model selected in Cake settings; page questions will fail")
+	case !model.Configured:
+		add("model", "warn", fmt.Sprintf("%s is not configured in Cake settings", model.Name))
+	default:
+		source := model.Source
+		if source == "" {
+			source = "unknown"
+		}
+		add("model", "ok", fmt.Sprintf("%s (from %s; page mode)", model.Name, source))
+		if model.Credential == nil {
+			add("credential", "warn", "the selected model has no environment credential")
+			return
+		}
+		name := strings.TrimSpace(model.Credential.Name)
+		if name == "" {
+			name = "credential"
+		}
+		if model.Credential.Present {
+			add("credential", "ok", fmt.Sprintf("%s is set (value not read)", name))
+		} else {
+			add("credential", "warn", fmt.Sprintf("%s is not set; Chrome may not inherit this shell's exports", name))
+		}
+	}
+}
+
+func readCakeModel(ctx context.Context, cakeBin string) (cakeModelReport, error) {
+	// These flags match a page-first turn: no project settings, tools, or
+	// skills, so this is the model and credential a panel question uses.
+	cmd := exec.CommandContext(ctx, cakeBin,
+		"debug", "config", "--json", "--no-project-config", "--no-tools", "--no-skills")
+	output, err := cmd.Output()
+	switch {
+	case ctx.Err() != nil:
+		return cakeModelReport{}, errors.New("cake debug config timed out")
+	case err != nil:
+		return cakeModelReport{}, errors.New("cake debug config failed")
+	}
+	var report cakeConfigReport
+	if err := json.Unmarshal(output, &report); err != nil {
+		return cakeModelReport{}, errors.New("cake debug config returned invalid JSON")
+	}
+	return report.Data.Model, nil
 }
 
 func contains(values []string, want string) bool {

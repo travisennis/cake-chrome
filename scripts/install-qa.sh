@@ -28,7 +28,19 @@ cp -R "$extension_source" "$work/dist/extension"
 
 cat >"$home/bin/cake" <<'EOF'
 #!/bin/sh
-printf 'cake 0.0.0-install-qa\n'
+case "$1" in
+  --version|-version|version)
+    printf 'cake 0.0.0-install-qa\n'
+    ;;
+  debug)
+    cat <<'JSON'
+{"status":"ok","data":{"model":{"name":"install-qa-model","source":"default_model","configured":true,"credential":{"source":"environment","name":"INSTALL_QA_API_KEY","present":true,"value":"install-qa-secret-do-not-print"}}}}
+JSON
+    ;;
+  *)
+    exit 2
+    ;;
+esac
 EOF
 chmod 700 "$home/bin/cake"
 
@@ -114,6 +126,17 @@ grep -Fq "origin $extension_id" "$tmp/doctor.json" ||
   fail "doctor did not report the installed origin"
 grep -Fq "$host_path" "$tmp/doctor.json" ||
   fail "doctor did not report the installed host path"
+grep -Fq '"name": "model"' "$tmp/doctor.json" ||
+  fail "doctor did not report the Cake model"
+grep -Fq 'install-qa-model' "$tmp/doctor.json" ||
+  fail "doctor did not report the configured model name"
+grep -Fq '"name": "credential"' "$tmp/doctor.json" ||
+  fail "doctor did not report the Cake credential"
+grep -Fq 'INSTALL_QA_API_KEY' "$tmp/doctor.json" ||
+  fail "doctor did not report the credential variable name"
+if grep -Fq 'install-qa-secret-do-not-print' "$tmp/doctor.json"; then
+  fail "doctor printed the credential value"
+fi
 
 brave_output=$("$host_bin" install --extension-id "$extension_id" --browser brave)
 brave_manifest=$(printf '%s\n' "$brave_output" | sed -n 's/^  manifest: //p')
