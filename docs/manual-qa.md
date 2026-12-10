@@ -1,0 +1,125 @@
+# Manual QA
+
+CI covers the host and extension with fake Cake, `just install-qa` covers the
+offline install path, and `just smoke` / `just smoke-installed` cover the
+repeatable page-question, Stop, and allow-once flow. This checklist covers the
+parts that need a real Chrome UI: lifecycle recovery, approval decisions, and
+the native-messaging install boundary.
+
+Use a disposable Chrome profile and temporary state/config directories. Never
+load a development build into a desktop profile.
+
+## Prerequisites
+
+```sh
+just build
+just install                    # ~/bin/cake-chrome-host
+just smoke-installed            # real model; Chrome for Testing
+```
+
+For the manual browser flow, a profile-local native manifest is enough:
+
+```text
+<user-data-dir>/NativeMessagingHosts/com.travisennis.cake_chrome.json
+```
+
+Its `allowed_origins` must name the exact extension ID Chrome shows. The page
+question needs the provider environment Cake names in `settings.toml`; Chrome
+launched from Finder does not inherit shell exports. All other checks can use a
+fake Cake and spend no model quota.
+
+For project checks:
+
+```sh
+cake-chrome-host approval install
+cake-chrome-host workspace add /path/to/disposable/project --name qa
+```
+
+Use a temporary `CAKE_CHROME_STATE_DIR` and `XDG_CONFIG_HOME` when you do not
+want the checks to touch the desktop installation.
+
+## Matrix
+
+| ID | Check | Procedure | Pass criteria |
+| --- | --- | --- | --- |
+| 1 | Page attach | Open the fixture page, click the Cake toolbar icon, then **Attach current page**. | The panel reads nothing before the click. It shows the page title and URL, an editable preview, and the fixture phrase. |
+| 2 | Page question | Attach the fixture and ask for the verification phrase. | The answer includes the phrase, the turn ends with **Done**, and a resume command is shown. This is the only check that needs a model. |
+| 3 | Stop / no orphan | Send a long prompt, wait for **Streaming**, then click **Stop**. | The transcript says **Stopped.**, status returns to **Connected**, and `pgrep -P "$(cat <state>/host.pid)"` lists no Cake child. |
+| 4 | Panel close/reopen | Close the side panel, then click the toolbar icon again. | The new panel reconnects to the same daemon, can attach the page, and can answer a new prompt. Verify whether the transcript is intentionally replayed or starts from the retained sequence. |
+| 5 | Service-worker restart | Close the panel. Stop `background.js` in `chrome://serviceworker-internals` or with DevTools, then click the toolbar icon. | Chrome restarts the extension service worker; the action still opens the side panel and the panel reaches **Connected**. |
+| 6 | Daemon restart | While idle, send `SIGTERM` to the PID in `<state>/host.pid`, or use the panel's daemon debug flow. | The panel goes offline and reconnects; a new daemon PID appears; the next prompt works. Expect a reset/trim notice when the old sequence is no longer available. |
+| 7 | Allow once | Select the disposable project, send a prompt that invokes one tool, and click **Allow once**. | One card appears, the tool runs, the card says **Allowed once.**, and the project turn completes. |
+| 8 | Deny | Repeat with **Deny**. | The card says **Denied.**, the tool does not run, Cake records the permission denial, and the turn completes. |
+| 9 | Approval timeout | Repeat and do not answer for 45 seconds. | The card resolves as timed out/denied, the hook receives `deny`, and the turn completes without running the tool. |
+| 10 | Stop during approval | Leave a card pending and click **Stop**. | The card resolves as denied with a stopped-by-user reason, the transcript says **Stopped.**, and no Cake child remains. |
+| 11 | Multiple pending approvals | Trigger two tool calls in one project turn, allow one, and deny the other. | Two cards appear. Each decision resolves only its card; both the allow and deny outcomes reach Cake; the turn completes without cross-talk. |
+| 12 | Hook missing/stale | Run `cake-chrome-host approval uninstall`, send a project prompt, then install a hook pointing at a different host binary and retry. | Both attempts fail with `approval_unavailable` before `turn.accepted`; no Cake process starts. Page mode still works. Reinstall the current hook before continuing. |
+| 13 | Workspace rejection | Send a prompt naming a path that is not in `workspaces.json`. | The daemon returns `workspace_not_allowed`; no Cake process starts; the allowlist is unchanged. The panel normally makes this hard by only offering allowlisted paths. |
+| 14 | Uninstall/upgrade | Remove the native manifest and reconnect; restore/reinstall it and reconnect; repeat install and uninstall. | Missing manifest shows the packaging/offline state; reinstall reconnects; install is idempotent; uninstall removes only this host's manifest. `just install-qa` covers the CLI path offline. |
+| 15 | Chrome stable | Load `dist/extension` unpacked from `chrome://extensions`, copy the displayed ID, write the profile-local manifest, and run checks 1, 2, 7, and 8. | Same results as Chrome for Testing. Branded Chrome ignores `--load-extension`; the manual **Load unpacked** path is required. |
+| 16 | Chrome for Testing | Run the automated smoke and the full matrix in a disposable profile. | `just smoke-installed` passes, including page question, Stop, approval, and no orphan Cake. |
+| 17 | Linux / Edge / Brave | Run the same matrix on each target when a machine is available. | Record the browser version and any platform-specific native-manifest path. These are manual-only until runners exist. |
+
+## Automated coverage
+
+| Command | Covers |
+| --- | --- |
+| `just ci` | Formatting, vet, host tests, extension checks, build, version, and offline install QA. Fake Cake; no model calls. |
+| `just install-qa` | Native manifest install, repeat install, origin mismatch, stale host, scoped uninstall, repeated uninstall under a temporary HOME. |
+| `just smoke` | Real Chrome for Testing page question, Stop, and project allow-once with a fake project Cake. |
+| `just smoke-installed` | Same flow against `~/bin/cake-chrome-host`; verifies the installed manifest, daemon, and approval hook. |
+
+## Recorded runs
+
+### 2026-12-10 — macOS Chrome for Testing
+
+| Field | Value |
+| --- | --- |
+| OS | macOS 27.2.1 (arm64) |
+| Browser | Google Chrome for Testing 160.0.8195.19 |
+| Host | `/Users/travisennis/bin/cake-chrome-host` (`dev`) |
+| Extension | `pbmjjcgpdndponmanngommecopioaboc` |
+| Mode | Installed host, disposable profile/state/config, fake Cake for the matrix |
+
+| Check | Result | Detail |
+| --- | --- | --- |
+| Page attach | Pass | Title/URL and 67-character fixture preview. |
+| Page question | Pass | Answer included `walnut-orbit-42`. |
+| Stop / no orphan | Pass | **Stopped.**; daemon had no Cake child. |
+| Panel close/reopen | Pass | Reopened, reattached, and answered a new prompt. |
+| Service-worker restart | Pass | Worker target restarted; panel connected. |
+| Daemon restart | Pass | PID changed; panel reconnected to the new daemon. |
+| Allow once | Pass | **Allowed once.**; project turn completed. |
+| Deny | Pass | **Denied.**; project turn completed. |
+| Approval timeout | Pass | No answer for 45s; card and turn denied. |
+| Stop during approval | Pass | Card denied; **Stopped.**; no Cake child. |
+| Multiple pending approvals | Pass | Two cards; allow and deny resolved independently. |
+| Hook missing | Pass | Rejected before Cake; page mode still answered. |
+| Hook stale | Pass | Rejected before Cake; current hook restored. |
+| Workspace rejection | Pass | Unallowlisted path rejected before Cake. |
+| Manifest uninstall/reinstall | Pass | Offline state, then reconnect after restore. |
+
+The matrix used a temporary fake Cake under `.smoke/qa` so it spent no model
+quota. `just smoke-installed` was run separately against the real model and
+passed: page answer `Cake walnut-orbit-42`, `Stop: Stopped.`, project approval
+`allowed`, and daemon 6815 had no active Cake child.
+
+### 2026-12-10 — macOS Chrome stable
+
+| Field | Value |
+| --- | --- |
+| OS | macOS 27.2.1 (arm64) |
+| Browser | Google Chrome 158.0.8127.108 |
+| Host | `/Users/travisennis/bin/cake-chrome-host` (`dev`) |
+| Extension | `pbmjjcgpdndponmanngommecopioaboc` |
+
+Chrome stable passed page attach, page question, allow once, and deny through
+a disposable profile and the same installed host. The extension was loaded with
+the DevTools `Extensions.loadUnpacked` development path; a manual run should use
+**Load unpacked** from `chrome://extensions`.
+
+### Not run in this record
+
+Linux, Edge, Brave, and the Chrome Beta/Dev/Canary channels were not run. The
+Chrome stable run covered the four UI checks above, not the full lifecycle and
+approval matrix.

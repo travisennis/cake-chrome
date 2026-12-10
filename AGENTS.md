@@ -93,7 +93,8 @@ start inside Cake's sandbox. `just smoke-installed` builds and installs the host
 into `~/bin` first, then runs the same turn flow against that installed host
 with a temporary state/config directory. Only the page turn calls a model;
 the project turn uses the fake project Cake. Unit and integration tests in
-`just ci` use the fake Cake binary and never call a model.
+`just ci` use the fake Cake binary and never call a model. The full desktop
+browser matrix and recorded macOS runs are in `docs/manual-qa.md`.
 
 ## Workflow
 

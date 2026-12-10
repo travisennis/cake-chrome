@@ -26,9 +26,15 @@ the run output. `CHROME_FOR_TESTING` selects an existing browser, `CAKE_BIN`
 selects Cake, and `CAKE_CHROME_SMOKE_PHRASE` overrides the fixture phrase.
 `CAKE_CHROME_SMOKE_HOST_BIN` overrides the host binary; `just smoke-installed`
 sets `CAKE_CHROME_SMOKE_INSTALLED=1`, which selects
-`~/bin/cake-chrome-host`.
+`~/bin/cake-chrome-host`. The full manual matrix, including deny, timeout,
+lifecycle recovery, and install boundaries, is in
+[manual-qa.md](manual-qa.md).
 
 ## Manual workflow
+
+Run the checks in [manual-qa.md](manual-qa.md) for lifecycle, approval, and
+install-boundary QA. The rest of this document covers the Chrome setup and
+side-panel debugging details.
 
 The extension has no build step, but a real side-panel smoke test needs a
 Chromium browser, an unpacked extension, and a native-messaging host. Keep that

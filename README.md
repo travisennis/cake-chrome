@@ -132,7 +132,9 @@ the same page-question, Stop, and approval checks against that installed host.
 It still uses a throwaway Chrome profile and temporary state/config directories,
 links the real Cake settings for the page-mode model, and verifies that the
 native manifest, daemon, and approval hook point at the installed binary. Only
-the page turn calls a model.
+the page turn calls a model. The full desktop-browser matrix, including
+lifecycle recovery, deny/timeout, missing or stale hooks, and recorded macOS
+runs, is in [docs/manual-qa.md](docs/manual-qa.md).
 
 ## Try it
 
@@ -198,6 +200,7 @@ if the two differ.
 | `protocol/v1/` | Schema, fixtures, and the wire contract. |
 | `docs/design.md` | Process model, security boundaries, and phase plan. |
 | `docs/extension-development.md` | Repeatable Chrome for Testing and side-panel smoke workflow. |
+| `docs/manual-qa.md` | Desktop Chrome QA matrix, expected results, and recorded runs. |
 | `scripts/smoke-chrome.mjs` | Automated `just smoke` and `just smoke-installed` driver for page question, Stop, and approval checks. |
 | `packaging/` | Native-messaging manifest installer documentation and template. |
 
