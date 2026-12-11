@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 // Real Chrome for Testing smoke for the side panel. This is deliberately not
 // part of `just ci`: it downloads a browser, launches a GUI Chrome, and asks a
-// real model a question. Run it from a normal terminal, not inside Cake's
-// sandbox, and export the provider variables Cake needs first.
+// real model a question. On macOS it launches Chrome through LaunchServices so
+// it can run inside Cake's sandbox; export the provider variables Cake needs
+// first, or place them in the host private environment file.
 import {execFileSync, spawn, spawnSync} from "node:child_process";
 import {createHash} from "node:crypto";
 import {
+  chmodSync,
   closeSync,
   existsSync,
   mkdirSync,
@@ -31,6 +33,11 @@ const configDir = join(smokeDir, "config");
 const projectDir = join(smokeDir, "project");
 const wrapperPath = join(smokeDir, "cake-wrapper");
 const browsersDir = join(smokeDir, "browsers");
+const launcherDir = join(smokeDir, "launcher");
+const launcherScriptPath = join(launcherDir, "run.sh");
+const launcherLogPath = join(launcherDir, "launcher.log");
+const daemonStopLogPath = join(launcherDir, "daemon-stop.log");
+const launcherAppPath = join(launcherDir, "CakeChromeSmoke.app");
 const extensionDir = join(root, "dist", "extension");
 const installedMode = process.env.CAKE_CHROME_SMOKE_INSTALLED === "1";
 const hostBin = resolveHostBin();
@@ -46,6 +53,8 @@ const longQuestion =
 
 const output = [];
 let chrome;
+let chromeLaunchMode = "direct";
+let chromeLaunchStderr = "";
 let cdp;
 let server;
 let chromeLogFd;
@@ -204,8 +213,20 @@ function commandFor(pid) {
   try {
     return execFileSync("ps", ["-p", String(pid), "-o", "command="], {encoding: "utf8"}).trim();
   } catch {
-    return "";
+    // ps is unavailable under some sandboxes; pgrep exposes the same command.
   }
+  try {
+    const listing = execFileSync("pgrep", ["-fl", "."], {encoding: "utf8", maxBuffer: 16 << 20});
+    for (const line of listing.split("\n")) {
+      const match = line.match(/^\s*(\d+)\s+(.*)$/);
+      if (match && Number(match[1]) === pid) {
+        return match[2];
+      }
+    }
+  } catch {
+    // Neither process listing is available.
+  }
+  return "";
 }
 
 function isAlive(pid) {
@@ -245,7 +266,11 @@ function stopPreviousChrome() {
   try {
     listing = execFileSync("ps", ["-axo", "pid=,command="], {encoding: "utf8", maxBuffer: 16 << 20});
   } catch {
-    return [];
+    try {
+      listing = execFileSync("pgrep", ["-fl", "."], {encoding: "utf8", maxBuffer: 16 << 20});
+    } catch {
+      return [];
+    }
   }
   const pids = [];
   for (const line of listing.split("\n")) {
@@ -277,10 +302,15 @@ async function stopPreviousDaemon() {
     return;
   }
   const command = commandFor(pid);
-  if (!command.includes("cake-chrome-host") || !command.includes("daemon")) {
+  if (command && !(command.includes("cake-chrome-host") && command.includes("daemon"))) {
     return;
   }
-  await killAndWait(pid, "previous cake-chrome daemon");
+  if (command) {
+    await killAndWait(pid, "previous cake-chrome daemon");
+  }
+  if (isAlive(pid) && (await stopDaemonWithLauncher(pid))) {
+    note(`Stopped previous smoke daemon ${pid} through LaunchServices`);
+  }
 }
 
 async function prepare() {
@@ -314,6 +344,51 @@ function linkGlobalCakeSettings() {
   rmSync(target, {force: true});
   symlinkSync(source, target);
   note(`Cake settings: linked ${source}`);
+}
+
+function configuredProviderEnvNames() {
+  const home = process.env.HOME || "";
+  const base = process.env.XDG_CONFIG_HOME || (home && join(home, ".config"));
+  const names = new Set();
+  if (base) {
+    try {
+      const text = readFileSync(join(base, "cake", "settings.toml"), "utf8");
+      for (const match of text.matchAll(/^\s*api_key_env\s*=\s*["']([A-Za-z_][A-Za-z0-9_]*)["']/gm)) {
+        names.add(match[1]);
+      }
+    } catch {
+      // The host may still use a persistent credential source.
+    }
+  }
+  for (const name of String(process.env.CAKE_CHROME_SMOKE_ENV || "").split(",")) {
+    const trimmed = name.trim();
+    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(trimmed)) {
+      names.add(trimmed);
+    }
+  }
+  return [...names];
+}
+
+function writeProviderEnvFile(guiLaunch = false) {
+  const entries = [];
+  for (const name of configuredProviderEnvNames()) {
+    const value = process.env[name];
+    if (typeof value === "string" && value !== "") {
+      entries.push(`${name}=${value}`);
+    }
+  }
+  if (entries.length === 0) {
+    note(
+      guiLaunch
+        ? "Provider env: no api_key_env values in the shell; LaunchServices will not inherit them"
+        : "Provider env: no api_key_env values in the shell; using inherited credential state",
+    );
+    return;
+  }
+  const envPath = join(stateDir, "env");
+  writeFileSync(envPath, `${entries.join("\n")}\n`, {mode: 0o600});
+  chmodSync(envPath, 0o600);
+  note(`Provider env: wrote ${entries.length} variable(s) to ${envPath} (0600)`);
 }
 
 function serveFixture() {
@@ -363,8 +438,68 @@ function writeNativeManifest(extensionId) {
   return {path: manifestPath, host: manifest.path};
 }
 
+function ensureLauncherApp() {
+  const contents = join(launcherAppPath, "Contents");
+  const macos = join(contents, "MacOS");
+  mkdirSync(macos, {recursive: true});
+  writeFileSync(join(contents, "Info.plist"), `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>run</string>
+<key>CFBundleIdentifier</key><string>com.travisennis.cake-chrome-smoke</string>
+<key>CFBundleName</key><string>Cake Chrome Smoke</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>1.0</string>
+<key>CFBundleVersion</key><string>1</string>
+</dict></plist>
+`);
+  const runner = join(macos, "run");
+  writeFileSync(
+    runner,
+    `#!/bin/sh\nexec /bin/sh ${shellQuote(launcherScriptPath)} >${shellQuote(launcherLogPath)} 2>&1\n`,
+    {mode: 0o700},
+  );
+  chmodSync(runner, 0o700);
+  try {
+    execFileSync("codesign", ["--force", "--deep", "--sign", "-", launcherAppPath], {stdio: "pipe"});
+  } catch (error) {
+    note(`Launcher signing warning: ${oneLine(error.stderr?.toString() || error.message)}`);
+  }
+  return launcherAppPath;
+}
+
+function launchChromeViaOpen(openPath, appPath, chromePath, args, env) {
+  chromeLaunchMode = "open";
+  const lines = ["#!/bin/sh", "set -eu"];
+  for (const name of [
+    "CAKE_CHROME_STATE_DIR",
+    "CAKE_BIN",
+    "CAKE_CHROME_HOST",
+    "CAKE_CHROME_HOST_BIN",
+    "XDG_CONFIG_HOME",
+    "HOME",
+    "PATH",
+    "TMPDIR",
+  ]) {
+    const value = env[name];
+    if (typeof value === "string" && value !== "") {
+      lines.push(`export ${name}=${shellQuote(value)}`);
+    }
+  }
+  lines.push(
+    `${shellQuote(chromePath)} ${args.map((arg) => shellQuote(arg)).join(" ")} >${shellQuote(chromeLogPath)} 2>&1 &`,
+  );
+  lines.push("wait $!");
+  writeFileSync(launcherScriptPath, `${lines.join("\n")}\n`, {mode: 0o700});
+  chmodSync(launcherScriptPath, 0o700);
+  note(`Chrome launch: LaunchServices helper (${appPath})`);
+  chrome = spawn(openPath, ["-n", "-W", "-a", appPath], {stdio: ["ignore", "ignore", "pipe"]});
+  chrome.stderr.on("data", (chunk) => {
+    chromeLaunchStderr += chunk;
+  });
+}
+
 function launchChrome(chromePath, cakeBin, extraEnv = {}) {
-  chromeLogFd = openSync(chromeLogPath, "w");
   const args = [
     `--user-data-dir=${profileDir}`,
     `--load-extension=${realpathSync(extensionDir)}`,
@@ -382,14 +517,35 @@ function launchChrome(chromePath, cakeBin, extraEnv = {}) {
   if (cakeBin) {
     env.CAKE_BIN = cakeBin;
   }
-  chrome = spawn(chromePath, args, {
-    env,
-    stdio: ["ignore", chromeLogFd, chromeLogFd],
-  });
-  chrome.once("exit", (code, signal) => {
-    if (!success) {
-      note(`Chrome exited (code=${code}, signal=${signal || "none"}).`);
+  const openPath = process.platform === "darwin" && process.env.CAKE_CHROME_SMOKE_DIRECT !== "1"
+    ? findExecutable("open", ["/usr/bin/open"])
+    : null;
+  writeProviderEnvFile(openPath !== null);
+  if (openPath) {
+    launchChromeViaOpen(openPath, ensureLauncherApp(), chromePath, args, env);
+  } else {
+    if (process.platform === "darwin" && process.env.CAKE_CHROME_SMOKE_DIRECT !== "1") {
+      note("Chrome launch: open was not found; using the direct executable");
     }
+    chromeLaunchMode = "direct";
+    note("Chrome launch: direct executable");
+    chromeLogFd = openSync(chromeLogPath, "w");
+    chrome = spawn(chromePath, args, {
+      env,
+      stdio: ["ignore", chromeLogFd, chromeLogFd],
+    });
+  }
+  chrome.once("exit", (code, signal) => {
+    if (success) {
+      return;
+    }
+    if (chromeLaunchStderr.trim()) {
+      note(`open: ${oneLine(chromeLaunchStderr)}`);
+    }
+    if (chromeLaunchMode === "open" && code === 0 && signal === null) {
+      return;
+    }
+    note(`Chrome exited (code=${code}, signal=${signal || "none"}).`);
   });
 }
 
@@ -403,15 +559,18 @@ async function waitForDevTools() {
         return `ws://127.0.0.1:${lines[0]}${lines[1]}`;
       }
     }
-    if (chrome.exitCode !== null || chrome.signalCode !== null) {
+    if (chromeLaunchMode === "direct" && (chrome.exitCode !== null || chrome.signalCode !== null)) {
+      throw new Error(`Chrome exited before opening DevTools (direct launch).\n${tail(chromeLogPath)}`);
+    }
+    if (chromeLaunchMode === "open" && chrome.exitCode !== null && chrome.exitCode !== 0) {
       throw new Error(
-        `Chrome exited before opening DevTools. Run \`just smoke\` from a normal terminal, not inside Cake's sandbox.\n${tail(chromeLogPath)}`,
+        `LaunchServices could not open Chrome (exit ${chrome.exitCode}).\n${tail(chromeLogPath)}\n${chromeLaunchStderr}`,
       );
     }
     await delay(100);
   }
   throw new Error(
-    `Chrome did not open DevTools at ${activePort}. Run \`just smoke\` from a normal terminal, not inside Cake's sandbox.\n${tail(chromeLogPath)}`,
+    `Chrome did not open DevTools at ${activePort} (${chromeLaunchMode} launch).\n${tail(chromeLogPath)}`,
   );
 }
 
@@ -1112,29 +1271,77 @@ async function cleanup() {
       // Already closed.
     }
   }
-  await stopSmokeDaemon();
+  const daemonPid = await stopSmokeDaemon();
+  rmSync(join(stateDir, "env"), {force: true});
   if (success) {
     rmSync(profileDir, {recursive: true, force: true, maxRetries: 3, retryDelay: 100});
-    rmSync(stateDir, {recursive: true, force: true, maxRetries: 3, retryDelay: 100});
     rmSync(projectDir, {recursive: true, force: true, maxRetries: 3, retryDelay: 100});
     rmSync(wrapperPath, {force: true});
+    if (daemonPid && isAlive(daemonPid)) {
+      note(`Smoke daemon ${daemonPid} is still running; state kept at ${stateDir}`);
+    } else {
+      rmSync(stateDir, {recursive: true, force: true, maxRetries: 3, retryDelay: 100});
+    }
   }
+}
+
+async function stopDaemonWithLauncher(pid) {
+  const openPath = findExecutable("open", ["/usr/bin/open"]);
+  if (!openPath || !existsSync(launcherAppPath)) {
+    return false;
+  }
+  const lines = [
+    "#!/bin/sh",
+    "set -eu",
+    `export CAKE_CHROME_STATE_DIR=${shellQuote(stateDir)}`,
+  ];
+  for (const name of ["HOME", "PATH", "CAKE_CHROME_HOST_BIN"]) {
+    const value = process.env[name];
+    if (typeof value === "string" && value !== "") {
+      lines.push(`export ${name}=${shellQuote(value)}`);
+    }
+  }
+  lines.push(`${shellQuote(hostBin)} daemon stop >${shellQuote(daemonStopLogPath)} 2>&1`);
+  writeFileSync(launcherScriptPath, `${lines.join("\n")}\n`, {mode: 0o700});
+  chmodSync(launcherScriptPath, 0o700);
+  note(`Stopping smoke daemon ${pid} through LaunchServices`);
+  try {
+    execFileSync(openPath, ["-n", "-W", "-a", launcherAppPath], {stdio: "pipe", timeout: 10_000});
+  } catch (error) {
+    note(`LaunchServices daemon stop warning: ${oneLine(error.stderr?.toString() || error.message)}`);
+  }
+  const deadline = Date.now() + 3_000;
+  while (Date.now() < deadline && isAlive(pid)) {
+    await delay(100);
+  }
+  return !isAlive(pid);
 }
 
 async function stopSmokeDaemon() {
   const pidPath = join(stateDir, "host.pid");
   if (!existsSync(pidPath)) {
-    return;
+    return null;
   }
   const pid = Number(readFileSync(pidPath, "utf8").trim());
   if (!Number.isInteger(pid) || pid <= 0 || !isAlive(pid)) {
-    return;
+    return null;
   }
   const command = commandFor(pid);
-  if (command.includes("cake-chrome-host") && command.includes("daemon")) {
+  if (command && !(command.includes("cake-chrome-host") && command.includes("daemon"))) {
+    return null;
+  }
+  if (command) {
     note(`Stopping smoke daemon ${pid}`);
     await killAndWait(pid, "smoke daemon");
   }
+  if (!isAlive(pid)) {
+    return null;
+  }
+  if (await stopDaemonWithLauncher(pid)) {
+    return null;
+  }
+  note(`Smoke daemon ${pid} is outside this sandbox; stop it with CAKE_CHROME_STATE_DIR=${stateDir} ${hostBin} daemon stop`);
+  return pid;
 }
 
 async function main() {

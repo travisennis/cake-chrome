@@ -23,15 +23,21 @@ turn calls a model; the project turn uses the fake project Cake. The temporary
 config links the real `cake/settings.toml` so page mode sees the user's model
 and provider choices while the approval hook stays isolated.
 
-Run it from a normal terminal outside Cake's sandbox with the provider
-environment exported. It is not part of `just ci`. On failure it leaves
-`.smoke/state` for debugging; `.smoke/smoke.log` and `.smoke/chrome.log` hold
-the run output. `CHROME_FOR_TESTING` selects an existing browser, `CAKE_BIN`
-selects Cake, and `CAKE_CHROME_SMOKE_PHRASE` overrides the fixture phrase.
-`CAKE_CHROME_SMOKE_HOST_BIN` overrides the host binary; `just smoke-installed`
-sets `CAKE_CHROME_SMOKE_INSTALLED=1`, which selects
-`~/bin/cake-chrome-host`. The full manual matrix, including deny, timeout,
-lifecycle recovery, and install boundaries, is in
+On macOS, run it from inside or outside Cake's sandbox with the provider
+environment exported: the script uses a signed LaunchServices helper app to
+launch Chrome and to stop the smoke daemon. The helper copies the shell's
+`api_key_env` values into the smoke host's private environment file, so they do
+not appear in a process argument list. Set `CAKE_CHROME_SMOKE_DIRECT=1` to force
+a direct Chrome spawn (requires a normal terminal); `CAKE_CHROME_SMOKE_ENV` adds
+comma-separated variable names to copy when a model does not declare
+`api_key_env`. On other platforms run it from a normal terminal. It is not part
+of `just ci`. On failure it leaves `.smoke/state` for debugging; `.smoke/smoke.log`
+and `.smoke/chrome.log` hold the run output. `CHROME_FOR_TESTING` selects an
+existing browser, `CAKE_BIN` selects Cake, and `CAKE_CHROME_SMOKE_PHRASE`
+overrides the fixture phrase. `CAKE_CHROME_SMOKE_HOST_BIN` overrides the host
+binary; `just smoke-installed` sets `CAKE_CHROME_SMOKE_INSTALLED=1`, which
+selects `~/bin/cake-chrome-host`. The full manual matrix, including deny,
+timeout, lifecycle recovery, and install boundaries, is in
 [manual-qa.md](manual-qa.md).
 
 ## Manual workflow
@@ -136,9 +142,10 @@ project `AGENTS.md` rule.
 ## Environment
 
 Run the browser outside Cake's own sandbox. On macOS, Chrome fails under the
-agent sandbox at `bootstrap_check_in ... MachPortRendezvousServer`; launch the
-same command from a normal terminal, or through a small background
-LaunchServices helper app.
+agent sandbox at `bootstrap_check_in ... MachPortRendezvousServer`; the smoke
+script handles this with a signed background LaunchServices helper app that
+starts Chrome outside the sandbox. For a manual desktop run, launch Chrome from
+a normal terminal or reuse that helper pattern.
 
 Chrome inherits the launchd environment when it is started from Finder or
 LaunchServices. Provider variables named in Cake's `settings.toml` may be

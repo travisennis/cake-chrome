@@ -212,10 +212,13 @@ calls.
 
 `just smoke` is a separate developer check that drives a real Chrome for
 Testing side panel through a page question, a Stop, and a project-mode approval
-card. It downloads Chrome for Testing into `.smoke/browsers`, uses a throwaway
-profile and profile-local native manifest, and therefore needs a normal terminal
-plus the provider environment Cake needs. It is intentionally not part of
-`just ci`.
+card. It downloads Chrome for Testing into `.smoke/browsers` and uses a
+throwaway profile and profile-local native manifest. On macOS it launches
+Chrome through a signed LaunchServices helper app, so it can run inside Cake's
+sandbox; it writes the shell's configured `api_key_env` values into the smoke
+host's private environment file. On other platforms run it from a normal
+terminal. It still needs the provider environment Cake needs and is
+intentionally not part of `just ci`.
 
 `just smoke-installed` builds and installs the host into `~/bin`, then repeats
 the same page-question, Stop, and approval checks against that installed host.
