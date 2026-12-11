@@ -115,8 +115,15 @@ allowlist entry.
 brew install travisennis/tap/cake-chrome-host
 ```
 
-The formula installs the host binary and the extension files. On macOS it also
-writes Chrome's native-messaging manifest. Load the extension once:
+The formula installs the host binary and the extension files. Register the
+native host for Chrome once; Homebrew does not do this in `post_install`
+because its sandbox has no write access to the per-user manifest directory:
+
+```sh
+cake-chrome-host install --browser chrome
+```
+
+Load the extension once:
 
 1. Open `chrome://extensions`, enable Developer mode, choose **Load unpacked**,
    and select
@@ -124,7 +131,7 @@ writes Chrome's native-messaging manifest. Load the extension once:
 2. Restart Chrome so it reads the native-messaging manifest, then click the
    Cake toolbar icon on a page and choose **Attach current page**.
 
-For a browser other than Chrome, or on Linux, register that browser explicitly:
+For a browser other than Chrome, or on Linux, use its browser name:
 
 ```sh
 cake-chrome-host install --browser brave
