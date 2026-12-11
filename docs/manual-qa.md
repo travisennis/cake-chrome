@@ -222,11 +222,13 @@ Environment card. Selecting the project workspace reported
 hook and pressing **Check** changed the summary to
 `Project environment: Needs attention` and the approval row to "requires the
 approval hook"; reinstalling and refreshing restored OK. The page-only state was
-restored before the rest of the matrix.
+restored before the rest of the matrix. The browser run did not exercise the
+shell-only or missing credential states; host tests cover both source paths and
+their remediation.
 
 | Check | Result | Detail |
 | --- | --- | --- |
-| Environment diagnostics (row 21) | Pass | Page-only and project checks, private-file credential, approval missing/restored, refresh, and no credential name/value in the card. |
+| Environment diagnostics (row 21) | Partial | Page-only and project checks, private-file credential, approval missing/restored, refresh, and no credential name/value in the card passed. Shell-only and missing credential states were not exercised in the browser. |
 
 17 checks, 0 failures. Results:
 `.smoke/diagnostics-qa/qa-results-cft.json`. The run used the real extension,
@@ -243,5 +245,7 @@ the unpacked extension, showed the Markdown answer rendered as formatted HTML;
 that was a user report, not a scripted run, and did not exercise every item in
 row 19. Session picker row 20 has fake-Cake host coverage and a desktop-Chrome
 stable run on 2026-12-11 above; no Chrome for Testing session-picker run was
-recorded. Environment diagnostics row 21 passed the Chrome for Testing run above;
-no desktop Chrome run was recorded for that row.
+recorded. Environment diagnostics row 21 passed the browser portion of the Chrome
+for Testing run above (page/project, private-file credential, approval
+missing/restored); no browser run exercised the shell-only or missing credential
+states, and no desktop Chrome run was recorded for that row.
