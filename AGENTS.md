@@ -61,7 +61,9 @@ the wire shape, or the page-first boundary.
 - Protocol v1 is a compatibility surface. Additive fields are allowed; a
   breaking shape needs a new version and a migration in the extension.
 - Command output in the stream may be large. Keep the 1 MiB native outbound
-  limit, chunking, and bounded event history intact.
+  limit, chunking, and bounded durable event history intact. The history lives
+  at `<state>/history.jsonl` (`0600`), continues its sequence across a daemon
+  restart, and must stay owner-only and bounded.
 
 ## Commands
 

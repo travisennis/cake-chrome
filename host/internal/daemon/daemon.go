@@ -128,6 +128,11 @@ func Run(ctx context.Context, opts Options) error {
 		return err
 	}
 	defer func() { _ = lock.Close() }()
+	store, persistedHistory, latestSeq, err := openHistoryStore(opts.Root)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = store.close() }()
 	if conn, err := net.DialTimeout("unix", socket, 250*time.Millisecond); err == nil {
 		_ = conn.Close()
 		return errors.New("cake-chrome host is already running")
@@ -154,7 +159,8 @@ func Run(ctx context.Context, opts Options) error {
 
 	ctx, stopSignals := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
-	d := &Daemon{opts: opts, ctx: ctx, hub: newHub(opts.Version)}
+	d := &Daemon{opts: opts, ctx: ctx, hub: newHub(opts.Version, store, persistedHistory, latestSeq)}
+	d.hub.recoverInterruptedTurn()
 	log.Printf("host listening on %s as pid %d", socket, os.Getpid())
 	d.wg.Add(1)
 	go func() {
@@ -703,10 +709,34 @@ type hub struct {
 	history      []protocol.ServerMessage
 	historyBytes int
 	nextSeq      uint64
+	store        *historyStore
 }
 
-func newHub(version string) *hub {
-	return &hub{version: version, clients: make(map[*client]struct{})}
+func newHub(version string, store *historyStore, history []protocol.ServerMessage, latestSeq uint64) *hub {
+	h := &hub{
+		version: version,
+		clients: make(map[*client]struct{}),
+		history: append([]protocol.ServerMessage(nil), history...),
+		nextSeq: latestSeq,
+		store:   store,
+	}
+	for _, message := range h.history {
+		h.historyBytes += messageSize(message)
+	}
+	return h
+}
+
+func (h *hub) recoverInterruptedTurn() {
+	turnID := interruptedTurn(h.history)
+	if turnID == "" {
+		return
+	}
+	log.Printf("history: closing turn %s interrupted by a host restart", turnID)
+	h.broadcast(protocol.Event{
+		Type:   "turn.failed",
+		TurnID: turnID,
+		Error:  "the host restarted before the turn completed",
+	})
 }
 
 func (h *hub) attach(client *client, lastSeq uint64) bool {
@@ -724,8 +754,12 @@ func (h *hub) attach(client *client, lastSeq uint64) bool {
 			return false
 		}
 		lastSeq = 0
-	}
-	if oldest > 0 && lastSeq+1 < oldest {
+	} else if latest > 0 && len(h.history) == 0 {
+		if !client.enqueue(protocol.ResetMessage(latest+1, latest, "history_expired")) {
+			return false
+		}
+		lastSeq = latest
+	} else if oldest > 0 && lastSeq+1 < oldest {
 		if !client.enqueue(protocol.ResetMessage(oldest, latest, "history_expired")) {
 			return false
 		}
@@ -756,6 +790,14 @@ func (h *hub) broadcast(event protocol.Event) {
 	for len(h.history) > maxHistory || h.historyBytes > maxHistoryBytes {
 		h.historyBytes -= messageSize(h.history[0])
 		h.history = h.history[1:]
+	}
+	if h.store != nil {
+		if err := h.store.append(message); err != nil {
+			log.Printf("history: persist event %d: %v", message.Seq, err)
+		}
+		if err := h.store.compactIfNeeded(h.history); err != nil {
+			log.Printf("history: compact: %v", err)
+		}
 	}
 	for client := range h.clients {
 		if !client.enqueue(message) {

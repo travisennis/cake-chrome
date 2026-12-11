@@ -21,8 +21,9 @@ the Unix socket, and reverses that direction for host messages.
 ```
 
 `last_seq` is the highest event sequence the extension rendered. The host
-replays newer events. It replays a `reset` first when the requested sequence is
-ahead or has fallen out of the retained history.
+replays newer events. The sequence continues across a daemon restart while the
+persisted history exists. The host replays a `reset` first when the requested
+sequence is ahead or has fallen out of the retained history.
 
 ```json
 {"v":1,"type":"prompt","request_id":"req-1","prompt":"Summarize this.","page":{"url":"https://example.com/","title":"Example","text":"...","selection":"..."}}
@@ -122,9 +123,10 @@ decision `timeout`.
 {"v":1,"type":"event","seq":43,"event":{"type":"assistant.delta","turn_id":"turn-1","item_id":"msg-1","text":"The page"}}
 ```
 
-`seq` is a monotonically increasing sequence for the daemon's lifetime. It is
-not a turn-local counter. Consumers must ignore a sequence they have already
-rendered and must not assume gaps are deliverable.
+`seq` is a monotonically increasing sequence for the persisted host history. It
+continues across daemon restarts while the history file exists, and it is not a
+turn-local counter. Consumers must ignore a sequence they have already rendered
+and must not assume gaps are deliverable.
 
 ```json
 {"v":1,"type":"reset","oldest_seq":100,"latest_seq":140,"reason":"history_expired"}
@@ -132,8 +134,9 @@ rendered and must not assume gaps are deliverable.
 
 `reset` means the retained event buffer no longer covers `last_seq`. The
 extension clears the transcript, sets its cursor to `oldest_seq - 1`, and
-renders the events that follow. Reasons are `history_expired` and
-`sequence_ahead`.
+renders the events that follow. Reasons are `history_expired` (the history was
+trimmed or removed) and `sequence_ahead` (the extension held a sequence from a
+history the host no longer has).
 
 ```json
 {"v":1,"type":"error","request_id":"req-1","code":"busy","message":"a turn is already running"}

@@ -54,9 +54,10 @@ func SocketPath(root string) string {
 	return filepath.Join(root, "host.sock")
 }
 
-func LogPath(root string) string  { return filepath.Join(root, "host.log") }
-func PIDPath(root string) string  { return filepath.Join(root, "host.pid") }
-func LockPath(root string) string { return filepath.Join(root, "host.lock") }
+func LogPath(root string) string     { return filepath.Join(root, "host.log") }
+func PIDPath(root string) string     { return filepath.Join(root, "host.pid") }
+func LockPath(root string) string    { return filepath.Join(root, "host.lock") }
+func HistoryPath(root string) string { return filepath.Join(root, "history.jsonl") }
 
 func PageWorkspace(root string) string {
 	return filepath.Join(root, "page-workspace")

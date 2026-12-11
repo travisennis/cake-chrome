@@ -9,9 +9,9 @@ orphan a running turn.
 
 P0 deliberately keeps the surface small: current-page text, an editable prompt,
 a streamed answer, stop, and reconnect. The first P1 slices add a host-managed
-workspace allowlist, explicit project mode, and a structured tool-approval
-bridge, and native-messaging manifest install. Screenshots, session picking,
-durable replay, and signed packaging come later.
+workspace allowlist, explicit project mode, a structured tool-approval bridge,
+native-messaging manifest install, and durable event replay. Screenshots,
+session picking, and signed packaging come later.
 
 ## Process model
 
@@ -27,7 +27,7 @@ side panel ──connectNative──▶ native shim ──0600 Unix socket──
   as its only argument. It ensures the daemon is running, relays native frames
   to the socket, and chunks host messages above Chrome's 1 MiB outbound limit.
 - **Daemon** is detached (`setsid`) and listens on an owner-only Unix socket. It
-  serializes one active turn, owns the event history, and starts Cake.
+  serializes one active turn, owns the durable event history, and starts Cake.
 - **Cake** runs one-shot with `--output-format stream-json --fail-on-error` in
   the selected workspace. Page mode adds `--no-tools --no-skills
   --no-project-config` so a page attachment cannot gain tool authority. Project
@@ -184,7 +184,7 @@ carry the same host authority and are part of Cake's trust boundary.
 Protocol v1 is documented in [`../protocol/v1/README.md`](../protocol/v1/README.md).
 The important invariants:
 
-- Every host event has a daemon-lifetime `seq`.
+- Every host event has a persistent `seq`.
 - The extension stores the highest rendered `seq` and sends it in `hello`.
 - The daemon replays retained events after that `seq`.
 - If the requested sequence is ahead or older than the retained buffer, the
@@ -194,8 +194,12 @@ The important invariants:
   events; they do not consume a sequence.
 - Host messages above 1 MiB are split into unordered chunks with a shared
   `chunk_id`; the extension reassembles by index and parses the original JSON.
-- The history is bounded by event count and bytes. P0 does not persist it; a
-  daemon restart starts a new sequence.
+- The history is bounded by event count and bytes and persisted to
+  `<state>/history.jsonl` (`0600`). The sequence continues across a daemon
+  restart. The daemon appends events, rewrites the file atomically when it
+  compacts, ignores a trailing partial record, and discards a corrupt suffix.
+  On startup it appends `turn.failed` for a turn left open by the previous
+  process, so a replayed panel does not stay busy.
 
 Cake stream records are normalized at the host boundary. The extension does not
 depend on Rust record names or fields. `message_delta` events are presentation
@@ -239,6 +243,9 @@ picker and replay hydration remain P1.
   else `~/.local/state/cake-chrome`; `0700`.
 - Workspace allowlist: `workspaces.json` under the state directory; `0600`.
   It is host-managed; the extension only receives the read-only list.
+- Event history: `history.jsonl` under the state directory; `0600`. It is
+  compacted atomically and rewritten when it exceeds twice the retained count
+  or byte limit.
 - Private environment: `env` under the state directory; `0600`. It is
   host-managed and read into the Cake child environment. The extension never
   receives its names or values.
@@ -283,15 +290,17 @@ to `http`, `https`, and `mailto`; unsafe schemes are rendered as plain text.
 | Cake exits before `task_start` | `turn.failed` includes the bounded stderr tail. |
 | Provider failure after `task_start` | Cake's `task_complete` carries the error subtype; the panel shows it. |
 | Panel closes mid-turn | The daemon and Cake continue; a new panel replays from its saved sequence. |
-| Daemon dies | The shim disconnects; the panel reconnects and auto-starts a new daemon, which has no old history. |
+| Daemon dies | The shim disconnects; the panel reconnects and auto-starts a new daemon, which loads the persisted history and replays by sequence. An unfinished turn is closed with `turn.failed`. |
+| History missing or trimmed | The daemon sends `reset`; the panel clears the transcript and continues from the retained range. |
+| History file unsafe or unreadable | The daemon fails to start and names `history.jsonl`; fix or remove the file. A corrupt or partial suffix is discarded instead. |
 | Slow client | Its bounded outbound queue closes; it reconnects and replays by sequence. |
 
 ## Roadmap
 
-- **P1 (in progress)**: host-managed workspace allowlist, project mode, and the
-  `PreToolUse` approval bridge are implemented. Doctor covers extension ID,
-  native manifests, and the current environment's model and credential presence.
-  Remaining: durable event storage; session picker via `cake replay`;
+- **P1 (in progress)**: host-managed workspace allowlist, project mode, the
+  `PreToolUse` approval bridge, and durable event replay are implemented. Doctor
+  covers extension ID, native manifests, and the current environment's model and
+  credential presence. Remaining: session picker via `cake replay`;
   continue-in-terminal; panel-side diagnostics for the GUI environment.
 - **P2**: `cake serve --stdio` for queue/interrupt and one MCP handshake; prompt
   image attachments.

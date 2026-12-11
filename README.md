@@ -4,14 +4,14 @@ Ask Cake about the page in front of you from a Chrome side panel.
 
 `cake-chrome` is a Chrome Manifest V3 extension plus a detached local host. The
 extension is a reattachable view. The host owns Cake children, buffers sequenced
-events, and survives a Chrome service-worker restart.
+events, and survives a Chrome service-worker restart or a daemon restart.
 
 > **Status: P0 plus the first P1 slices.** Page text, selection, streaming
-> Markdown-rendered answers, stop, reconnect, a host-managed workspace allowlist,
-> explicit project mode, per-call tool approval, native-messaging manifest
-> install, doctor model/credential checks, and offline install QA work.
-> Screenshot input, session picking, durable event storage, and a Homebrew or
-> signed package are not implemented yet.
+> Markdown-rendered answers, stop, reconnect, durable replay across a daemon
+> restart, a host-managed workspace allowlist, explicit project mode, per-call
+> tool approval, native-messaging manifest install, doctor model/credential
+> checks, and offline install QA work. Screenshot input, session picking, and a
+> Homebrew or signed package are not implemented yet.
 
 ## How it works
 
@@ -31,8 +31,9 @@ cake --output-format stream-json --no-tools --no-skills --no-project-config -
 The extension sends an explicit page attachment and a prompt. The host starts
 one Cake invocation in a dedicated page workspace, translates Cake's stream-json
 records into protocol-v1 events, and streams them back. Stop sends SIGINT to the
-Cake process group. The daemon retains a bounded event history so a reconnecting
-panel can replay what it missed.
+Cake process group. The daemon keeps a bounded event history in
+`<state>/history.jsonl` (`0600`), so a reconnecting panel can replay what it
+missed, including after a daemon restart.
 
 The extension has no provider keys and makes no model calls. It cannot choose
 an arbitrary directory, model, profile, or sandbox. Page mode runs in the
@@ -231,7 +232,7 @@ it.
 | `host/cmd/cake-chrome-host/` | Host binary entry point. |
 | `host/internal/native/` | Native framing, chunking, daemon autostart. |
 | `host/internal/config/` | State paths, Cake discovery, workspace allowlist, and private environment file. |
-| `host/internal/daemon/` | Unix socket server, event history, turn ownership. |
+| `host/internal/daemon/` | Unix socket server, durable event history, turn ownership. |
 | `host/internal/cake/` | Cake process lifecycle and stream-json translation. |
 | `host/internal/approval/` | Cake `PreToolUse` hook bridge and project-turn environment. |
 | `host/internal/protocol/` | Protocol v1 Go types and tests. |
@@ -245,6 +246,8 @@ it.
 ## Security
 
 - The socket is owner-only (`0600`) under an owner-only state directory.
+- The event history is owner-only (`0600`) in the owner-only state directory
+  and is bounded by event count and bytes.
 - The workspace allowlist is owner-only (`0600`), canonicalized, and validated
   on every prompt. The extension cannot change it.
 - The private environment file is owner-only (`0600`) in the owner-only state

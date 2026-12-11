@@ -56,9 +56,9 @@ want the checks to touch the desktop installation.
 | 1 | Page attach | Open the fixture page, click the Cake toolbar icon, then **Attach current page**. | The panel reads nothing before the click. It shows the page title and URL, an editable preview, and the fixture phrase. |
 | 2 | Page question | Attach the fixture and ask for the verification phrase. | The answer includes the phrase, the turn ends with **Done**, and a resume command is shown. This is the only check that needs a model. |
 | 3 | Stop / no orphan | Send a long prompt, wait for **Streaming**, then click **Stop**. | The transcript says **Stopped.**, status returns to **Connected**, and `pgrep -P "$(cat <state>/host.pid)"` lists no Cake child. |
-| 4 | Panel close/reopen | Close the side panel, then click the toolbar icon again. | The new panel reconnects to the same daemon, can attach the page, and can answer a new prompt. Verify whether the transcript is intentionally replayed or starts from the retained sequence. |
+| 4 | Panel close/reopen | Close the side panel, then click the toolbar icon again. | The new panel reconnects to the same daemon, replays the retained transcript, can attach the page, and can answer a new prompt. |
 | 5 | Service-worker restart | Close the panel. Stop `background.js` in `chrome://serviceworker-internals` or with DevTools, then click the toolbar icon. | Chrome restarts the extension service worker; the action still opens the side panel and the panel reaches **Connected**. |
-| 6 | Daemon restart | While idle, send `SIGTERM` to the PID in `<state>/host.pid`, or use the panel's daemon debug flow. | The panel goes offline and reconnects; a new daemon PID appears; the next prompt works. Expect a reset/trim notice when the old sequence is no longer available. |
+| 6 | Daemon restart | While idle, send `SIGTERM` to the PID in `<state>/host.pid`, or use the panel's daemon debug flow. | The panel goes offline and reconnects; a new daemon PID appears; the transcript replays from `<state>/history.jsonl`; the next prompt works. No reset/trim notice appears unless the history was trimmed or removed. |
 | 7 | Allow once | Select the disposable project, send a prompt that invokes one tool, and click **Allow once**. | One card appears, the tool runs, the card says **Allowed once.**, and the project turn completes. |
 | 8 | Deny | Repeat with **Deny**. | The card says **Denied.**, the tool does not run, Cake records the permission denial, and the turn completes. |
 | 9 | Approval timeout | Repeat and do not answer for 45 seconds. | The card resolves as timed out/denied, the hook receives `deny`, and the turn completes without running the tool. |
@@ -77,7 +77,7 @@ want the checks to touch the desktop installation.
 
 | Command | Covers |
 | --- | --- |
-| `just ci` | Formatting, vet, host tests, extension checks, build, version, and offline install QA. Extension checks include Markdown escaping, safe-link, and formatting tests. Host tests cover private env parsing, `0600` enforcement, merge precedence, delivery to Cake, and pre-turn rejection. Fake Cake; no model calls. |
+| `just ci` | Formatting, vet, host tests, extension checks, build, version, and offline install QA. Extension checks include Markdown escaping, safe-link, and formatting tests. Host tests cover private env parsing, `0600` enforcement, merge precedence, delivery to Cake, pre-turn rejection, durable history across daemon restart, corrupt-tail recovery, bounded compaction, and interrupted-turn recovery. Fake Cake; no model calls. |
 | `just install-qa` | Native manifest install, repeat install, origin mismatch, stale host, scoped uninstall, repeated uninstall under a temporary HOME. |
 | `just smoke` | Real Chrome for Testing page question, Markdown assistant body, Stop, and project allow-once with a fake project Cake. |
 | `just smoke-installed` | Same flow against `~/bin/cake-chrome-host`; verifies the installed manifest, daemon, and approval hook. |
