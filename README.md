@@ -177,10 +177,11 @@ to `chrome`; use `chromium`, `edge`, or `brave`, or a Chrome channel name on
 macOS. Run the command from the installed host path so the manifest does not
 pin a build in `dist`.
 
-`cake-chrome-host doctor` derives the unpacked extension ID from the extension
-path (or accepts `--extension-id`), then fails when an installed manifest names
-a different origin, more than one origin, a non-extension origin, or a host path
-that is not the current binary. `just doctor` checks `~/bin/cake-chrome-host`
+`cake-chrome-host doctor` derives the extension ID from the manifest `key` when
+present, or from the unpacked extension path otherwise (or accepts
+`--extension-id`), then fails when an installed manifest names a different
+origin, more than one origin, a non-extension origin, or a host path that is not
+the current binary. `just doctor` checks `~/bin/cake-chrome-host`
 when it exists. Doctor also runs `cake debug config --json` with page-mode flags
 and reports the selected model and whether its credential is present in the
 process environment or the private host environment file. It fails on an

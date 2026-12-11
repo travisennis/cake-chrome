@@ -47,9 +47,10 @@ file is already gone and never removes another host's manifest.
 
 `cake-chrome-host doctor` checks the paths for Chrome, Chrome Beta/Dev/Canary,
 Chromium, Edge, and Brave on macOS, and for Chrome, Chromium, Edge, and Brave on
-Linux. It derives the unpacked extension ID from the extension path and fails
-when an installed manifest has a different origin, more than one origin, a
-non-extension origin, or a host path that is not the current host binary. Use
+Linux. It derives the extension ID from the manifest `key` when present, or from
+the unpacked extension path otherwise, and fails when an installed manifest has
+a different origin, more than one origin, a non-extension origin, or a host path
+that is not the current host binary. Use
 `--extension-id ID` when the ID cannot be derived, for example for a packaged
 or profile-local extension. It also reports the page-mode model and whether its
 credential environment variable is present, without printing the value. The

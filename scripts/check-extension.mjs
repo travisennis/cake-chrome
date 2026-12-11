@@ -1,4 +1,5 @@
 import {existsSync, readFileSync} from "node:fs";
+import {createHash} from "node:crypto";
 import {dirname, join, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 import {spawnSync} from "node:child_process";
@@ -7,6 +8,15 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const extension = join(root, "extension");
 const manifestPath = join(extension, "manifest.json");
 const manifest = readJSON(manifestPath);
+
+// Chrome derives the extension ID from the manifest key. Keep this value in
+// sync with the Chrome Web Store item's Package tab.
+const webStoreExtensionID = "gaddbngefogempjehahjimdphmedijnb";
+const extensionID = extensionIDFromManifest(manifest);
+assert(
+  extensionID === webStoreExtensionID,
+  `manifest key derives extension ID ${extensionID}, want ${webStoreExtensionID}`,
+);
 
 assert(manifest.manifest_version === 3, "manifest_version must be 3");
 assert(manifest.background?.service_worker, "background.service_worker is required");
@@ -102,8 +112,18 @@ readJSON(join(root, "protocol", "v1", "schema.json"));
 readJSON(join(root, "packaging", "com.travisennis.cake_chrome.json.template"));
 
 console.log(
-  `extension v${manifest.version}: ${manifest.permissions.length} permissions, protocol fixtures present`,
+  `extension v${manifest.version}: ${manifest.permissions.length} permissions, ID ${extensionID}, protocol fixtures present`,
 );
+
+function extensionIDFromManifest(manifest) {
+  assert(typeof manifest.key === "string" && manifest.key.length > 0, "manifest.key is required");
+  const raw = Buffer.from(manifest.key, "base64");
+  assert(raw.length > 0, "manifest.key must be valid base64");
+  const digest = createHash("sha256").update(raw).digest("hex").slice(0, 32);
+  return [...digest]
+    .map((digit) => String.fromCharCode(97 + Number.parseInt(digit, 16)))
+    .join("");
+}
 
 function readJSON(path) {
   try {

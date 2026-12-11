@@ -64,12 +64,13 @@ the wire shape, or the page-first boundary.
   extension ID, writes mode `0644` atomically, and is idempotent. `uninstall`
   removes only Cake Chrome's manifest for that browser. Run install from the
   installed host path, not `dist`, so the manifest does not pin a build.
-  `doctor` derives the unpacked extension ID from `dist/extension` (or uses
-  `--extension-id`) and fails on an origin mismatch or a host path that is not
-  the current binary. It also runs `cake debug config --json` with page-mode
-  flags and reports the selected model and whether its credential is present in
-  the process environment or the private env file, never the value. A shell-only
-  credential is a warning; an unsafe private env file is a failure.
+  `doctor` derives the extension ID from the manifest `key` when present, or
+  from `dist/extension` otherwise (or uses `--extension-id`), and fails on an
+  origin mismatch or a host path that is not the current binary. It also runs
+  `cake debug config --json` with page-mode flags and reports the selected model
+  and whether its credential is present in the process environment or the
+  private env file, never the value. A shell-only credential is a warning; an
+  unsafe private env file is a failure.
 - Protocol v1 is a compatibility surface. Additive fields are allowed; a
   breaking shape needs a new version and a migration in the extension.
 - Command output in the stream may be large. Keep the 1 MiB native outbound

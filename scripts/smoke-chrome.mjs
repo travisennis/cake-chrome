@@ -180,6 +180,21 @@ function resolveCake() {
 }
 
 function unpackedExtensionId(extension) {
+  const manifestPath = join(extension, "manifest.json");
+  let key = "";
+  try {
+    key = JSON.parse(readFileSync(manifestPath, "utf8")).key || "";
+  } catch {
+    // Fall back to the directory-derived ID if the manifest is unavailable.
+  }
+  if (key) {
+    const raw = Buffer.from(key, "base64");
+    if (raw.length === 0) {
+      throw new Error(`${manifestPath}: key is empty`);
+    }
+    const digest = createHash("sha256").update(raw).digest("hex").slice(0, 32);
+    return [...digest].map((digit) => String.fromCharCode(97 + Number.parseInt(digit, 16))).join("");
+  }
   const absolute = realpathSync(extension);
   const digest = createHash("sha256").update(absolute).digest("hex").slice(0, 32);
   return [...digest].map((digit) => String.fromCharCode(97 + Number.parseInt(digit, 16))).join("");

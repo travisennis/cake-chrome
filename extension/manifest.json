@@ -3,6 +3,7 @@
   "name": "Cake",
   "description": "Ask Cake about the page in front of you.",
   "version": "0.1.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtSGvhMQgzlaGt+0xOE3bEqHjwpmkgF7u5G1TRAbrSAsBZDtS1FAPNqiQLli5ad6PNGJB7536F4HAxxr5MUqHWaf/hX4A9LCzh9f5/LjNKIk0tRQ2yRnG+lgn4mnqeMgSJkU3dNC/vkCD1fHs30mykQG5cFAEBb6RPkRF+uzfA4BK/A2UWtRKq6e5YxwA6cQd51sQWXsuNH+HA5Fl4NlTNtMNWyaQ7iGBPixt43AmN4RtpgB0Xc5IKzMfYMk+NS0NGPeer5sFbrf62DsPNPF3dtgI5w/uK2BVSwDzM52Cmnw2L+MrUIWYfLlJN/ivleBS6JfPU3Eqlg+0Tnc2ESaWXQIDAQAB",
   "minimum_chrome_version": "116",
   "permissions": [
     "sidePanel",
