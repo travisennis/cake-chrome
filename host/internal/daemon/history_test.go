@@ -66,7 +66,6 @@ func TestHistoryPersistsAcrossDaemonRestart(t *testing.T) {
 	}()
 
 	replay := dial(t, socket)
-	defer replay.Close()
 	sendClient(t, replay, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(uint64(0))})
 	hello := readServer(t, replay)
 	if hello.LatestSeq == nil || *hello.LatestSeq != firstLatest {
@@ -85,8 +84,21 @@ func TestHistoryPersistsAcrossDaemonRestart(t *testing.T) {
 	if replayed != firstLatest {
 		t.Fatalf("replay ended at %d, want %d", replayed, firstLatest)
 	}
+	_ = replay.Close()
 
-	sendClient(t, replay, protocol.ClientMessage{
+	resumed := dial(t, socket)
+	defer resumed.Close()
+	sendClient(t, resumed, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(firstLatest)})
+	hello = readServer(t, resumed)
+	if hello.LatestSeq == nil || *hello.LatestSeq != firstLatest {
+		t.Fatalf("resumed daemon latest_seq = %v, want %d", hello.LatestSeq, firstLatest)
+	}
+	sendClient(t, resumed, protocol.ClientMessage{V: 1, Type: "ping", RequestID: "ping-after-restart"})
+	if pong := readServer(t, resumed); pong.Type != "pong" {
+		t.Fatalf("up-to-date reconnect replayed an event instead of the pong: %+v", pong)
+	}
+
+	sendClient(t, resumed, protocol.ClientMessage{
 		V:         1,
 		Type:      "prompt",
 		RequestID: "req-after-restart",
@@ -94,7 +106,7 @@ func TestHistoryPersistsAcrossDaemonRestart(t *testing.T) {
 	})
 	nextSeq := uint64(0)
 	for {
-		message := readServer(t, replay)
+		message := readServer(t, resumed)
 		if message.Type == "error" {
 			t.Fatalf("server error after restart: %+v", message)
 		}
