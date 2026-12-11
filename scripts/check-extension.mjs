@@ -31,6 +31,8 @@ for (const relative of ["panel.js", "panel.css"]) {
 }
 assert(html.includes('id="workspace"'), "panel.html must include the workspace selector");
 assert(html.includes('id="refresh-workspaces"'), "panel.html must include the workspace refresh control");
+assert(html.includes('id="diagnostics-list"'), "panel.html must include the diagnostics list");
+assert(html.includes('id="refresh-diagnostics"'), "panel.html must include the diagnostics refresh control");
 assert(html.includes('id="sessions"'), "panel.html must include the session selector");
 assert(html.includes('id="refresh-sessions"'), "panel.html must include the session refresh control");
 assert(html.includes('id="load-session"'), "panel.html must include the session load control");
@@ -61,6 +63,10 @@ assert(
   panel.includes('type: "sessions"'),
   "panel.js must request sessions for the selected workspace",
 );
+assert(
+  panel.includes('type: "diagnostics"'),
+  "panel.js must request GUI environment diagnostics",
+);
 assert(panel.includes('type: "replay"'), "panel.js must hydrate sessions through cake replay");
 assert(
   panel.includes('from "./markdown.js"'),
@@ -76,6 +82,7 @@ const css = readFileSync(join(extension, "panel.css"), "utf8");
 assert(css.includes(".approval"), "panel.css must style approval cards");
 assert(css.includes(".markdown"), "panel.css must style Markdown answers");
 assert(css.includes(".session-controls"), "panel.css must style the session picker");
+assert(css.includes(".diagnostics-list"), "panel.css must style the diagnostics list");
 
 const background = readFileSync(join(extension, "background.js"), "utf8");
 assert(

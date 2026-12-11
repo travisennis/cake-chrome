@@ -34,6 +34,31 @@
       },
       "additionalProperties": true
     },
+    "diagnostic_check": {
+      "type": "object",
+      "required": ["id", "status", "summary"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1, "maxLength": 64},
+        "status": {"enum": ["ok", "warn", "fail"]},
+        "summary": {"type": "string", "maxLength": 2000},
+        "detail": {"type": "string", "maxLength": 2000},
+        "action": {"type": "string", "maxLength": 2000}
+      },
+      "additionalProperties": true
+    },
+    "diagnostics": {
+      "type": "object",
+      "required": ["mode", "workspace", "checks"],
+      "properties": {
+        "mode": {"enum": ["page", "project"]},
+        "workspace": {"type": "string", "maxLength": 4096},
+        "checks": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/diagnostic_check"}
+        }
+      },
+      "additionalProperties": true
+    },
     "client": {
       "oneOf": [
         {
@@ -75,6 +100,17 @@
           "properties": {
             "v": {"const": 1},
             "type": {"const": "sessions"},
+            "request_id": {"type": "string", "minLength": 1},
+            "workspace": {"type": "string", "maxLength": 4096}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["v", "type", "request_id"],
+          "properties": {
+            "v": {"const": 1},
+            "type": {"const": "diagnostics"},
             "request_id": {"type": "string", "minLength": 1},
             "workspace": {"type": "string", "maxLength": 4096}
           },
@@ -408,6 +444,17 @@
               "type": "array",
               "items": {"$ref": "#/$defs/session"}
             }
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["v", "type", "request_id", "diagnostics"],
+          "properties": {
+            "v": {"const": 1},
+            "type": {"const": "diagnostics"},
+            "request_id": {"type": "string"},
+            "diagnostics": {"$ref": "#/$defs/diagnostics"}
           },
           "additionalProperties": true
         },

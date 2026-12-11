@@ -550,6 +550,14 @@ if [ "$1" = "sessions" ]; then
   printf '%s\n' '{"schema_version":1,"command":"sessions list","status":"ok","summary":{"count":1},"checks":[],"data":{"sessions":[{"session_id":"55555555-5555-5555-5555-555555555555","timestamp":"2026-12-10T18:00:00Z","first_prompt":"Project approval smoke"}]}}'
   exit 0
 fi
+if [ "$1" = "--version" ]; then
+  printf '%s\n' 'cake 0.0.0-smoke'
+  exit 0
+fi
+if [ "$1" = "debug" ]; then
+  printf '%s\n' '{"status":"ok","data":{"model":{"name":"smoke-fake","source":"smoke","configured":true,"credential":null}}}'
+  exit 0
+fi
 case " $* " in
   *" replay "*)
     printf '%s\n' '{"type":"session_meta","session_id":"55555555-5555-5555-5555-555555555555"}'
@@ -774,6 +782,22 @@ async function runSmoke() {
     }
     return false;
   }, 30_000);
+
+  const diagnostics = await waitFor("environment diagnostics", async () => {
+    const summary = String(await evaluate("document.getElementById('diagnostics-summary')?.textContent || ''")).trim();
+    const rows = await evaluate(
+      "Array.from(document.querySelectorAll('.diagnostic-label')).map((node) => node.textContent)",
+    );
+    if (summary.startsWith("Page-only environment:") && rows.includes("Credential") && rows.includes("Model")) {
+      return {summary, rows};
+    }
+    const error = await panelError();
+    if (error) {
+      throw new Error(`environment diagnostics failed: ${error}`);
+    }
+    return false;
+  }, 20_000);
+  note(`Environment diagnostics: ${diagnostics.summary} (${diagnostics.rows.join(", ")})`);
 
   await evaluate("document.getElementById('attach').click()");
   const attachedPage = await waitFor("page attachment", async () => {

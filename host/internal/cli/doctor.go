@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/travisennis/cake-chrome/host/internal/cake"
 	"github.com/travisennis/cake-chrome/host/internal/config"
 	"github.com/travisennis/cake-chrome/host/internal/protocol"
 	"github.com/travisennis/cake-chrome/host/internal/version"
@@ -27,23 +28,7 @@ type nativeManifest struct {
 	AllowedOrigins []string `json:"allowed_origins"`
 }
 
-type cakeModelReport struct {
-	Name       string                `json:"name"`
-	Source     string                `json:"source"`
-	Configured bool                  `json:"configured"`
-	Credential *cakeCredentialReport `json:"credential"`
-}
-
-type cakeCredentialReport struct {
-	Name    string `json:"name"`
-	Present bool   `json:"present"`
-}
-
-type cakeConfigReport struct {
-	Data struct {
-		Model cakeModelReport `json:"model"`
-	} `json:"data"`
-}
+type cakeModelReport = cake.ModelReport
 
 func doctor(extensionID string) (doctorReport, bool) {
 	report := doctorReport{Version: version.String(), Protocol: protocol.Version}
@@ -390,23 +375,7 @@ func addCakeEnvironmentChecks(cakeBin string, environment []string, privateEnvir
 }
 
 func readCakeModel(ctx context.Context, cakeBin string, environment []string) (cakeModelReport, error) {
-	// These flags match a page-first turn: no project settings, tools, or
-	// skills, so this is the model and credential a panel question uses.
-	cmd := exec.CommandContext(ctx, cakeBin,
-		"debug", "config", "--json", "--no-project-config", "--no-tools", "--no-skills")
-	cmd.Env = environment
-	output, err := cmd.Output()
-	switch {
-	case ctx.Err() != nil:
-		return cakeModelReport{}, errors.New("cake debug config timed out")
-	case err != nil:
-		return cakeModelReport{}, errors.New("cake debug config failed")
-	}
-	var report cakeConfigReport
-	if err := json.Unmarshal(output, &report); err != nil {
-		return cakeModelReport{}, errors.New("cake debug config returned invalid JSON")
-	}
-	return report.Data.Model, nil
+	return cake.InspectConfig(ctx, cake.Options{Binary: cakeBin, Environment: environment})
 }
 
 func contains(values []string, want string) bool {

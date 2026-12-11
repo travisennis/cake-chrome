@@ -1047,6 +1047,17 @@ func ptr[T any](value T) *T {
 	return &value
 }
 
+func diagnosticNamed(t *testing.T, report protocol.DiagnosticsReport, id string) protocol.DiagnosticCheck {
+	t.Helper()
+	for _, check := range report.Checks {
+		if check.ID == id {
+			return check
+		}
+	}
+	t.Fatalf("diagnostics report has no %s check: %+v", id, report.Checks)
+	return protocol.DiagnosticCheck{}
+}
+
 const environmentCake = `#!/bin/sh
 set -eu
 printf '%s' "${FAKE_API_KEY:-missing}" > "$CAKE_CHROME_TEST_ENV"
@@ -1054,6 +1065,24 @@ cat >/dev/null
 printf '%s\n' '{"type":"task_start","session_id":"77777777-7777-7777-7777-777777777777","task_id":"t7"}'
 printf '%s\n' '{"type":"message","task_id":"t7","role":"assistant","content":"Env answer","id":"msg-7"}'
 printf '%s\n' '{"type":"task_complete","task_id":"t7","session_id":"77777777-7777-7777-7777-777777777777","subtype":"success","is_error":false,"duration_ms":5,"turn_count":1,"result":"Env answer"}'
+`
+
+const diagnosticsCake = `#!/bin/sh
+set -eu
+case "$1" in
+  --version)
+    printf '%s\n' 'cake 0.0.0-qa'
+    ;;
+  debug)
+    if [ -n "${FAKE_CAKE_ARGS:-}" ]; then
+      printf '%s\n' "$@" > "$FAKE_CAKE_ARGS"
+    fi
+    cat "$FAKE_CAKE_CONFIG"
+    ;;
+  *)
+    exit 2
+    ;;
+esac
 `
 
 func TestPrivateEnvironmentReachesCake(t *testing.T) {
@@ -1155,4 +1184,58 @@ func TestEnvironmentHint(t *testing.T) {
 	if got := environmentHint(already); got != already {
 		t.Fatalf("environment hint duplicated itself: %q", got)
 	}
+}
+
+func TestDiagnosticsReportsPageEnvironment(t *testing.T) {
+	const secret = "daemon-diagnostics-secret-do-not-print"
+	root := shortTempDir(t)
+	configPath := filepath.Join(root, "model.json")
+	if err := os.WriteFile(configPath, []byte(`{"status":"ok","data":{"model":{"name":"fake-model","source":"default_model","configured":true,"credential":{"name":"FAKE_API_KEY","present":true}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_CAKE_CONFIG", configPath)
+	t.Setenv("FAKE_API_KEY", secret)
+	binary := writeCake(t, root, diagnosticsCake)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	socket, wait := startDaemon(t, ctx, root, binary)
+	conn := dial(t, socket)
+	defer conn.Close()
+	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(uint64(0))})
+	_ = readServer(t, conn)
+
+	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "diagnostics", RequestID: "diagnostics-1"})
+	response := readServer(t, conn)
+	if response.Type != "diagnostics" || response.RequestID != "diagnostics-1" || response.Diagnostics == nil {
+		t.Fatalf("unexpected diagnostics response: %+v", response)
+	}
+	report := *response.Diagnostics
+	if report.Mode != "page" || report.Workspace == "" {
+		t.Fatalf("diagnostics mode/workspace = %q/%q", report.Mode, report.Workspace)
+	}
+	if check := diagnosticNamed(t, report, "host"); !strings.Contains(check.Summary, "cake-chrome-host test") {
+		t.Fatalf("host check = %+v", check)
+	}
+	if check := diagnosticNamed(t, report, "model"); check.Status != "ok" || !strings.Contains(check.Summary, "fake-model") {
+		t.Fatalf("model check = %+v", check)
+	}
+	if check := diagnosticNamed(t, report, "credential"); check.Status != "warn" || !strings.Contains(check.Summary, "process environment") {
+		t.Fatalf("credential check = %+v", check)
+	}
+	raw, err := json.Marshal(response)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), secret) || strings.Contains(string(raw), "FAKE_API_KEY") {
+		t.Fatalf("diagnostics response leaked a credential: %s", raw)
+	}
+
+	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "diagnostics", RequestID: "diagnostics-2", Workspace: root})
+	unlisted := readServer(t, conn)
+	if unlisted.Type != "error" || unlisted.Code != "workspace_not_allowed" {
+		t.Fatalf("unlisted diagnostics workspace = %+v", unlisted)
+	}
+
+	cancel()
+	wait()
 }

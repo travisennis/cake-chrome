@@ -10,8 +10,9 @@ orphan a running turn.
 P0 deliberately keeps the surface small: current-page text, an editable prompt,
 a streamed answer, stop, and reconnect. The first P1 slices add a host-managed
 workspace allowlist, explicit project mode, a structured tool-approval bridge,
-native-messaging manifest install, durable event replay, and session-picker
-hydration through `cake replay`. Screenshots and signed packaging come later.
+native-messaging manifest install, durable event replay, session-picker
+hydration through `cake replay`, and panel-side GUI diagnostics. Screenshots and
+signed packaging come later.
 
 ## Process model
 
@@ -225,9 +226,8 @@ The important invariants:
 - If the requested sequence is ahead or older than the retained buffer, the
   daemon sends `reset` and replays the retained range. The extension clears the
   transcript and continues from `oldest_seq - 1`.
-- The `workspaces` and `approval.pending` messages are configuration, not
-  events; they do not consume a sequence. The `sessions` response is also
-  configuration.
+- The `workspaces`, `sessions`, `diagnostics`, and `approval.pending` messages are
+  configuration, not events; they do not consume a sequence.
 - Session replay emits sequenced `session.*` events that persist in the same
   bounded history. A replay start clears the panel transcript; a terminal event
   ends it. An unfinished replay is closed with `session.replay.failed` on the
@@ -265,6 +265,31 @@ with `environment_unavailable` before `turn.accepted`, so Cake never starts with
 a partial credential set. `CAKE_BIN` selects Cake itself. For project mode the
 host overrides `CAKE_CHROME_APPROVAL_*` with values for that turn; page mode
 strips any inherited approval variables.
+
+## GUI diagnostics
+
+The panel's **Environment** card is a host-run, read-only probe of the
+environment a turn would use. It follows the same page/project selection as a
+prompt and runs `cake --version` and `cake debug config --json` with the private
+environment overlay. It never calls a model. The request is rejected with
+`busy` while a turn or replay is active, so probing cannot delay a stop or
+compete with Cake.
+
+The report has at most seven bounded checks: `host`, `cake`, `cake-version`,
+`env-file`, `model`, `credential`, and, in project mode, `approval`. Status is
+`ok`, `warn`, or `fail`; actions name the operator command to run. The
+credential check reports only whether the selected credential is available from
+the private file, the process environment, or neither. It never serializes the
+credential name or value. A malformed private file is a generic `fail` with a
+doctor remediation; the parser detail, which can name a variable, stays in the
+host log. Project mode also reports a missing, unreadable, or stale approval hook
+before the user sends a prompt.
+
+The panel checks on connect and after a workspace change, offers **Check** for a
+manual refresh, and refreshes after an `environment_unavailable` or
+`approval_unavailable` error or a turn failure that names a credential. A
+diagnostic failure is informational only: page and project prompts remain
+available.
 
 The daemon starts one turn at a time and rejects a second prompt with `busy`.
 Stop sends SIGINT to the Cake process group so child tools also stop. After five
@@ -305,6 +330,8 @@ one through read-only `cake replay`; selecting a session does not resume it.
 - Session list: at most 100 entries; first prompt 500 characters.
 - Session transcript text and tool arguments: 64,000 bytes each; tool output
   uses the same 64,000-byte cap as live output.
+- Diagnostics: at most seven checks; `summary`, `detail`, and `action` are each
+  bounded to 2,000 characters. Credential names and values are never included.
 
 The extension has no remote code, no remote images, no provider credentials, and
 no host permission. It uses `activeTab` and `scripting` after an explicit user
@@ -324,8 +351,10 @@ to `http`, `https`, and `mailto`; unsafe schemes are rendered as plain text.
 | Workspace not allowlisted | The daemon rejects the prompt with `workspace_not_allowed`; no Cake process starts. |
 | Allowlist unreadable | Project prompts fail with `workspaces_unavailable`; page mode still works. |
 | Approval hook not installed | Project prompts fail with `approval_unavailable`; no Cake process starts. Page mode still works. Run `cake-chrome-host approval install`. |
-| Private env file unsafe | Prompts fail with `environment_unavailable`; no Cake process starts. Run `cake-chrome-host doctor`, fix the file mode or syntax, or remove the file. |
-| Provider credential missing | Cake exits with its environment-variable error. The panel appends the `printf ... | cake-chrome-host env set NAME` command; the next prompt uses the file without a daemon restart. |
+| Private env file unsafe | Prompts fail with `environment_unavailable`; no Cake process starts. The panel's Environment card reports the file as unsafe with the doctor remediation. Run `cake-chrome-host doctor`, fix the file mode or syntax, or remove the file. |
+| Provider credential missing | Cake exits with its environment-variable error. The panel appends the `printf ... | cake-chrome-host env set NAME` command; the next prompt uses the file without a daemon restart. The Environment card reports the credential as missing without a name. |
+| Diagnostics busy | The daemon rejects a probe with `busy` while a turn or replay is active; the panel disables **Check** and retries only when idle. Prompt handling is unchanged. |
+| Diagnostics Cake missing | The Environment card reports Cake as unavailable and leaves prompts available so a page question still produces Cake's own startup error. |
 | Approval hook stale or unreadable | Project prompts fail with `approval_unavailable`; no Cake process starts. Run `cake-chrome-host approval install` after fixing the hooks file. |
 | Approval hook unavailable | Its `fail_closed` entry denies project tools; unrelated Cake runs still print an allow from the inert shell branch. |
 | Approval timeout | The daemon resolves the card as `timeout`, the hook denies, and Cake records a permission denial. |
@@ -346,10 +375,11 @@ to `http`, `https`, and `mailto`; unsafe schemes are rendered as plain text.
 ## Roadmap
 
 - **P1 (in progress)**: host-managed workspace allowlist, project mode, the
-  `PreToolUse` approval bridge, durable event replay, and session-picker
-  hydration through `cake replay` are implemented. Doctor covers extension ID,
-  native manifests, and the current environment's model and credential
-  presence. Remaining: panel-side diagnostics for the GUI environment.
+  `PreToolUse` approval bridge, durable event replay, session-picker hydration
+  through `cake replay`, and panel-side GUI diagnostics are implemented. Doctor
+  covers extension ID, native manifests, and the full CLI environment; the
+  panel's Environment card covers host, Cake, private env-file, page/project
+  model, credential source, and project approval readiness.
 - **P2**: `cake serve --stdio` for queue/interrupt and one MCP handshake; prompt
   image attachments.
 - **P3**: browser tools with per-action approval.

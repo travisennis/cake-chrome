@@ -73,12 +73,13 @@ want the checks to touch the desktop installation.
 | 18 | GUI provider credential | Launch Chrome from Finder or the Dock, not a shell. Store the provider variable with `cake-chrome-host env set NAME`, then ask a page question. | The answer succeeds without exporting the variable to the shell that launched Chrome. `cake-chrome-host env list` shows the name, not the value; `doctor` reports the file as present. |
 | 19 | Markdown answer | Ask for a heading, bold and italic text, a bulleted list, inline code, a fenced code block, a table, and a link. Include a literal `<not-html>` token and a `javascript:` link. | The answer renders headings, lists, code, tables, and safe links; raw HTML and the unsafe link appear as text. No remote image is loaded or script executed. |
 | 20 | Session picker | Complete a page or project turn, note its session id and resume command, then reopen the panel or refresh the **Sessions** card and **Load** that session. | The transcript rebuilds from `cake replay` with the stored user/assistant messages and tools, status returns to **Connected**, and the shown `cd ... && cake --resume <id>` command matches the session. Loading makes no model call and does not resume the session. |
+| 21 | Environment diagnostics | Launch Chrome from Finder or the Dock with a disposable state. Open the panel and check the **Environment** card with no private file, a process-only credential, and a private-file credential. Select a project workspace with the approval hook missing, then install the hook and press **Check**. | The card reports page/project mode and host, Cake, env-file, model, credential, and approval states. Shell-only and missing credentials warn with the `cake-chrome-host doctor` remediation. No credential name or value appears, **Check** updates without a prompt, and the run makes no model call. |
 
 ## Automated coverage
 
 | Command | Covers |
 | --- | --- |
-| `just ci` | Formatting, vet, host tests, extension checks, build, version, and offline install QA. Extension checks include Markdown escaping, safe-link, and formatting tests. Host tests cover private env parsing, `0600` enforcement, merge precedence, delivery to Cake, pre-turn rejection, durable history across daemon restart, corrupt-tail recovery, bounded compaction, interrupted-turn and interrupted-replay recovery, session listing and replay hydration, replay rejection outside the workspace, replay failure events, and busy serialization. Fake Cake; no model calls. |
+| `just ci` | Formatting, vet, host tests, extension checks, build, version, and offline install QA. Extension checks include Markdown escaping, safe-link, and formatting tests. Host tests cover private env parsing, `0600` enforcement, merge precedence, delivery to Cake, pre-turn rejection, durable history across daemon restart, corrupt-tail recovery, bounded compaction, interrupted-turn and interrupted-replay recovery, session listing and replay hydration, replay rejection outside the workspace, replay failure events, busy serialization, and GUI diagnostics (page/project model, credential source, unsafe env file, approval hook, and no credential name/value leakage). Fake Cake; no model calls. |
 | `just install-qa` | Native manifest install, repeat install, origin mismatch, stale host, scoped uninstall, repeated uninstall under a temporary HOME. |
 | `just smoke` | Real Chrome for Testing page question, Markdown assistant body, Stop, and project allow-once with a fake project Cake. |
 | `just smoke-installed` | Same flow against `~/bin/cake-chrome-host`; verifies the installed manifest, daemon, and approval hook. |
@@ -202,6 +203,36 @@ one live page turn used the configured model; this page-only turn had no tool
 calls, so tool-call replay remains covered by the fake-Cake host suite.
 Results: `.smoke/session-picker-qa/session-picker-result.json`.
 
+### 2026-12-11 — macOS Chrome for Testing GUI diagnostics
+
+| Field | Value |
+| --- | --- |
+| OS | macOS 27.2.1 (arm64) |
+| Browser | Google Chrome for Testing 160.0.8195.19 |
+| Host | `dist/cake-chrome-host` (`dev`) |
+| Extension | `pbmjjcgpdndponmanngommecopioaboc` |
+| Mode | Disposable profile/state/config, deterministic fake Cake, no model calls |
+
+The panel's **Environment** card ran on connect and after workspace changes.
+The page-only check used a private env file with one fake credential and
+reported `Page-only environment: OK`; the credential row said it was available
+from the private environment file. No credential name or value appeared in the
+Environment card. Selecting the project workspace reported
+`Project environment: OK` with the approval hook installed. Uninstalling the
+hook and pressing **Check** changed the summary to
+`Project environment: Needs attention` and the approval row to "requires the
+approval hook"; reinstalling and refreshing restored OK. The page-only state was
+restored before the rest of the matrix.
+
+| Check | Result | Detail |
+| --- | --- | --- |
+| Environment diagnostics (row 21) | Pass | Page-only and project checks, private-file credential, approval missing/restored, refresh, and no credential name/value in the card. |
+
+17 checks, 0 failures. Results:
+`.smoke/diagnostics-qa/qa-results-cft.json`. The run used the real extension,
+host, native messaging, and Chrome with a deterministic fake Cake; it spent no
+model quota.
+
 ### Not run in these records
 
 Linux, Edge, Brave, and the Chrome Beta/Dev/Canary channels were not run. The
@@ -212,4 +243,5 @@ the unpacked extension, showed the Markdown answer rendered as formatted HTML;
 that was a user report, not a scripted run, and did not exercise every item in
 row 19. Session picker row 20 has fake-Cake host coverage and a desktop-Chrome
 stable run on 2026-12-11 above; no Chrome for Testing session-picker run was
-recorded.
+recorded. Environment diagnostics row 21 passed the Chrome for Testing run above;
+no desktop Chrome run was recorded for that row.

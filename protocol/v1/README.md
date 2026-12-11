@@ -65,6 +65,18 @@ read-only, not sequenced, and may run while a turn is active. The extension
 only offers session ids returned by this response.
 
 ```json
+{"v":1,"type":"diagnostics","request_id":"diagnostics-1","workspace":"/Users/example/Projects/cake"}
+```
+
+The `diagnostics` request asks the host to inspect the GUI environment a turn
+would use. `workspace` is optional and selects the same page or project mode as
+a prompt. The host runs `cake --version` and `cake debug config --json` (never a
+model call) and returns bounded checks. It is rejected with `busy` during a turn
+or replay, so the panel retries when Cake is idle. The response never contains
+credential names or values; it reports only whether the selected credential is
+available from the private file, the process environment, or neither.
+
+```json
 {"v":1,"type":"replay","request_id":"replay-1","workspace":"/Users/example/Projects/cake","session_id":"7d444840-9dc0-11d1-b245-5ffdce74fad2"}
 ```
 
@@ -132,6 +144,17 @@ empty list is allowed.
 The `sessions` response carries at most 100 entries, newest first as Cake
 returns them. `first_prompt` is bounded to 500 characters. An empty list is
 allowed. The response is not sequenced.
+
+```json
+{"v":1,"type":"diagnostics","request_id":"diagnostics-1","diagnostics":{"mode":"page","workspace":"/Users/example/.local/state/cake-chrome/page-workspace","checks":[{"id":"host","status":"ok","summary":"cake-chrome-host 0.1.0 (protocol 1)"},{"id":"env-file","status":"ok","summary":"1 environment value(s) available"},{"id":"credential","status":"ok","summary":"available from the private environment file"}]}}
+```
+
+The `diagnostics` response is not sequenced. Check ids are `host`, `cake`,
+`cake-version`, `env-file`, `model`, `credential`, and (in project mode)
+`approval`; status is `ok`, `warn`, or `fail`. `summary`, `detail`, and `action`
+are bounded to 2,000 characters. Actions are operator instructions, not secret
+data. A malformed private environment file is reported without the variable name
+that caused the parse error; the host log keeps the detail.
 
 ```json
 {"v":1,"type":"approval.pending","events":[{"type":"approval.request","turn_id":"turn-1","approval_id":"approval-1","tool_name":"Bash","tool_input":"{\"command\":\"go test ./...\"}","expires_at":"2026-12-10T18:30:45Z","timeout_ms":45000}]}

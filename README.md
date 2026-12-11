@@ -244,8 +244,16 @@ The value is read from stdin so it does not enter shell history or the process
 argument list. `env list` prints names only. The file lives under the host state
 directory as `env`, is written `0600`, and is read before every turn; the daemon
 does not need a restart after an update. A value in the file overrides the same
-name inherited from Chrome. The extension never receives the file or its
-values.
+name inherited from Chrome. The extension never receives the file, its names,
+or its values.
+
+The panel's **Environment** card checks the same GUI path proactively. It runs
+`cake --version` and `cake debug config --json` with the selected page or
+project mode, never a model, and reports the host, Cake, private env-file, model,
+credential source, and project approval hook. A shell-only or missing credential
+is a warning with the `cake-chrome-host doctor` remediation; credential names and
+values never enter the panel. **Check** refreshes after `env set` or a workspace
+change.
 
 Launching Chrome from a shell that exports the variable, or installing it in
 launchd, still works. Doctor reports both sources: a credential present only in

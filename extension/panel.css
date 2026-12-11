@@ -128,6 +128,117 @@ button.icon-button {
   text-overflow: ellipsis;
 }
 
+.diagnostics-summary {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 0.55rem;
+  border-radius: 999px;
+  background: var(--tool);
+  color: var(--muted);
+  padding: 0.12rem 0.5rem;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.diagnostics-summary[hidden] {
+  display: none;
+}
+
+.diagnostics-summary[data-state="ok"] {
+  background: color-mix(in srgb, #16794a 14%, var(--tool));
+  color: #16794a;
+}
+
+.diagnostics-summary[data-state="warn"] {
+  background: color-mix(in srgb, #b45309 14%, var(--tool));
+  color: #b45309;
+}
+
+.diagnostics-summary[data-state="fail"] {
+  background: color-mix(in srgb, var(--danger) 12%, var(--tool));
+  color: var(--danger);
+}
+
+.diagnostics-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin: 0.55rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.diagnostics-list[hidden] {
+  display: none;
+}
+
+.diagnostic {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0.4rem 0.5rem;
+}
+
+.diagnostic[data-status="warn"] {
+  border-color: color-mix(in srgb, #b45309 40%, var(--line));
+  background: color-mix(in srgb, #b45309 5%, var(--panel));
+}
+
+.diagnostic[data-status="fail"] {
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--line));
+  background: color-mix(in srgb, var(--danger) 6%, var(--panel));
+}
+
+.diagnostic-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.diagnostic-label {
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.diagnostic-status {
+  color: var(--muted);
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.diagnostic[data-status="ok"] .diagnostic-status {
+  color: #16794a;
+}
+
+.diagnostic[data-status="warn"] .diagnostic-status {
+  color: #b45309;
+}
+
+.diagnostic[data-status="fail"] .diagnostic-status {
+  color: var(--danger);
+}
+
+.diagnostic-summary-text,
+.diagnostic-detail,
+.diagnostic-action {
+  margin: 0.2rem 0 0;
+  overflow-wrap: anywhere;
+  font-size: 11px;
+}
+
+.diagnostic-summary-text {
+  color: var(--ink);
+}
+
+.diagnostic-detail {
+  color: var(--muted);
+}
+
+.diagnostic-action {
+  color: var(--accent);
+}
+
 .topbar {
   position: sticky;
   top: 0;

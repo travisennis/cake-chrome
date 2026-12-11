@@ -27,6 +27,7 @@ import (
 
 	"github.com/travisennis/cake-chrome/host/internal/cake"
 	"github.com/travisennis/cake-chrome/host/internal/config"
+	"github.com/travisennis/cake-chrome/host/internal/diagnostics"
 	"github.com/travisennis/cake-chrome/host/internal/protocol"
 )
 
@@ -280,6 +281,8 @@ func (d *Daemon) handle(conn net.Conn) {
 			d.workspaces(client, message)
 		case "sessions":
 			d.sessions(client, message)
+		case "diagnostics":
+			d.diagnostics(client, message)
 		case "replay":
 			d.replay(client, message)
 		case "prompt":
@@ -485,6 +488,31 @@ func (d *Daemon) sessions(client *client, message protocol.ClientMessage) {
 		return
 	}
 	client.enqueue(protocol.SessionsMessage(message.RequestID, workspace, mode, sessions))
+}
+
+func (d *Daemon) diagnostics(client *client, message protocol.ClientMessage) {
+	if d.isBusy() {
+		client.enqueue(protocol.ErrorMessage(message.RequestID, "busy", "diagnostics wait until Cake is idle"))
+		return
+	}
+	workspace, mode, err := d.resolveWorkspace(message.Workspace)
+	if err != nil {
+		client.enqueue(protocol.ErrorMessage(message.RequestID, workspaceErrorCode(err), err.Error()))
+		return
+	}
+	environment, err := config.Environment(d.opts.Root)
+	if err != nil {
+		environment = os.Environ()
+	}
+	report := diagnostics.Run(d.ctx, diagnostics.Options{
+		Root:          d.opts.Root,
+		CakeBin:       d.opts.CakeBin,
+		Workspace:     workspace,
+		Mode:          mode,
+		DaemonVersion: d.opts.Version,
+		Environment:   environment,
+	})
+	client.enqueue(protocol.DiagnosticsMessage(message.RequestID, report))
 }
 
 func (d *Daemon) replay(client *client, message protocol.ClientMessage) {

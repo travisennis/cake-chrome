@@ -13,6 +13,10 @@ const ui = {
   workspace: document.getElementById("workspace"),
   workspaceNote: document.getElementById("workspace-note"),
   refreshWorkspaces: document.getElementById("refresh-workspaces"),
+  diagnosticsNote: document.getElementById("diagnostics-note"),
+  refreshDiagnostics: document.getElementById("refresh-diagnostics"),
+  diagnosticsSummary: document.getElementById("diagnostics-summary"),
+  diagnosticsList: document.getElementById("diagnostics-list"),
   sessions: document.getElementById("sessions"),
   sessionsNote: document.getElementById("sessions-note"),
   refreshSessions: document.getElementById("refresh-sessions"),
@@ -47,6 +51,11 @@ let sessionsRequest = "";
 let sessionsMode = "";
 let sessionsLoaded = false;
 let sessionsLoading = false;
+let diagnosticsRequest = "";
+let diagnosticsMode = "";
+let diagnosticsChecks = [];
+let diagnosticsLoaded = false;
+let diagnosticsLoading = false;
 let replaying = false;
 let replayRequest = null;
 let replaySession = "";
@@ -83,6 +92,8 @@ function setBusy(next) {
   ui.stop.disabled = !next;
   updateWorkspaceControls();
   updateSessionControls();
+  updateDiagnosticsControls();
+  updateDiagnosticsNote();
   updateSend();
 }
 
@@ -101,6 +112,8 @@ function setReplaying(next) {
   updateSend();
   updateSessionControls();
   updateSessionsNote();
+  updateDiagnosticsControls();
+  updateDiagnosticsNote();
 }
 
 function saveWorkspaceSelection() {
@@ -160,6 +173,7 @@ function renderWorkspaces() {
     resetSessions();
   }
   requestSessions();
+  requestDiagnostics();
 }
 
 function renderWorkspaceNote() {
@@ -210,6 +224,211 @@ function updateSessionsNote() {
   const where = sessionsMode === "project" ? "this project" : "the page-only workspace";
   const noun = sessions.length === 1 ? "session" : "sessions";
   ui.sessionsNote.textContent = `${formatNumber(sessions.length)} ${noun} in ${where}. Load is read-only; continue in terminal to resume.`;
+}
+
+function updateDiagnosticsControls() {
+  ui.refreshDiagnostics.disabled = !hadHello || diagnosticsLoading || busy || replaying;
+}
+
+function modeLabel(mode) {
+  return mode === "project" ? "Project" : "Page-only";
+}
+
+function updateDiagnosticsNote() {
+  if (!hadHello) {
+    ui.diagnosticsNote.textContent = "Connect to check the GUI environment.";
+    return;
+  }
+  if (diagnosticsLoading) {
+    ui.diagnosticsNote.textContent = "Checking the host, Cake, private env file, model, and credential…";
+    return;
+  }
+  if (busy || replaying) {
+    ui.diagnosticsNote.textContent = "Environment checks pause while Cake is running.";
+    return;
+  }
+  if (!diagnosticsLoaded) {
+    ui.diagnosticsNote.textContent = "Check the host, Cake, private env file, model, and credential.";
+    return;
+  }
+  const status = overallDiagnosticStatus(diagnosticsChecks);
+  const label = modeLabel(diagnosticsMode);
+  if (status === "fail") {
+    ui.diagnosticsNote.textContent = `${label} environment needs attention.`;
+  } else if (status === "warn") {
+    ui.diagnosticsNote.textContent = `${label} environment has warnings.`;
+  } else {
+    ui.diagnosticsNote.textContent = `${label} environment ready.`;
+  }
+}
+
+function resetDiagnostics() {
+  diagnosticsRequest = "";
+  diagnosticsMode = "";
+  diagnosticsChecks = [];
+  diagnosticsLoaded = false;
+  diagnosticsLoading = false;
+  ui.diagnosticsSummary.hidden = true;
+  ui.diagnosticsSummary.textContent = "";
+  ui.diagnosticsSummary.dataset.state = "";
+  ui.diagnosticsList.hidden = true;
+  ui.diagnosticsList.replaceChildren();
+  updateDiagnosticsNote();
+  updateDiagnosticsControls();
+}
+
+function requestDiagnostics() {
+  if (!hadHello) {
+    updateDiagnosticsNote();
+    updateDiagnosticsControls();
+    return;
+  }
+  if (busy || replaying) {
+    updateDiagnosticsNote();
+    updateDiagnosticsControls();
+    return;
+  }
+  const requestID = crypto.randomUUID();
+  diagnosticsRequest = requestID;
+  diagnosticsMode = selectedWorkspace ? "project" : "page";
+  diagnosticsChecks = [];
+  diagnosticsLoaded = false;
+  diagnosticsLoading = true;
+  ui.diagnosticsSummary.hidden = true;
+  ui.diagnosticsList.hidden = true;
+  ui.diagnosticsList.replaceChildren();
+  const message = {
+    v: PROTOCOL_VERSION,
+    type: "diagnostics",
+    request_id: requestID,
+  };
+  if (selectedWorkspace) {
+    message.workspace = selectedWorkspace;
+  }
+  if (!post(message)) {
+    diagnosticsRequest = "";
+    diagnosticsLoading = false;
+  }
+  updateDiagnosticsNote();
+  updateDiagnosticsControls();
+}
+
+function setDiagnosticsMessage(message) {
+  diagnosticsRequest = "";
+  diagnosticsLoading = false;
+  diagnosticsLoaded = true;
+  const report = message.diagnostics && typeof message.diagnostics === "object"
+    ? message.diagnostics
+    : {};
+  diagnosticsMode = report.mode === "project" ? "project" : "page";
+  diagnosticsChecks = Array.isArray(report.checks)
+    ? report.checks
+      .filter((check) => check && typeof check.id === "string" && check.id)
+      .slice(0, 16)
+      .map((check) => ({
+        id: check.id,
+        status: ["ok", "warn", "fail"].includes(check.status) ? check.status : "warn",
+        summary: String(check.summary || ""),
+        detail: String(check.detail || ""),
+        action: String(check.action || ""),
+      }))
+    : [];
+  renderDiagnostics();
+  updateDiagnosticsNote();
+  updateDiagnosticsControls();
+}
+
+function overallDiagnosticStatus(checks) {
+  if (checks.some((check) => check.status === "fail")) {
+    return "fail";
+  }
+  if (checks.some((check) => check.status === "warn")) {
+    return "warn";
+  }
+  return "ok";
+}
+
+function diagnosticStatusLabel(status) {
+  if (status === "fail") {
+    return "Needs attention";
+  }
+  if (status === "warn") {
+    return "Warning";
+  }
+  return "OK";
+}
+
+function diagnosticLabel(id) {
+  const labels = {
+    host: "Host",
+    cake: "Cake",
+    "cake-version": "Cake version",
+    "env-file": "Private env file",
+    model: "Model",
+    credential: "Credential",
+    approval: "Approval hook",
+  };
+  return labels[id] || id;
+}
+
+function renderDiagnostics() {
+  ui.diagnosticsList.replaceChildren();
+  if (!diagnosticsLoaded) {
+    ui.diagnosticsSummary.hidden = true;
+    ui.diagnosticsList.hidden = true;
+    return;
+  }
+  const overall = overallDiagnosticStatus(diagnosticsChecks);
+  ui.diagnosticsSummary.hidden = false;
+  ui.diagnosticsSummary.dataset.state = overall;
+  ui.diagnosticsSummary.textContent = `${modeLabel(diagnosticsMode)} environment: ${diagnosticStatusLabel(overall)}`;
+  if (!diagnosticsChecks.length) {
+    ui.diagnosticsList.hidden = true;
+    return;
+  }
+  ui.diagnosticsList.hidden = false;
+  for (const check of diagnosticsChecks) {
+    const item = document.createElement("li");
+    item.className = "diagnostic";
+    item.dataset.status = check.status;
+
+    const head = document.createElement("div");
+    head.className = "diagnostic-head";
+    const label = document.createElement("span");
+    label.className = "diagnostic-label";
+    label.textContent = diagnosticLabel(check.id);
+    const badge = document.createElement("span");
+    badge.className = "diagnostic-status";
+    badge.textContent = diagnosticStatusLabel(check.status);
+    head.append(label, badge);
+    item.append(head);
+
+    if (check.summary) {
+      const summary = document.createElement("p");
+      summary.className = "diagnostic-summary-text";
+      summary.textContent = check.summary;
+      item.append(summary);
+    }
+    if (check.detail) {
+      const detail = document.createElement("p");
+      detail.className = "diagnostic-detail";
+      detail.textContent = check.detail;
+      item.append(detail);
+    }
+    if (check.action) {
+      const action = document.createElement("p");
+      action.className = "diagnostic-action";
+      action.textContent = check.action;
+      item.append(action);
+    }
+    ui.diagnosticsList.append(item);
+  }
+}
+
+function maybeRefreshDiagnostics(text) {
+  if (/environment variable|credential|private environment|api key/i.test(String(text || ""))) {
+    requestDiagnostics();
+  }
 }
 
 function resetSessions() {
@@ -412,6 +631,7 @@ function hostUnavailable(error) {
   replayResumeCommand = "";
   setReplaying(false);
   resetSessions();
+  resetDiagnostics();
   setStatus("Offline", "offline");
   const detail = error?.message ? ` (${error.message})` : "";
   updateWorkspaceControls();
@@ -433,6 +653,7 @@ function handleDisconnect() {
   replayResumeCommand = "";
   setReplaying(false);
   resetSessions();
+  resetDiagnostics();
   updateWorkspaceControls();
   setStatus("Offline", "offline");
   if (busy) {
@@ -480,6 +701,8 @@ function handleNativeMessage(message) {
       clearError();
       setStatus("Connected", "connected");
       updateWorkspaceControls();
+      updateDiagnosticsControls();
+      updateDiagnosticsNote();
       updateSend();
       requestWorkspaces();
       break;
@@ -491,6 +714,11 @@ function handleNativeMessage(message) {
         setSessionsMessage(message);
       }
       break;
+    case "diagnostics":
+      if (message.request_id === diagnosticsRequest) {
+        setDiagnosticsMessage(message);
+      }
+      break;
     case "approval.pending":
       for (const event of message.events || []) {
         addApprovalRequest(event);
@@ -499,10 +727,19 @@ function handleNativeMessage(message) {
     case "pong":
       break;
     case "error":
-      showError(message.message || message.code || "The host rejected the request.");
       const requestID = String(message.request_id || "");
+      const diagnosticsRefresh = requestID && requestID === diagnosticsRequest;
+      if (!(diagnosticsRefresh && message.code === "busy")) {
+        showError(message.message || message.code || "The host rejected the request.");
+      }
       if (requestID && requestID === sessionsRequest) {
         resetSessions();
+      }
+      if (diagnosticsRefresh) {
+        diagnosticsRequest = "";
+        diagnosticsLoading = false;
+        updateDiagnosticsNote();
+        updateDiagnosticsControls();
       }
       if (replayRequest && requestID === replayRequest) {
         replayRequest = null;
@@ -511,7 +748,10 @@ function handleNativeMessage(message) {
         setReplaying(false);
         setStatus("Connected", "connected");
       }
-      if (message.code === "busy" || message.code === "no_active_turn") {
+      if (
+        (message.code === "busy" || message.code === "no_active_turn") &&
+        (!currentTurn || requestID === currentRequest)
+      ) {
         setBusy(false);
       }
       if (String(message.code || "").startsWith("approval_") && message.request_id) {
@@ -538,6 +778,9 @@ function handleNativeMessage(message) {
       }
       if (message.code === "workspaces_unavailable") {
         setWorkspaces([]);
+      }
+      if (message.code === "environment_unavailable" || message.code === "approval_unavailable") {
+        requestDiagnostics();
       }
       break;
     case "reset":
@@ -1121,6 +1364,9 @@ function completeTurn(event) {
   assistantByItem.clear();
   toolNodes.clear();
   requestSessions();
+  if (event.is_error) {
+    maybeRefreshDiagnostics(event.error || event.subtype || "");
+  }
 }
 
 function failTurn(event) {
@@ -1137,6 +1383,7 @@ function failTurn(event) {
   assistantByItem.clear();
   toolNodes.clear();
   requestSessions();
+  maybeRefreshDiagnostics(message);
 }
 
 function fallbackResumeCommand(sessionID) {
@@ -1368,8 +1615,10 @@ ui.workspace.addEventListener("change", () => {
   renderWorkspaceNote();
   resetSessions();
   requestSessions();
+  requestDiagnostics();
 });
 ui.refreshWorkspaces.addEventListener("click", requestWorkspaces);
+ui.refreshDiagnostics.addEventListener("click", requestDiagnostics);
 ui.refreshSessions.addEventListener("click", requestSessions);
 ui.sessions.addEventListener("change", updateSessionControls);
 ui.loadSession.addEventListener("click", loadSelectedSession);
@@ -1399,6 +1648,7 @@ async function init() {
   await Promise.all([loadSeq(), loadWorkspaceSelection()]);
   clearTranscript();
   resetSessions();
+  resetDiagnostics();
   updateWorkspaceControls();
   updateSend();
   connect();

@@ -38,6 +38,12 @@
     },
     {
       "v": 1,
+      "type": "diagnostics",
+      "request_id": "diagnostics-1",
+      "workspace": "/Users/example/Projects/cake"
+    },
+    {
+      "v": 1,
       "type": "replay",
       "request_id": "replay-1",
       "workspace": "/Users/example/Projects/cake",
@@ -102,6 +108,35 @@
           "first_prompt": "Summarize this page."
         }
       ]
+    },
+    {
+      "v": 1,
+      "type": "diagnostics",
+      "request_id": "diagnostics-1",
+      "diagnostics": {
+        "mode": "project",
+        "workspace": "/Users/example/Projects/cake",
+        "checks": [
+          {
+            "id": "host",
+            "status": "ok",
+            "summary": "cake-chrome-host 0.1.0 (protocol 1)"
+          },
+          {
+            "id": "env-file",
+            "status": "ok",
+            "summary": "1 environment value(s) available",
+            "detail": "The private file is owner-only and overrides inherited values."
+          },
+          {
+            "id": "credential",
+            "status": "warn",
+            "summary": "available only in the process environment",
+            "detail": "Finder-launched Chrome will not inherit it.",
+            "action": "Run `cake-chrome-host doctor` in a terminal for the exact `env set` command."
+          }
+        ]
+      }
     },
     {
       "v": 1,

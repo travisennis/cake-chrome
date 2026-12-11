@@ -29,6 +29,8 @@ const (
 	MaxSessionPrompt  = 500
 	MaxSessions       = 100
 	MaxSessionText    = 64_000
+	MaxDiagnosticID   = 64
+	MaxDiagnosticText = 2_000
 	ApprovalAllow     = "allow"
 	ApprovalDeny      = "deny"
 	ApprovalTimeout   = "timeout"
@@ -59,6 +61,20 @@ type Session struct {
 	FirstPrompt string `json:"first_prompt"`
 }
 
+type DiagnosticCheck struct {
+	ID      string `json:"id"`
+	Status  string `json:"status"`
+	Summary string `json:"summary"`
+	Detail  string `json:"detail,omitempty"`
+	Action  string `json:"action,omitempty"`
+}
+
+type DiagnosticsReport struct {
+	Mode      string            `json:"mode"`
+	Workspace string            `json:"workspace"`
+	Checks    []DiagnosticCheck `json:"checks"`
+}
+
 type ClientMessage struct {
 	V          int     `json:"v"`
 	Type       string  `json:"type"`
@@ -78,25 +94,26 @@ type ClientMessage struct {
 }
 
 type ServerMessage struct {
-	V               int          `json:"v"`
-	Type            string       `json:"type"`
-	ProtocolVersion int          `json:"protocol_version,omitempty"`
-	DaemonVersion   string       `json:"daemon_version,omitempty"`
-	LatestSeq       *uint64      `json:"latest_seq,omitempty"`
-	Seq             uint64       `json:"seq,omitempty"`
-	Event           *Event       `json:"event,omitempty"`
-	Events          *[]Event     `json:"events,omitempty"`
-	RequestID       string       `json:"request_id,omitempty"`
-	Code            string       `json:"code,omitempty"`
-	Message         string       `json:"message,omitempty"`
-	OldestSeq       *uint64      `json:"oldest_seq,omitempty"`
-	Reason          string       `json:"reason,omitempty"`
-	Workspaces      *[]Workspace `json:"workspaces,omitempty"`
-	Sessions        *[]Session   `json:"sessions,omitempty"`
-	Workspace       string       `json:"workspace,omitempty"`
-	Mode            string       `json:"mode,omitempty"`
-	ApprovalID      string       `json:"approval_id,omitempty"`
-	Decision        string       `json:"decision,omitempty"`
+	V               int                `json:"v"`
+	Type            string             `json:"type"`
+	ProtocolVersion int                `json:"protocol_version,omitempty"`
+	DaemonVersion   string             `json:"daemon_version,omitempty"`
+	LatestSeq       *uint64            `json:"latest_seq,omitempty"`
+	Seq             uint64             `json:"seq,omitempty"`
+	Event           *Event             `json:"event,omitempty"`
+	Events          *[]Event           `json:"events,omitempty"`
+	RequestID       string             `json:"request_id,omitempty"`
+	Code            string             `json:"code,omitempty"`
+	Message         string             `json:"message,omitempty"`
+	OldestSeq       *uint64            `json:"oldest_seq,omitempty"`
+	Reason          string             `json:"reason,omitempty"`
+	Workspaces      *[]Workspace       `json:"workspaces,omitempty"`
+	Sessions        *[]Session         `json:"sessions,omitempty"`
+	Diagnostics     *DiagnosticsReport `json:"diagnostics,omitempty"`
+	Workspace       string             `json:"workspace,omitempty"`
+	Mode            string             `json:"mode,omitempty"`
+	ApprovalID      string             `json:"approval_id,omitempty"`
+	Decision        string             `json:"decision,omitempty"`
 }
 
 type Event struct {
@@ -201,6 +218,15 @@ func SessionsMessage(requestID, workspace, mode string, sessions []Session) Serv
 	}
 }
 
+func DiagnosticsMessage(requestID string, report DiagnosticsReport) ServerMessage {
+	if report.Checks == nil {
+		report.Checks = []DiagnosticCheck{}
+	} else {
+		report.Checks = append([]DiagnosticCheck{}, report.Checks...)
+	}
+	return ServerMessage{V: Version, Type: "diagnostics", RequestID: requestID, Diagnostics: &report}
+}
+
 func ApprovalResponseMessage(approvalID, decision, reason string) ServerMessage {
 	return ServerMessage{
 		V:          Version,
@@ -230,6 +256,14 @@ func (m ClientMessage) Validate() error {
 	case "sessions":
 		if m.RequestID == "" {
 			return errors.New("sessions requires request_id")
+		}
+		if len(m.Workspace) > MaxWorkspacePath {
+			return fmt.Errorf("workspace exceeds %d characters", MaxWorkspacePath)
+		}
+		return nil
+	case "diagnostics":
+		if m.RequestID == "" {
+			return errors.New("diagnostics requires request_id")
 		}
 		if len(m.Workspace) > MaxWorkspacePath {
 			return fmt.Errorf("workspace exceeds %d characters", MaxWorkspacePath)

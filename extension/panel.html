@@ -38,6 +38,20 @@
         </div>
       </section>
 
+      <section class="card diagnostics-card" aria-labelledby="diagnostics-heading">
+        <div class="card-row">
+          <div>
+            <h2 id="diagnostics-heading">Environment</h2>
+            <p id="diagnostics-note" class="muted">Connect to check the GUI environment.</p>
+          </div>
+          <button id="refresh-diagnostics" class="quiet" type="button" title="Check the host, Cake, private env file, model, and credential">
+            Check
+          </button>
+        </div>
+        <div id="diagnostics-summary" class="diagnostics-summary" hidden></div>
+        <ul id="diagnostics-list" class="diagnostics-list" hidden></ul>
+      </section>
+
       <section class="card sessions-card" aria-labelledby="sessions-heading">
         <div class="card-row">
           <div>

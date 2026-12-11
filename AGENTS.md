@@ -32,6 +32,10 @@ the wire shape, or the page-first boundary.
   environment file (`<state>/env`, `0600`). The daemon reads it before every
   turn and it overrides inherited names. The extension never receives its names
   or values. Use `cake-chrome-host env set` so values stay out of shell history.
+- Panel diagnostics are host-run and read-only. Use the same page/project mode
+  as a prompt, report only bounded check states and remediation, never send
+  credential names or values to the extension, never call a model, and reject a
+  probe while a turn or replay is active.
 - The workspace allowlist is host-managed in `workspaces.json` (`0600`) under
   the state directory. Change it only through `cake-chrome-host workspace`; the
   extension is read-only.

@@ -102,6 +102,23 @@ func TestSessionsMessageKeepsEmptyList(t *testing.T) {
 	}
 }
 
+func TestDiagnosticsMessageKeepsEmptyChecks(t *testing.T) {
+	message := DiagnosticsMessage("diagnostics-1", DiagnosticsReport{Mode: "page"})
+	raw, err := json.Marshal(message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var object struct {
+		Diagnostics *DiagnosticsReport `json:"diagnostics"`
+	}
+	if err := json.Unmarshal(raw, &object); err != nil {
+		t.Fatal(err)
+	}
+	if object.Diagnostics == nil || object.Diagnostics.Checks == nil || len(object.Diagnostics.Checks) != 0 {
+		t.Fatalf("empty diagnostics list was not encoded: %s", raw)
+	}
+}
+
 func TestResetSequenceZero(t *testing.T) {
 	raw, err := json.Marshal(ResetMessage(0, 0, "empty"))
 	if err != nil {
