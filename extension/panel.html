@@ -38,6 +38,24 @@
         </div>
       </section>
 
+      <section class="card sessions-card" aria-labelledby="sessions-heading">
+        <div class="card-row">
+          <div>
+            <h2 id="sessions-heading">Sessions</h2>
+            <p id="sessions-note" class="muted">Connect to list sessions.</p>
+          </div>
+          <button id="refresh-sessions" class="quiet" type="button" title="Reload sessions for the selected workspace">
+            Refresh
+          </button>
+        </div>
+        <div class="session-controls">
+          <select id="sessions" aria-label="Sessions for the selected workspace" disabled>
+            <option value="">No sessions loaded</option>
+          </select>
+          <button id="load-session" type="button" disabled>Load</button>
+        </div>
+      </section>
+
       <section class="card page-card" aria-labelledby="page-heading">
         <div class="card-row">
           <div>

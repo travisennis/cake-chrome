@@ -24,6 +24,16 @@
       },
       "additionalProperties": true
     },
+    "session": {
+      "type": "object",
+      "required": ["session_id", "timestamp", "first_prompt"],
+      "properties": {
+        "session_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "timestamp": {"type": "string", "maxLength": 64},
+        "first_prompt": {"type": "string", "maxLength": 500}
+      },
+      "additionalProperties": true
+    },
     "client": {
       "oneOf": [
         {
@@ -56,6 +66,29 @@
             "v": {"const": 1},
             "type": {"const": "workspaces"},
             "request_id": {"type": "string"}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["v", "type", "request_id"],
+          "properties": {
+            "v": {"const": 1},
+            "type": {"const": "sessions"},
+            "request_id": {"type": "string", "minLength": 1},
+            "workspace": {"type": "string", "maxLength": 4096}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["v", "type", "request_id", "session_id"],
+          "properties": {
+            "v": {"const": 1},
+            "type": {"const": "replay"},
+            "request_id": {"type": "string", "minLength": 1},
+            "session_id": {"type": "string", "minLength": 1, "maxLength": 128},
+            "workspace": {"type": "string", "maxLength": 4096}
           },
           "additionalProperties": true
         },
@@ -265,6 +298,72 @@
             "error": {"type": "string", "minLength": 1}
           },
           "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["type", "session_id", "workspace", "mode"],
+          "properties": {
+            "type": {"const": "session.replay.started"},
+            "session_id": {"type": "string", "minLength": 1, "maxLength": 128},
+            "workspace": {"type": "string", "minLength": 1, "maxLength": 4096},
+            "mode": {"enum": ["page", "project"]},
+            "resume_command": {"type": "string"}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["type", "session_id", "role"],
+          "properties": {
+            "type": {"const": "session.message"},
+            "session_id": {"type": "string", "minLength": 1, "maxLength": 128},
+            "role": {"enum": ["user", "assistant"]},
+            "text": {"type": "string", "maxLength": 64000}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["type", "session_id", "call_id", "name"],
+          "properties": {
+            "type": {"const": "session.tool_call"},
+            "session_id": {"type": "string", "minLength": 1, "maxLength": 128},
+            "call_id": {"type": "string", "minLength": 1, "maxLength": 128},
+            "name": {"type": "string", "minLength": 1, "maxLength": 128},
+            "arguments": {"type": "string", "maxLength": 64000}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["type", "session_id", "call_id"],
+          "properties": {
+            "type": {"const": "session.tool_output"},
+            "session_id": {"type": "string", "minLength": 1, "maxLength": 128},
+            "call_id": {"type": "string", "minLength": 1, "maxLength": 128},
+            "output": {"type": "string", "maxLength": 64000}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["type", "session_id"],
+          "properties": {
+            "type": {"const": "session.replay.completed"},
+            "session_id": {"type": "string", "minLength": 1, "maxLength": 128},
+            "resume_command": {"type": "string"}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["type", "session_id", "error"],
+          "properties": {
+            "type": {"const": "session.replay.failed"},
+            "session_id": {"type": "string", "minLength": 1, "maxLength": 128},
+            "error": {"type": "string", "minLength": 1}
+          },
+          "additionalProperties": true
         }
       ]
     },
@@ -292,6 +391,22 @@
             "workspaces": {
               "type": "array",
               "items": {"$ref": "#/$defs/workspace"}
+            }
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["v", "type", "workspace", "mode", "sessions"],
+          "properties": {
+            "v": {"const": 1},
+            "type": {"const": "sessions"},
+            "request_id": {"type": "string"},
+            "workspace": {"type": "string", "minLength": 1, "maxLength": 4096},
+            "mode": {"enum": ["page", "project"]},
+            "sessions": {
+              "type": "array",
+              "items": {"$ref": "#/$defs/session"}
             }
           },
           "additionalProperties": true

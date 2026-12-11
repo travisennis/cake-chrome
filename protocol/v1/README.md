@@ -55,6 +55,28 @@ The `workspaces` request asks for the current allowlist. It is not sequenced and
 returns a normal response rather than an event.
 
 ```json
+{"v":1,"type":"sessions","request_id":"sessions-1","workspace":"/Users/example/Projects/cake"}
+```
+
+The `sessions` request lists sessions whose recorded working directory is the
+selected workspace. It accepts the same optional `workspace` as a prompt; an
+empty value lists sessions for the host's private page workspace. It is
+read-only, not sequenced, and may run while a turn is active. The extension
+only offers session ids returned by this response.
+
+```json
+{"v":1,"type":"replay","request_id":"replay-1","workspace":"/Users/example/Projects/cake","session_id":"7d444840-9dc0-11d1-b245-5ffdce74fad2"}
+```
+
+The `replay` request hydrates one listed session through
+`cake --output-format stream-json replay <uuid>`. The host rechecks that the
+session belongs to the resolved workspace, rejects the request with `busy`
+while a turn or another replay is active, and then emits sequenced
+`session.replay.*` and `session.*` events. Loading is read-only; it does not
+resume the session or call a model. The host rejects a session outside the
+workspace with `session_not_found`.
+
+```json
 {"v":1,"type":"stop","request_id":"req-1","turn_id":"turn-1"}
 ```
 
@@ -104,6 +126,14 @@ response is not sequenced because it is configuration, not turn history. An
 empty list is allowed.
 
 ```json
+{"v":1,"type":"sessions","request_id":"sessions-1","workspace":"/Users/example/Projects/cake","mode":"project","sessions":[{"session_id":"7d444840-9dc0-11d1-b245-5ffdce74fad2","timestamp":"2026-12-10T18:00:00Z","first_prompt":"Summarize this page."}]}
+```
+
+The `sessions` response carries at most 100 entries, newest first as Cake
+returns them. `first_prompt` is bounded to 500 characters. An empty list is
+allowed. The response is not sequenced.
+
+```json
 {"v":1,"type":"approval.pending","events":[{"type":"approval.request","turn_id":"turn-1","approval_id":"approval-1","tool_name":"Bash","tool_input":"{\"command\":\"go test ./...\"}","expires_at":"2026-12-10T18:30:45Z","timeout_ms":45000}]}
 ```
 
@@ -145,14 +175,16 @@ history the host no longer has).
 Errors are not turn events and do not consume a sequence. Codes currently
 include `invalid_json`, `invalid_message`, `hello_required`, `already_attached`,
 `busy`, `no_active_turn`, `turn_mismatch`, `request_mismatch`,
-`workspace_not_allowed`, `workspaces_unavailable`, `environment_unavailable`,
-`approval_unavailable`, `approval_unauthorized`, `approval_mismatch`,
-`approval_limit`, and `approval_expired`. A project prompt is rejected with
-`approval_unavailable` before `turn.accepted` when the tagged `PreToolUse` hook
-is missing, unreadable, or points at a different host binary. A prompt is
-rejected with `environment_unavailable` before `turn.accepted` when the private
-environment file is malformed, unreadable, or not owner-only. In both cases no
-Cake process starts.
+`workspace_not_allowed`, `workspaces_unavailable`, `sessions_unavailable`,
+`session_not_found`, `environment_unavailable`, `approval_unavailable`,
+`approval_unauthorized`, `approval_mismatch`, `approval_limit`, and
+`approval_expired`. A project prompt is rejected with `approval_unavailable`
+before `turn.accepted` when the tagged `PreToolUse` hook is missing, unreadable,
+or points at a different host binary. A prompt is rejected with
+`environment_unavailable` before `turn.accepted` when the private environment
+file is malformed, unreadable, or not owner-only. In both cases no Cake process
+starts. `sessions_unavailable` means Cake could not list sessions for the
+workspace; `session_not_found` means the requested id was not in that list.
 
 ## Events
 
@@ -170,9 +202,17 @@ Cake process starts.
 | `approval.resolved` | `turn_id`, `approval_id`, `decision` | Approval outcome: `allow`, `deny`, or `timeout`. `reason` may be present. |
 | `turn.completed` | `turn_id`, `subtype` | Terminal Cake outcome. `is_error`, `result`, `error`, `resume_command`, counts, denials, and the session id may be present. |
 | `turn.failed` | `turn_id`, `error` | The host could not run Cake or Cake exited without a terminal record. |
+| `session.replay.started` | `session_id`, `workspace`, `mode` | A session picker load began. The extension clears the transcript; `resume_command` may be present. |
+| `session.message` | `session_id`, `role` | One stored user or assistant message. `text` is bounded; raw prompt context and reasoning are omitted. |
+| `session.tool_call` | `session_id`, `call_id`, `name` | One stored tool call. `arguments` is the raw bounded JSON text. |
+| `session.tool_output` | `session_id`, `call_id` | One stored tool result, bounded like live tool output. |
+| `session.replay.completed` | `session_id` | The stored transcript finished loading. `resume_command` may be present. |
+| `session.replay.failed` | `session_id`, `error` | Cake replay failed or the host restarted mid-hydration. |
 
 `task_complete.usage` remains the aggregate. `usage` events are per-attempt and
-exist only to show context pressure.
+exist only to show context pressure. Session replay events are sequenced and
+persisted like turn events, so an attached panel can deduplicate and reconnect
+by `seq`.
 
 ## Chunking
 

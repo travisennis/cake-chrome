@@ -81,7 +81,7 @@ func TestArgumentsProjectModeUsesCakeDefaults(t *testing.T) {
 }
 
 func TestResumeCommandQuotesWorkspace(t *testing.T) {
-	command := resumeCommand("/Users/example/Project's Files", "session-1")
+	command := ResumeCommand("/Users/example/Project's Files", "session-1")
 	want := "cd '/Users/example/Project'\\''s Files' && cake --resume 'session-1'"
 	if command != want {
 		t.Fatalf("resume command = %q, want %q", command, want)

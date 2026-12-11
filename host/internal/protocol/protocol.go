@@ -24,6 +24,11 @@ const (
 	MaxApprovalCall   = 128
 	MaxApprovalInput  = 32_000
 	MaxApprovalReason = 4_000
+	MaxSessionID      = 128
+	MaxSessionTime    = 64
+	MaxSessionPrompt  = 500
+	MaxSessions       = 100
+	MaxSessionText    = 64_000
 	ApprovalAllow     = "allow"
 	ApprovalDeny      = "deny"
 	ApprovalTimeout   = "timeout"
@@ -48,6 +53,12 @@ type Workspace struct {
 	Name string `json:"name,omitempty"`
 }
 
+type Session struct {
+	SessionID   string `json:"session_id"`
+	Timestamp   string `json:"timestamp"`
+	FirstPrompt string `json:"first_prompt"`
+}
+
 type ClientMessage struct {
 	V          int     `json:"v"`
 	Type       string  `json:"type"`
@@ -56,6 +67,7 @@ type ClientMessage struct {
 	Prompt     string  `json:"prompt,omitempty"`
 	Page       *Page   `json:"page,omitempty"`
 	Workspace  string  `json:"workspace,omitempty"`
+	SessionID  string  `json:"session_id,omitempty"`
 	TurnID     string  `json:"turn_id,omitempty"`
 	Token      string  `json:"token,omitempty"`
 	ApprovalID string  `json:"approval_id,omitempty"`
@@ -80,6 +92,9 @@ type ServerMessage struct {
 	OldestSeq       *uint64      `json:"oldest_seq,omitempty"`
 	Reason          string       `json:"reason,omitempty"`
 	Workspaces      *[]Workspace `json:"workspaces,omitempty"`
+	Sessions        *[]Session   `json:"sessions,omitempty"`
+	Workspace       string       `json:"workspace,omitempty"`
+	Mode            string       `json:"mode,omitempty"`
 	ApprovalID      string       `json:"approval_id,omitempty"`
 	Decision        string       `json:"decision,omitempty"`
 }
@@ -94,6 +109,7 @@ type Event struct {
 	Model                  string   `json:"model,omitempty"`
 	ModelConfig            string   `json:"model_config,omitempty"`
 	ItemID                 *string  `json:"item_id,omitempty"`
+	Role                   string   `json:"role,omitempty"`
 	Text                   string   `json:"text,omitempty"`
 	CallID                 string   `json:"call_id,omitempty"`
 	Name                   string   `json:"name,omitempty"`
@@ -173,6 +189,18 @@ func WorkspacesMessage(requestID string, workspaces []Workspace) ServerMessage {
 	return ServerMessage{V: Version, Type: "workspaces", RequestID: requestID, Workspaces: &list}
 }
 
+func SessionsMessage(requestID, workspace, mode string, sessions []Session) ServerMessage {
+	list := append([]Session{}, sessions...)
+	return ServerMessage{
+		V:         Version,
+		Type:      "sessions",
+		RequestID: requestID,
+		Workspace: workspace,
+		Mode:      mode,
+		Sessions:  &list,
+	}
+}
+
 func ApprovalResponseMessage(approvalID, decision, reason string) ServerMessage {
 	return ServerMessage{
 		V:          Version,
@@ -198,6 +226,28 @@ func (m ClientMessage) Validate() error {
 	case "ping":
 		return nil
 	case "workspaces":
+		return nil
+	case "sessions":
+		if m.RequestID == "" {
+			return errors.New("sessions requires request_id")
+		}
+		if len(m.Workspace) > MaxWorkspacePath {
+			return fmt.Errorf("workspace exceeds %d characters", MaxWorkspacePath)
+		}
+		return nil
+	case "replay":
+		if m.RequestID == "" {
+			return errors.New("replay requires request_id")
+		}
+		if m.SessionID == "" {
+			return errors.New("replay requires session_id")
+		}
+		if len(m.SessionID) > MaxSessionID {
+			return fmt.Errorf("session_id exceeds %d characters", MaxSessionID)
+		}
+		if len(m.Workspace) > MaxWorkspacePath {
+			return fmt.Errorf("workspace exceeds %d characters", MaxWorkspacePath)
+		}
 		return nil
 	case "approval":
 		if m.ApprovalID == "" {
@@ -343,6 +393,42 @@ func (e Event) Validate() error {
 	case "turn.failed":
 		if e.TurnID == "" || e.Error == "" {
 			return errors.New("turn.failed requires turn_id and error")
+		}
+	case "session.replay.started":
+		if e.SessionID == "" || e.Workspace == "" || e.Mode == "" {
+			return errors.New("session.replay.started requires session_id, workspace, and mode")
+		}
+		if e.Mode != "page" && e.Mode != "project" {
+			return fmt.Errorf("session.replay.started has invalid mode %q", e.Mode)
+		}
+	case "session.message":
+		if e.SessionID == "" || (e.Role != "user" && e.Role != "assistant") {
+			return errors.New("session.message requires session_id and role user or assistant")
+		}
+		if len(e.Text) > MaxSessionText {
+			return fmt.Errorf("session message text exceeds %d characters", MaxSessionText)
+		}
+	case "session.tool_call":
+		if e.SessionID == "" || e.CallID == "" || e.Name == "" {
+			return errors.New("session.tool_call requires session_id, call_id, and name")
+		}
+		if len(e.Arguments) > MaxSessionText {
+			return fmt.Errorf("session tool arguments exceeds %d characters", MaxSessionText)
+		}
+	case "session.tool_output":
+		if e.SessionID == "" || e.CallID == "" {
+			return errors.New("session.tool_output requires session_id and call_id")
+		}
+		if len(e.Output) > MaxToolOutput {
+			return fmt.Errorf("session tool output exceeds %d characters", MaxToolOutput)
+		}
+	case "session.replay.completed":
+		if e.SessionID == "" {
+			return errors.New("session.replay.completed requires session_id")
+		}
+	case "session.replay.failed":
+		if e.SessionID == "" || e.Error == "" {
+			return errors.New("session.replay.failed requires session_id and error")
 		}
 	default:
 		return fmt.Errorf("unknown event type %q", e.Type)

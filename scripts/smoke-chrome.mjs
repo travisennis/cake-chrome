@@ -546,6 +546,18 @@ function prepareProjectCake(realCake) {
     projectCake,
     `#!/bin/sh
 set -eu
+if [ "$1" = "sessions" ]; then
+  printf '%s\n' '{"schema_version":1,"command":"sessions list","status":"ok","summary":{"count":1},"checks":[],"data":{"sessions":[{"session_id":"55555555-5555-5555-5555-555555555555","timestamp":"2026-12-10T18:00:00Z","first_prompt":"Project approval smoke"}]}}'
+  exit 0
+fi
+case " $* " in
+  *" replay "*)
+    printf '%s\n' '{"type":"session_meta","session_id":"55555555-5555-5555-5555-555555555555"}'
+    printf '%s\n' '{"type":"message","role":"user","content":"Project approval smoke"}'
+    printf '%s\n' '{"type":"message","role":"assistant","content":"Project approval allowed"}'
+    exit 0
+    ;;
+esac
 cat >/dev/null
 printf '%s\n' '{"type":"task_start","session_id":"55555555-5555-5555-5555-555555555555","task_id":"t5"}'
 decision=$(printf '%s' ${shellQuote(hookPayload)} | "$CAKE_CHROME_HOST" approval-hook)

@@ -23,6 +23,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/travisennis/cake-chrome/host/internal/cake"
 	"github.com/travisennis/cake-chrome/host/internal/config"
@@ -35,6 +36,7 @@ const (
 	maxHistoryBytes     = 8 << 20
 	defaultApprovalWait = 45 * time.Second
 	maxPendingApprovals = 32
+	sessionListTimeout  = 15 * time.Second
 )
 
 type Options struct {
@@ -47,12 +49,13 @@ type Options struct {
 }
 
 type Daemon struct {
-	opts     Options
-	hub      *hub
-	ctx      context.Context
-	activeMu sync.Mutex
-	active   *activeTurn
-	wg       sync.WaitGroup
+	opts      Options
+	hub       *hub
+	ctx       context.Context
+	activeMu  sync.Mutex
+	active    *activeTurn
+	replaying bool
+	wg        sync.WaitGroup
 }
 
 type activeTurn struct {
@@ -275,6 +278,10 @@ func (d *Daemon) handle(conn net.Conn) {
 			client.enqueue(protocol.Pong(message.RequestID))
 		case "workspaces":
 			d.workspaces(client, message)
+		case "sessions":
+			d.sessions(client, message)
+		case "replay":
+			d.replay(client, message)
 		case "prompt":
 			d.prompt(client, message)
 		case "stop":
@@ -293,18 +300,14 @@ func (d *Daemon) handle(conn net.Conn) {
 func (d *Daemon) prompt(client *client, message protocol.ClientMessage) {
 	workspace, mode, err := d.resolveWorkspace(message.Workspace)
 	if err != nil {
-		code := "workspace_not_allowed"
-		if errors.Is(err, config.ErrWorkspaceAllowlist) {
-			code = "workspaces_unavailable"
-		}
-		client.enqueue(protocol.ErrorMessage(message.RequestID, code, err.Error()))
+		client.enqueue(protocol.ErrorMessage(message.RequestID, workspaceErrorCode(err), err.Error()))
 		return
 	}
 
 	d.activeMu.Lock()
-	if d.active != nil {
+	if d.active != nil || d.replaying {
 		d.activeMu.Unlock()
-		client.enqueue(protocol.ErrorMessage(message.RequestID, "busy", "a turn is already running"))
+		client.enqueue(protocol.ErrorMessage(message.RequestID, "busy", "a turn or session replay is already running"))
 		return
 	}
 	if mode == "project" {
@@ -457,6 +460,153 @@ func (d *Daemon) workspaces(client *client, message protocol.ClientMessage) {
 		return
 	}
 	client.enqueue(protocol.WorkspacesMessage(message.RequestID, workspaces))
+}
+
+func (d *Daemon) sessions(client *client, message protocol.ClientMessage) {
+	workspace, mode, err := d.resolveWorkspace(message.Workspace)
+	if err != nil {
+		client.enqueue(protocol.ErrorMessage(message.RequestID, workspaceErrorCode(err), err.Error()))
+		return
+	}
+	environment, err := config.Environment(d.opts.Root)
+	if err != nil {
+		client.enqueue(protocol.ErrorMessage(message.RequestID, "environment_unavailable", fmt.Sprintf("private environment file: %v; fix or remove %s", err, config.EnvironmentPath(d.opts.Root))))
+		return
+	}
+	ctx, cancel := context.WithTimeout(d.ctx, sessionListTimeout)
+	defer cancel()
+	sessions, err := cake.ListSessions(ctx, cake.Options{
+		Binary:      d.opts.CakeBin,
+		Workspace:   workspace,
+		Environment: environment,
+	})
+	if err != nil {
+		client.enqueue(protocol.ErrorMessage(message.RequestID, "sessions_unavailable", err.Error()))
+		return
+	}
+	client.enqueue(protocol.SessionsMessage(message.RequestID, workspace, mode, sessions))
+}
+
+func (d *Daemon) replay(client *client, message protocol.ClientMessage) {
+	if d.isBusy() {
+		client.enqueue(protocol.ErrorMessage(message.RequestID, "busy", "a turn or session replay is already running"))
+		return
+	}
+	workspace, mode, err := d.resolveWorkspace(message.Workspace)
+	if err != nil {
+		client.enqueue(protocol.ErrorMessage(message.RequestID, workspaceErrorCode(err), err.Error()))
+		return
+	}
+	environment, err := config.Environment(d.opts.Root)
+	if err != nil {
+		client.enqueue(protocol.ErrorMessage(message.RequestID, "environment_unavailable", fmt.Sprintf("private environment file: %v; fix or remove %s", err, config.EnvironmentPath(d.opts.Root))))
+		return
+	}
+	ctx, cancel := context.WithTimeout(d.ctx, sessionListTimeout)
+	sessions, err := cake.ListSessions(ctx, cake.Options{
+		Binary:      d.opts.CakeBin,
+		Workspace:   workspace,
+		Environment: environment,
+	})
+	cancel()
+	if err != nil {
+		client.enqueue(protocol.ErrorMessage(message.RequestID, "sessions_unavailable", err.Error()))
+		return
+	}
+	if !sessionListed(sessions, message.SessionID) {
+		client.enqueue(protocol.ErrorMessage(message.RequestID, "session_not_found", "session is not in this workspace"))
+		return
+	}
+	if !d.beginReplay() {
+		client.enqueue(protocol.ErrorMessage(message.RequestID, "busy", "a turn or session replay is already running"))
+		return
+	}
+	resumeCommand := cake.ResumeCommand(workspace, message.SessionID)
+	d.hub.broadcast(protocol.Event{
+		Type:          "session.replay.started",
+		SessionID:     message.SessionID,
+		Workspace:     workspace,
+		Mode:          mode,
+		ResumeCommand: resumeCommand,
+	})
+	d.wg.Add(1)
+	go func() {
+		defer d.wg.Done()
+		d.runReplay(message.SessionID, workspace, environment)
+	}()
+}
+
+func (d *Daemon) runReplay(sessionID, workspace string, environment []string) {
+	result := cake.Replay(d.ctx, cake.Options{
+		Binary:      d.opts.CakeBin,
+		Workspace:   workspace,
+		Environment: environment,
+	}, sessionID, func(event protocol.Event) {
+		d.hub.broadcast(event)
+	})
+	if d.ctx.Err() != nil {
+		d.finishReplay()
+		return
+	}
+	if result.Err != nil {
+		text := result.Stderr
+		if text == "" {
+			text = result.Err.Error()
+		} else {
+			text = result.Err.Error() + ": " + text
+		}
+		d.hub.broadcast(protocol.Event{
+			Type:      "session.replay.failed",
+			SessionID: sessionID,
+			Error:     truncate(text, 4_000),
+		})
+		d.finishReplay()
+		return
+	}
+	d.hub.broadcast(protocol.Event{
+		Type:          "session.replay.completed",
+		SessionID:     sessionID,
+		ResumeCommand: cake.ResumeCommand(workspace, sessionID),
+	})
+	d.finishReplay()
+}
+
+func (d *Daemon) isBusy() bool {
+	d.activeMu.Lock()
+	defer d.activeMu.Unlock()
+	return d.active != nil || d.replaying
+}
+
+func (d *Daemon) beginReplay() bool {
+	d.activeMu.Lock()
+	defer d.activeMu.Unlock()
+	if d.active != nil || d.replaying {
+		return false
+	}
+	d.replaying = true
+	return true
+}
+
+func (d *Daemon) finishReplay() {
+	d.activeMu.Lock()
+	d.replaying = false
+	d.activeMu.Unlock()
+}
+
+func sessionListed(sessions []protocol.Session, sessionID string) bool {
+	for _, session := range sessions {
+		if session.SessionID == sessionID {
+			return true
+		}
+	}
+	return false
+}
+
+func workspaceErrorCode(err error) string {
+	if errors.Is(err, config.ErrWorkspaceAllowlist) {
+		return "workspaces_unavailable"
+	}
+	return "workspace_not_allowed"
 }
 
 func (d *Daemon) finish(active *activeTurn) {
@@ -727,16 +877,12 @@ func newHub(version string, store *historyStore, history []protocol.ServerMessag
 }
 
 func (h *hub) recoverInterruptedTurn() {
-	turnID := interruptedTurn(h.history)
-	if turnID == "" {
+	event := interruptedOperation(h.history)
+	if event == nil {
 		return
 	}
-	log.Printf("history: closing turn %s interrupted by a host restart", turnID)
-	h.broadcast(protocol.Event{
-		Type:   "turn.failed",
-		TurnID: turnID,
-		Error:  "the host restarted before the turn completed",
-	})
+	log.Printf("history: closing unfinished %s after a host restart", event.Type)
+	h.broadcast(*event)
 }
 
 func (h *hub) attach(client *client, lastSeq uint64) bool {
@@ -868,8 +1014,16 @@ func newToken() string {
 }
 
 func truncate(value string, limit int) string {
+	const suffix = "\n[truncated]"
 	if len(value) <= limit {
 		return value
 	}
-	return value[:limit] + "\n[truncated]"
+	if limit <= len(suffix) {
+		return value[:limit]
+	}
+	cut := limit - len(suffix)
+	for cut > 0 && !utf8.RuneStart(value[cut]) {
+		cut--
+	}
+	return value[:cut] + suffix
 }

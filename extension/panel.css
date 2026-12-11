@@ -110,6 +110,24 @@ button.icon-button {
   text-overflow: ellipsis;
 }
 
+.session-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.55rem;
+}
+
+#sessions {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  padding: 0.42rem 0.5rem;
+  text-overflow: ellipsis;
+}
+
 .topbar {
   position: sticky;
   top: 0;

@@ -240,22 +240,85 @@ func (s *historyStore) close() error {
 	return errors.Join(syncErr, closeErr)
 }
 
-// interruptedTurn returns the turn at the tail of the persisted history that
-// has no terminal event. The turn may have started before the retained range.
-// A new daemon appends turn.failed for it so a replayed panel does not remain
-// busy after the old process is gone.
-func interruptedTurn(history []protocol.ServerMessage) string {
+// interruptedOperation returns the operation at the tail of the persisted
+// history that has no terminal event. The operation may have started before the
+// retained range. A new daemon appends a terminal event for it so a replayed
+// panel does not remain busy after the old process is gone.
+func interruptedOperation(history []protocol.ServerMessage) *protocol.Event {
+	if len(history) == 0 {
+		return nil
+	}
+	last := history[len(history)-1].Event
+	if last == nil || terminalEvent(last.Type) {
+		return nil
+	}
 	for index := len(history) - 1; index >= 0; index-- {
-		message := history[index]
-		if message.Event == nil || message.Event.TurnID == "" {
+		event := history[index].Event
+		if event == nil {
 			continue
 		}
-		switch message.Event.Type {
-		case "turn.completed", "turn.failed":
-			return ""
-		default:
-			return message.Event.TurnID
+		switch event.Type {
+		case "turn.accepted":
+			if isSessionEvent(last.Type) {
+				return interruptedTail(last)
+			}
+			if event.TurnID != "" {
+				return &protocol.Event{
+					Type:   "turn.failed",
+					TurnID: event.TurnID,
+					Error:  "the host restarted before the turn completed",
+				}
+			}
+		case "session.replay.started":
+			if !isSessionEvent(last.Type) {
+				return interruptedTail(last)
+			}
+			if event.SessionID != "" {
+				return &protocol.Event{
+					Type:      "session.replay.failed",
+					SessionID: event.SessionID,
+					Error:     "the host restarted before the session finished loading",
+				}
+			}
+		case "turn.completed", "turn.failed", "session.replay.completed", "session.replay.failed":
+			return interruptedTail(last)
 		}
 	}
-	return ""
+	return interruptedTail(last)
+}
+
+func interruptedTail(last *protocol.Event) *protocol.Event {
+	if isSessionEvent(last.Type) && last.SessionID != "" {
+		return &protocol.Event{
+			Type:      "session.replay.failed",
+			SessionID: last.SessionID,
+			Error:     "the host restarted before the session finished loading",
+		}
+	}
+	if last.TurnID != "" {
+		return &protocol.Event{
+			Type:   "turn.failed",
+			TurnID: last.TurnID,
+			Error:  "the host restarted before the turn completed",
+		}
+	}
+	return nil
+}
+
+func terminalEvent(eventType string) bool {
+	switch eventType {
+	case "turn.completed", "turn.failed", "session.replay.completed", "session.replay.failed":
+		return true
+	default:
+		return false
+	}
+}
+
+func isSessionEvent(eventType string) bool {
+	switch eventType {
+	case "session.replay.started", "session.message", "session.tool_call", "session.tool_output", "session.replay.completed", "session.replay.failed":
+		return true
+	default:
+		return false
+	}
 }

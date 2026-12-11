@@ -56,7 +56,7 @@ want the checks to touch the desktop installation.
 | 1 | Page attach | Open the fixture page, click the Cake toolbar icon, then **Attach current page**. | The panel reads nothing before the click. It shows the page title and URL, an editable preview, and the fixture phrase. |
 | 2 | Page question | Attach the fixture and ask for the verification phrase. | The answer includes the phrase, the turn ends with **Done**, and a resume command is shown. This is the only check that needs a model. |
 | 3 | Stop / no orphan | Send a long prompt, wait for **Streaming**, then click **Stop**. | The transcript says **Stopped.**, status returns to **Connected**, and `pgrep -P "$(cat <state>/host.pid)"` lists no Cake child. |
-| 4 | Panel close/reopen | Close the side panel, then click the toolbar icon again. | The new panel reconnects with its stored sequence, can attach the page, and can answer a new prompt. The earlier transcript is not rebuilt until the session-picker slice. |
+| 4 | Panel close/reopen | Close the side panel, then click the toolbar icon again. | The new panel reconnects with its stored sequence, can attach the page, and can answer a new prompt. The earlier transcript is not rebuilt automatically; use the **Sessions** card to load it through `cake replay`. |
 | 5 | Service-worker restart | Close the panel. Stop `background.js` in `chrome://serviceworker-internals` or with DevTools, then click the toolbar icon. | Chrome restarts the extension service worker; the action still opens the side panel and the panel reaches **Connected**. |
 | 6 | Daemon restart | While idle, send `SIGTERM` to the PID in `<state>/host.pid`, or use the panel's daemon debug flow. | The panel goes offline and reconnects; a new daemon PID appears; events missed while disconnected replay from `<state>/history.jsonl`, the sequence continues, and the next prompt works. No reset/trim notice appears unless the history was trimmed or removed. |
 | 7 | Allow once | Select the disposable project, send a prompt that invokes one tool, and click **Allow once**. | One card appears, the tool runs, the card says **Allowed once.**, and the project turn completes. |
@@ -72,12 +72,13 @@ want the checks to touch the desktop installation.
 | 17 | Linux / Edge / Brave | Run the same matrix on each target when a machine is available. | Record the browser version and any platform-specific native-manifest path. These are manual-only until runners exist. |
 | 18 | GUI provider credential | Launch Chrome from Finder or the Dock, not a shell. Store the provider variable with `cake-chrome-host env set NAME`, then ask a page question. | The answer succeeds without exporting the variable to the shell that launched Chrome. `cake-chrome-host env list` shows the name, not the value; `doctor` reports the file as present. |
 | 19 | Markdown answer | Ask for a heading, bold and italic text, a bulleted list, inline code, a fenced code block, a table, and a link. Include a literal `<not-html>` token and a `javascript:` link. | The answer renders headings, lists, code, tables, and safe links; raw HTML and the unsafe link appear as text. No remote image is loaded or script executed. |
+| 20 | Session picker | Complete a page or project turn, note its session id and resume command, then reopen the panel or refresh the **Sessions** card and **Load** that session. | The transcript rebuilds from `cake replay` with the stored user/assistant messages and tools, status returns to **Connected**, and the shown `cd ... && cake --resume <id>` command matches the session. Loading makes no model call and does not resume the session. |
 
 ## Automated coverage
 
 | Command | Covers |
 | --- | --- |
-| `just ci` | Formatting, vet, host tests, extension checks, build, version, and offline install QA. Extension checks include Markdown escaping, safe-link, and formatting tests. Host tests cover private env parsing, `0600` enforcement, merge precedence, delivery to Cake, pre-turn rejection, durable history across daemon restart, corrupt-tail recovery, bounded compaction, and interrupted-turn recovery. Fake Cake; no model calls. |
+| `just ci` | Formatting, vet, host tests, extension checks, build, version, and offline install QA. Extension checks include Markdown escaping, safe-link, and formatting tests. Host tests cover private env parsing, `0600` enforcement, merge precedence, delivery to Cake, pre-turn rejection, durable history across daemon restart, corrupt-tail recovery, bounded compaction, interrupted-turn and interrupted-replay recovery, session listing and replay hydration, replay rejection outside the workspace, replay failure events, and busy serialization. Fake Cake; no model calls. |
 | `just install-qa` | Native manifest install, repeat install, origin mismatch, stale host, scoped uninstall, repeated uninstall under a temporary HOME. |
 | `just smoke` | Real Chrome for Testing page question, Markdown assistant body, Stop, and project allow-once with a fake project Cake. |
 | `just smoke-installed` | Same flow against `~/bin/cake-chrome-host`; verifies the installed manifest, daemon, and approval hook. |
@@ -181,4 +182,5 @@ approval matrix. Markdown row 19 passed the separate Chrome for Testing run
 above. A visual check in desktop Chrome stable on 2026-12-10, after reloading
 the unpacked extension, showed the Markdown answer rendered as formatted HTML;
 that was a user report, not a scripted run, and did not exercise every item in
-row 19.
+row 19. Session picker row 20 has fake-Cake host coverage and extension static
+checks, but no desktop-Chrome run yet.

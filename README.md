@@ -9,9 +9,9 @@ events, and survives a Chrome service-worker restart or a daemon restart.
 > **Status: P0 plus the first P1 slices.** Page text, selection, streaming
 > Markdown-rendered answers, stop, reconnect, durable replay across a daemon
 > restart, a host-managed workspace allowlist, explicit project mode, per-call
-> tool approval, native-messaging manifest install, doctor model/credential
-> checks, and offline install QA work. Screenshot input, session picking, and a
-> Homebrew or signed package are not implemented yet.
+> tool approval, session listing and replay hydration, native-messaging
+> manifest install, doctor model/credential checks, and offline install QA work.
+> Screenshot input and a Homebrew or signed package are not implemented yet.
 
 ## How it works
 
@@ -39,6 +39,14 @@ The extension has no provider keys and makes no model calls. It cannot choose
 an arbitrary directory, model, profile, or sandbox. Page mode runs in the
 host-managed page workspace with no tools; project mode can select only a
 directory from the host's allowlist.
+
+The **Sessions** card lists recent sessions for the selected workspace using
+`cake sessions list --json`. **Load** runs the read-only
+`cake --output-format stream-json replay <uuid>` and renders the stored user and
+assistant messages and tool calls. It never resumes the session or calls a
+model; the completed load shows the `cd ... && cake --resume <uuid>` command for
+continuing in a terminal. Page-only sessions live in the host's private page
+workspace.
 
 Assistant answers are rendered as Markdown by a local, dependency-free
 renderer. It escapes all text, never interprets raw HTML, does not load remote
@@ -81,6 +89,24 @@ tool call opens a card in the side panel with **Allow once** and **Deny**. If
 nothing answers within 45 seconds, the call is denied. Stop, turn end, daemon
 shutdown, and hook disconnects also deny outstanding approvals. `approval
 uninstall` removes only the Cake Chrome entry.
+
+## Sessions
+
+The **Sessions** card follows the **Workspace** selection. The host lists at
+most 100 sessions whose recorded working directory is that workspace, with each
+first prompt bounded to 500 characters. Selecting one and clicking **Load**
+hydrates it through Cake's read-only replay. The transcript is a view: the
+panel does not resume the session, and a new prompt starts a new Cake session.
+The command shown after loading resumes the selected session in a terminal.
+
+```sh
+# The panel runs this read-only hydrate; no model call is made.
+cake --output-format stream-json replay <uuid>
+```
+
+Only ids returned for the current workspace are accepted. Page-only sessions
+are listed from the host's private page workspace, not from a project
+allowlist entry.
 
 ## Build and check
 
@@ -187,7 +213,9 @@ For the desktop-Chrome flow:
 5. Click the Cake toolbar icon on a page. The action click grants one-tab
    access and opens the side panel; then choose **Attach current page**.
 6. Ask a question. Use **Stop** to interrupt; close and reopen the panel to test
-   reconnect.
+   reconnect. The **Sessions** card lists saved sessions for the selected
+   workspace; **Load** hydrates one through read-only `cake replay` and shows
+   the command to continue it in a terminal.
 7. For project mode, run `cake-chrome-host approval install`, add a workspace
    with the host CLI, and refresh the panel's **Workspace** selector. Project
    mode uses Cake's normal trust, sandbox, and tools; each tool call asks for
@@ -233,7 +261,7 @@ it.
 | `host/internal/native/` | Native framing, chunking, daemon autostart. |
 | `host/internal/config/` | State paths, Cake discovery, workspace allowlist, and private environment file. |
 | `host/internal/daemon/` | Unix socket server, durable event history, turn ownership. |
-| `host/internal/cake/` | Cake process lifecycle and stream-json translation. |
+| `host/internal/cake/` | Cake process lifecycle, session listing, replay hydration, and stream-json translation. |
 | `host/internal/approval/` | Cake `PreToolUse` hook bridge and project-turn environment. |
 | `host/internal/protocol/` | Protocol v1 Go types and tests. |
 | `protocol/v1/` | Schema, fixtures, and the wire contract. |
@@ -248,6 +276,9 @@ it.
 - The socket is owner-only (`0600`) under an owner-only state directory.
 - The event history is owner-only (`0600`) in the owner-only state directory
   and is bounded by event count and bytes.
+- Session listing is scoped to the selected host-resolved workspace. Hydration
+  rechecks that scope, runs only `cake replay`, discards the stored system
+  prompt and prompt context, and never resumes the session.
 - The workspace allowlist is owner-only (`0600`), canonicalized, and validated
   on every prompt. The extension cannot change it.
 - The private environment file is owner-only (`0600`) in the owner-only state

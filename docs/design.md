@@ -10,8 +10,8 @@ orphan a running turn.
 P0 deliberately keeps the surface small: current-page text, an editable prompt,
 a streamed answer, stop, and reconnect. The first P1 slices add a host-managed
 workspace allowlist, explicit project mode, a structured tool-approval bridge,
-native-messaging manifest install, and durable event replay. Screenshots,
-session picking, and signed packaging come later.
+native-messaging manifest install, durable event replay, and session-picker
+hydration through `cake replay`. Screenshots and signed packaging come later.
 
 ## Process model
 
@@ -27,7 +27,8 @@ side panel ──connectNative──▶ native shim ──0600 Unix socket──
   as its only argument. It ensures the daemon is running, relays native frames
   to the socket, and chunks host messages above Chrome's 1 MiB outbound limit.
 - **Daemon** is detached (`setsid`) and listens on an owner-only Unix socket. It
-  serializes one active turn, owns the durable event history, and starts Cake.
+  serializes one active turn or session replay, owns the durable event history,
+  and starts Cake.
 - **Cake** runs one-shot with `--output-format stream-json --fail-on-error` in
   the selected workspace. Page mode adds `--no-tools --no-skills
   --no-project-config` so a page attachment cannot gain tool authority. Project
@@ -136,6 +137,40 @@ The toolbar action must remain an `action.onClicked` handler that calls
 click only toggles the side panel through `setPanelBehavior`, so using that
 shortcut would leave the panel unable to read the page that invoked it.
 
+## Session picker and replay
+
+The side panel's **Sessions** card lists recent sessions for the selected
+workspace. The host runs `cake sessions list --json` with that workspace as the
+child cwd, parses `data.sessions`, and sends at most 100 entries with each
+`first_prompt` bounded to 500 characters. An empty workspace value lists the
+host's private page workspace. The response is not sequenced.
+
+The extension can load only an id from that list. The daemon resolves the same
+workspace again, repeats the list check, and rejects an unlisted id with
+`session_not_found` or a missing Cake list with `sessions_unavailable`. Loading
+is serialized with turns: a prompt or replay during an active operation is
+rejected with `busy`.
+
+A load runs Cake's read-only replay, never a model:
+
+```sh
+cake --output-format stream-json replay <uuid>
+```
+
+The host maps stored user and assistant messages and tool calls into sequenced
+`session.message`, `session.tool_call`, and `session.tool_output` events. It
+emits `session.replay.started` and a terminal `session.replay.completed` or
+`session.replay.failed`. It discards `session_meta`, `prompt_context`,
+reasoning, and usage records, so the stored system prompt and other prompt
+context never cross the native boundary. The replay events are persisted in the
+same bounded history as turn events; a reconnecting panel deduplicates by
+`seq`, and a daemon restart closes an unfinished hydration with
+`session.replay.failed` just as it closes an unfinished turn.
+
+The completed load displays `cd '<workspace>' && cake --resume '<uuid>'`.
+Loading is a read-only view: a later prompt in the panel starts a new Cake
+session, so the terminal command is the way to continue the selected session.
+
 ## Tool approvals
 
 The approval bridge is a user-level Cake `PreToolUse` hook installed by
@@ -191,7 +226,12 @@ The important invariants:
   daemon sends `reset` and replays the retained range. The extension clears the
   transcript and continues from `oldest_seq - 1`.
 - The `workspaces` and `approval.pending` messages are configuration, not
-  events; they do not consume a sequence.
+  events; they do not consume a sequence. The `sessions` response is also
+  configuration.
+- Session replay emits sequenced `session.*` events that persist in the same
+  bounded history. A replay start clears the panel transcript; a terminal event
+  ends it. An unfinished replay is closed with `session.replay.failed` on the
+  next daemon start.
 - Host messages above 1 MiB are split into unordered chunks with a shared
   `chunk_id`; the extension reassembles by index and parses the original JSON.
 - The history is bounded by event count and bytes and persisted to
@@ -235,7 +275,8 @@ seconds the daemon sends SIGKILL. Cake's own interrupt path should emit a
 The host persists normal Cake sessions because it does not pass `--no-session`.
 The completion event carries the session id and a shell-safe `resume_command`
 that changes to the turn's workspace before `cake --resume <uuid>`. The session
-picker and replay hydration remain P1.
+picker lists sessions through `cake sessions list --json` and hydrates a chosen
+one through read-only `cake replay`; selecting a session does not resume it.
 
 ## Security and limits
 
@@ -261,6 +302,9 @@ picker and replay hydration remain P1.
 - Approval tool input: 32,000 characters; 32 pending approvals per turn.
 - Approval timeout: 45 seconds, then deny.
 - Event history: 2,000 events or 8 MiB, whichever comes first.
+- Session list: at most 100 entries; first prompt 500 characters.
+- Session transcript text and tool arguments: 64,000 bytes each; tool output
+  uses the same 64,000-byte cap as live output.
 
 The extension has no remote code, no remote images, no provider credentials, and
 no host permission. It uses `activeTab` and `scripting` after an explicit user
@@ -293,15 +337,19 @@ to `http`, `https`, and `mailto`; unsafe schemes are rendered as plain text.
 | Daemon dies | The shim disconnects; the panel reconnects and auto-starts a new daemon, which loads the persisted history and replays by sequence. An unfinished turn is closed with `turn.failed`. |
 | History missing or trimmed | The daemon sends `reset`; the panel clears the transcript and continues from the retained range. |
 | History file unsafe or unreadable | The daemon fails to start and names `history.jsonl`; fix or remove the file. A corrupt or partial suffix is discarded instead. |
+| Session list unavailable | The panel shows `sessions_unavailable`; page and project prompts still work. Refresh after fixing Cake or the private environment file. |
+| Session not in workspace | The daemon rejects the replay with `session_not_found`; no Cake child starts. |
+| Cake replay fails | The panel receives `session.replay.failed` and keeps the partial transcript; the next prompt still works. |
+| Daemon dies mid-replay | The new daemon appends `session.replay.failed` for the unclosed hydration, so the panel can leave the loading state. |
 | Slow client | Its bounded outbound queue closes; it reconnects and replays by sequence. |
 
 ## Roadmap
 
 - **P1 (in progress)**: host-managed workspace allowlist, project mode, the
-  `PreToolUse` approval bridge, and durable event replay are implemented. Doctor
-  covers extension ID, native manifests, and the current environment's model and
-  credential presence. Remaining: session picker via `cake replay`;
-  continue-in-terminal; panel-side diagnostics for the GUI environment.
+  `PreToolUse` approval bridge, durable event replay, and session-picker
+  hydration through `cake replay` are implemented. Doctor covers extension ID,
+  native manifests, and the current environment's model and credential
+  presence. Remaining: panel-side diagnostics for the GUI environment.
 - **P2**: `cake serve --stdio` for queue/interrupt and one MCP handshake; prompt
   image attachments.
 - **P3**: browser tools with per-action approval.

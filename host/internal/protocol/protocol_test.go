@@ -85,6 +85,23 @@ func TestWorkspacesMessageKeepsEmptyList(t *testing.T) {
 	}
 }
 
+func TestSessionsMessageKeepsEmptyList(t *testing.T) {
+	message := SessionsMessage("sessions-1", "/tmp/project", "project", nil)
+	raw, err := json.Marshal(message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var object struct {
+		Sessions *[]Session `json:"sessions"`
+	}
+	if err := json.Unmarshal(raw, &object); err != nil {
+		t.Fatal(err)
+	}
+	if object.Sessions == nil || len(*object.Sessions) != 0 {
+		t.Fatalf("empty session list was not encoded: %s", raw)
+	}
+}
+
 func TestResetSequenceZero(t *testing.T) {
 	raw, err := json.Marshal(ResetMessage(0, 0, "empty"))
 	if err != nil {

@@ -4,6 +4,7 @@ const HOST = "com.travisennis.cake_chrome";
 const PROTOCOL_VERSION = 1;
 const MAX_PAGE_TEXT = 60000;
 const MAX_SELECTION = 20000;
+const MAX_SESSIONS = 100;
 
 const ui = {
   status: document.getElementById("status"),
@@ -12,6 +13,10 @@ const ui = {
   workspace: document.getElementById("workspace"),
   workspaceNote: document.getElementById("workspace-note"),
   refreshWorkspaces: document.getElementById("refresh-workspaces"),
+  sessions: document.getElementById("sessions"),
+  sessionsNote: document.getElementById("sessions-note"),
+  refreshSessions: document.getElementById("refresh-sessions"),
+  loadSession: document.getElementById("load-session"),
   attach: document.getElementById("attach"),
   detach: document.getElementById("detach"),
   pageMeta: document.getElementById("page-meta"),
@@ -37,6 +42,15 @@ let busy = false;
 let workspaces = [];
 let selectedWorkspace = "";
 let currentWorkspace = "";
+let sessions = [];
+let sessionsRequest = "";
+let sessionsMode = "";
+let sessionsLoaded = false;
+let sessionsLoading = false;
+let replaying = false;
+let replayRequest = null;
+let replaySession = "";
+let replayResumeCommand = "";
 let attachedPage = null;
 let assistantNode = null;
 let assistantItem = null;
@@ -68,16 +82,25 @@ function setBusy(next) {
   ui.stop.hidden = !next;
   ui.stop.disabled = !next;
   updateWorkspaceControls();
+  updateSessionControls();
   updateSend();
 }
 
 function updateSend() {
-  ui.send.disabled = busy || !hadHello || !ui.prompt.value.trim();
+  ui.send.disabled = busy || replaying || !hadHello || !ui.prompt.value.trim();
 }
 
 function updateWorkspaceControls() {
-  ui.workspace.disabled = busy || !hadHello;
-  ui.refreshWorkspaces.disabled = !hadHello;
+  ui.workspace.disabled = busy || replaying || !hadHello;
+  ui.refreshWorkspaces.disabled = replaying || !hadHello;
+}
+
+function setReplaying(next) {
+  replaying = next;
+  updateWorkspaceControls();
+  updateSend();
+  updateSessionControls();
+  updateSessionsNote();
 }
 
 function saveWorkspaceSelection() {
@@ -133,6 +156,10 @@ function renderWorkspaces() {
   ui.workspace.value = selectedWorkspace;
   saveWorkspaceSelection();
   renderWorkspaceNote();
+  if (previous !== selectedWorkspace) {
+    resetSessions();
+  }
+  requestSessions();
 }
 
 function renderWorkspaceNote() {
@@ -145,6 +172,178 @@ function renderWorkspaceNote() {
       "Project mode: Cake's normal trust, sandbox, and tools apply.";
   } else {
     ui.workspaceNote.textContent = "Page-only mode: no tools or project configuration.";
+  }
+}
+
+function updateSessionControls() {
+  const unavailable = !hadHello || busy || replaying;
+  ui.sessions.disabled = unavailable || !sessions.length;
+  ui.refreshSessions.disabled = !hadHello || busy || replaying;
+  ui.loadSession.disabled = unavailable || !ui.sessions.value;
+}
+
+function updateSessionsNote() {
+  if (!hadHello) {
+    ui.sessionsNote.textContent = "Connect to list sessions.";
+    return;
+  }
+  if (replaying) {
+    ui.sessionsNote.textContent = "Loading a session through cake replay…";
+    return;
+  }
+  if (sessionsLoading) {
+    ui.sessionsNote.textContent = "Loading sessions for this workspace…";
+    return;
+  }
+  if (busy) {
+    ui.sessionsNote.textContent = "Sessions are available when Cake is idle.";
+    return;
+  }
+  if (!sessionsLoaded) {
+    ui.sessionsNote.textContent = "Choose Refresh to list sessions.";
+    return;
+  }
+  if (!sessions.length) {
+    ui.sessionsNote.textContent = "No sessions for this workspace.";
+    return;
+  }
+  const where = sessionsMode === "project" ? "this project" : "the page-only workspace";
+  const noun = sessions.length === 1 ? "session" : "sessions";
+  ui.sessionsNote.textContent = `${formatNumber(sessions.length)} ${noun} in ${where}. Load is read-only; continue in terminal to resume.`;
+}
+
+function resetSessions() {
+  sessions = [];
+  sessionsRequest = "";
+  sessionsMode = "";
+  sessionsLoaded = false;
+  sessionsLoading = false;
+  ui.sessions.replaceChildren();
+  const option = document.createElement("option");
+  option.value = "";
+  option.textContent = "No sessions loaded";
+  ui.sessions.append(option);
+  ui.sessions.value = "";
+  updateSessionsNote();
+  updateSessionControls();
+}
+
+function requestSessions() {
+  if (!hadHello || busy || replaying) {
+    updateSessionsNote();
+    updateSessionControls();
+    return;
+  }
+  sessionsLoading = true;
+  const requestID = crypto.randomUUID();
+  sessionsRequest = requestID;
+  const message = {
+    v: PROTOCOL_VERSION,
+    type: "sessions",
+    request_id: requestID,
+  };
+  if (selectedWorkspace) {
+    message.workspace = selectedWorkspace;
+  }
+  if (!post(message)) {
+    sessionsRequest = "";
+    sessionsLoading = false;
+  }
+  updateSessionsNote();
+  updateSessionControls();
+}
+
+function setSessionsMessage(message) {
+  sessionsRequest = "";
+  sessionsLoading = false;
+  sessionsLoaded = true;
+  sessionsMode = message.mode === "project" ? "project" : "page";
+  const value = Array.isArray(message.sessions) ? message.sessions : [];
+  sessions = value
+    .filter((session) => session && typeof session.session_id === "string" && session.session_id)
+    .slice(0, MAX_SESSIONS)
+    .map((session) => ({
+      session_id: session.session_id,
+      timestamp: String(session.timestamp || ""),
+      first_prompt: String(session.first_prompt || ""),
+    }));
+  renderSessions();
+  updateSessionsNote();
+}
+
+function renderSessions() {
+  const previous = ui.sessions.value;
+  ui.sessions.replaceChildren();
+  if (!sessions.length) {
+    const option = document.createElement("option");
+    option.value = "";
+    option.textContent = "No sessions in this workspace";
+    ui.sessions.append(option);
+  } else {
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = "Choose a session…";
+    ui.sessions.append(placeholder);
+    for (const session of sessions) {
+      const option = document.createElement("option");
+      const prompt = session.first_prompt.trim() || "Untitled session";
+      option.value = session.session_id;
+      option.textContent = `${formatSessionTime(session.timestamp)} — ${shorten(prompt, 90)}`;
+      option.title = `${session.session_id}\n${session.timestamp}\n${prompt}`;
+      ui.sessions.append(option);
+    }
+  }
+  ui.sessions.value = sessions.some((session) => session.session_id === previous) ? previous : "";
+  updateSessionControls();
+}
+
+function formatSessionTime(value) {
+  const raw = String(value || "");
+  const date = new Date(raw);
+  if (!raw || Number.isNaN(date.getTime())) {
+    return raw || "Unknown time";
+  }
+  return date.toLocaleString([], {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function shorten(value, limit) {
+  const chars = [...String(value || "")];
+  return chars.length <= limit ? chars.join("") : `${chars.slice(0, limit).join("")}…`;
+}
+
+function loadSelectedSession() {
+  const sessionID = ui.sessions.value;
+  if (!sessionID || busy || replaying || !hadHello) {
+    return;
+  }
+  const requestID = crypto.randomUUID();
+  replayRequest = requestID;
+  replaySession = sessionID;
+  replayResumeCommand = "";
+  currentTurn = null;
+  currentRequest = null;
+  clearApprovals();
+  setReplaying(true);
+  setStatus("Loading session…", "streaming");
+  const message = {
+    v: PROTOCOL_VERSION,
+    type: "replay",
+    request_id: requestID,
+    session_id: sessionID,
+  };
+  if (selectedWorkspace) {
+    message.workspace = selectedWorkspace;
+  }
+  if (!post(message)) {
+    replayRequest = null;
+    replaySession = "";
+    setReplaying(false);
+    setStatus("Connected", "connected");
   }
 }
 
@@ -208,6 +407,11 @@ function hostUnavailable(error) {
   port = null;
   hadHello = false;
   setBusy(false);
+  replayRequest = null;
+  replaySession = "";
+  replayResumeCommand = "";
+  setReplaying(false);
+  resetSessions();
   setStatus("Offline", "offline");
   const detail = error?.message ? ` (${error.message})` : "";
   updateWorkspaceControls();
@@ -219,15 +423,24 @@ function hostUnavailable(error) {
 function handleDisconnect() {
   const error = chrome.runtime.lastError?.message || "";
   const wasConnected = hadHello;
+  const wasReplaying = replaying;
   port = null;
   hadHello = false;
   chunkBuffers.clear();
   disableApprovals("Host disconnected. Reconnect to answer.");
+  replayRequest = null;
+  replaySession = "";
+  replayResumeCommand = "";
+  setReplaying(false);
+  resetSessions();
   updateWorkspaceControls();
   setStatus("Offline", "offline");
   if (busy) {
     setBusy(false);
     addSystem("The host disconnected while Cake was running.");
+  }
+  if (wasReplaying) {
+    addSystem("The host disconnected while loading the session.");
   }
   if (wasConnected) {
     showError(`The local host disconnected${error ? `: ${error}` : ""}. Reconnecting…`);
@@ -273,6 +486,11 @@ function handleNativeMessage(message) {
     case "workspaces":
       setWorkspaces(message.workspaces);
       break;
+    case "sessions":
+      if (message.request_id === sessionsRequest) {
+        setSessionsMessage(message);
+      }
+      break;
     case "approval.pending":
       for (const event of message.events || []) {
         addApprovalRequest(event);
@@ -282,6 +500,17 @@ function handleNativeMessage(message) {
       break;
     case "error":
       showError(message.message || message.code || "The host rejected the request.");
+      const requestID = String(message.request_id || "");
+      if (requestID && requestID === sessionsRequest) {
+        resetSessions();
+      }
+      if (replayRequest && requestID === replayRequest) {
+        replayRequest = null;
+        replaySession = "";
+        replayResumeCommand = "";
+        setReplaying(false);
+        setStatus("Connected", "connected");
+      }
       if (message.code === "busy" || message.code === "no_active_turn") {
         setBusy(false);
       }
@@ -292,6 +521,8 @@ function handleNativeMessage(message) {
         [
           "workspace_not_allowed",
           "workspaces_unavailable",
+          "sessions_unavailable",
+          "session_not_found",
           "environment_unavailable",
           "approval_unavailable",
           "invalid_message",
@@ -304,6 +535,9 @@ function handleNativeMessage(message) {
       }
       if (message.code === "workspace_not_allowed") {
         requestWorkspaces();
+      }
+      if (message.code === "workspaces_unavailable") {
+        setWorkspaces([]);
       }
       break;
     case "reset":
@@ -328,6 +562,10 @@ function resetStream(message) {
   chunkBuffers.clear();
   clearApprovals();
   clearTranscript();
+  replayRequest = null;
+  replaySession = "";
+  replayResumeCommand = "";
+  setReplaying(false);
   addSystem("The host trimmed older events; showing the retained stream.");
   currentTurn = null;
   currentRequest = null;
@@ -433,6 +671,24 @@ function applyEvent(event) {
       break;
     case "approval.resolved":
       settleApproval(event.approval_id, event.decision, event.reason);
+      break;
+    case "session.replay.started":
+      startSessionReplay(event);
+      break;
+    case "session.message":
+      addSessionMessage(event);
+      break;
+    case "session.tool_call":
+      addToolCall(event);
+      break;
+    case "session.tool_output":
+      updateToolOutput(event);
+      break;
+    case "session.replay.completed":
+      completeSessionReplay(event);
+      break;
+    case "session.replay.failed":
+      failSessionReplay(event);
       break;
     case "turn.completed":
       completeTurn(event);
@@ -764,6 +1020,74 @@ function clearApprovals() {
   ui.approvals.hidden = true;
 }
 
+function startSessionReplay(event) {
+  replayRequest = null;
+  replaySession = String(event.session_id || "");
+  replayResumeCommand = String(event.resume_command || "");
+  currentTurn = null;
+  currentRequest = null;
+  currentWorkspace = String(event.workspace || currentWorkspace);
+  assistantNode = null;
+  assistantItem = null;
+  assistantByItem.clear();
+  toolNodes.clear();
+  sawAssistantFinal = false;
+  ui.usage.textContent = "";
+  clearApprovals();
+  clearTranscript();
+  const workspace = workspaces.find((item) => item.path === currentWorkspace);
+  const where = event.mode === "project" ? workspace?.name || currentWorkspace : "the page-only workspace";
+  addSystem(`Session ${shortSession(replaySession)} — ${where}`);
+  setReplaying(true);
+  setStatus("Loading session…", "streaming");
+}
+
+function addSessionMessage(event) {
+  const text = String(event.text || "");
+  if (!text) {
+    return;
+  }
+  if (event.role === "user") {
+    addMessage("user", "You", text);
+  } else if (event.role === "assistant") {
+    const node = addMessage("assistant", "Cake", "");
+    node.text = text;
+    renderMarkdownNode(node);
+  }
+}
+
+function completeSessionReplay(event) {
+  if (event.session_id) {
+    replaySession = String(event.session_id);
+  }
+  if (event.resume_command) {
+    replayResumeCommand = String(event.resume_command);
+  }
+  setReplaying(false);
+  setStatus("Connected", "connected");
+  addSystem("Session loaded.");
+  const command = replayResumeCommand || fallbackResumeCommand(replaySession);
+  if (command) {
+    addSystem(`Continue in terminal: ${command}`);
+  }
+  if (!sessionsLoaded) {
+    requestSessions();
+  }
+}
+
+function failSessionReplay(event) {
+  setReplaying(false);
+  setStatus("Connected", "connected");
+  const message = String(event.error || "cake replay failed.");
+  showError(`Could not load the session: ${message}`);
+  addSystem(`Could not load the session: ${message}`);
+  replaySession = "";
+  replayResumeCommand = "";
+  if (!sessionsLoaded) {
+    requestSessions();
+  }
+}
+
 function completeTurn(event) {
   finishPendingApprovals("Turn ended before an answer.");
   setBusy(false);
@@ -796,6 +1120,7 @@ function completeTurn(event) {
   assistantItem = null;
   assistantByItem.clear();
   toolNodes.clear();
+  requestSessions();
 }
 
 function failTurn(event) {
@@ -811,6 +1136,7 @@ function failTurn(event) {
   assistantItem = null;
   assistantByItem.clear();
   toolNodes.clear();
+  requestSessions();
 }
 
 function fallbackResumeCommand(sessionID) {
@@ -980,10 +1306,13 @@ function detachPage() {
 
 function sendPrompt() {
   const prompt = ui.prompt.value.trim();
-  if (!prompt || busy || !hadHello) {
+  if (!prompt || busy || replaying || !hadHello) {
     return;
   }
   const requestId = crypto.randomUUID();
+  replayRequest = null;
+  replaySession = "";
+  replayResumeCommand = "";
   addMessage("user", "You", prompt);
   if (attachedPage) {
     addSystem(`Attached page: ${attachedPage.title || attachedPage.url}`);
@@ -1037,8 +1366,13 @@ ui.workspace.addEventListener("change", () => {
   selectedWorkspace = ui.workspace.value;
   saveWorkspaceSelection();
   renderWorkspaceNote();
+  resetSessions();
+  requestSessions();
 });
 ui.refreshWorkspaces.addEventListener("click", requestWorkspaces);
+ui.refreshSessions.addEventListener("click", requestSessions);
+ui.sessions.addEventListener("change", updateSessionControls);
+ui.loadSession.addEventListener("click", loadSelectedSession);
 ui.attach.addEventListener("click", attachCurrentPage);
 ui.detach.addEventListener("click", detachPage);
 ui.reconnect.addEventListener("click", connect);
@@ -1064,6 +1398,7 @@ document.addEventListener("keydown", (event) => {
 async function init() {
   await Promise.all([loadSeq(), loadWorkspaceSelection()]);
   clearTranscript();
+  resetSessions();
   updateWorkspaceControls();
   updateSend();
   connect();

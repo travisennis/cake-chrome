@@ -65,6 +65,39 @@ printf '%s\n' '{"type":"message_delta","task_id":"t2","delta":"Waiting","id":"ms
 while :; do sleep 0.1; done
 `
 
+const sessionCake = `#!/bin/sh
+set -eu
+if [ "$1" = "sessions" ]; then
+  printf '%s\n' "$PWD" >> "$CAKE_CHROME_TEST_SESSION_CWD"
+  printf '%s\n' "$@" >> "$CAKE_CHROME_TEST_SESSION_ARGS"
+  printf '%s\n' '{"schema_version":1,"command":"sessions list","status":"ok","summary":{"count":2},"checks":[],"data":{"sessions":[{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","timestamp":"2026-12-10T18:00:00Z","first_prompt":"First prompt"},{"session_id":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","timestamp":"2026-12-09T18:00:00Z","first_prompt":"Second prompt"}]}}'
+  exit 0
+fi
+case " $* " in
+  *" replay "*)
+    printf '%s\n' "$PWD" >> "$CAKE_CHROME_TEST_REPLAY_CWD"
+    printf '%s\n' "$@" >> "$CAKE_CHROME_TEST_REPLAY_ARGS"
+    if [ -n "${CAKE_CHROME_TEST_REPLAY_DELAY:-}" ]; then
+      sleep "$CAKE_CHROME_TEST_REPLAY_DELAY"
+    fi
+    if [ -n "${CAKE_CHROME_TEST_REPLAY_FAIL:-}" ]; then
+      printf '%s\n' '{"type":"replay_error","kind":"corrupt","error":"bad transcript","exit_code":1}'
+      exit 1
+    fi
+    printf '%s\n' '{"type":"session_meta","session_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","working_directory":"'"$PWD"'"}'
+    printf '%s\n' '{"type":"prompt_context","role":"developer","content":"ignored"}'
+    printf '%s\n' '{"type":"task_start","task_id":"t1","session_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","model":"fake"}'
+    printf '%s\n' '{"type":"message","role":"user","content":"What is this?"}'
+    printf '%s\n' '{"type":"function_call","id":"call-1","call_id":"call-1","name":"Read","arguments":"{\"path\":\"README.md\"}"}'
+    printf '%s\n' '{"type":"function_call_output","call_id":"call-1","output":"# Readme"}'
+    printf '%s\n' '{"type":"message","role":"assistant","content":"An answer."}'
+    printf '%s\n' '{"type":"task_complete","task_id":"t1","session_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","subtype":"success","result":"An answer."}'
+    exit 0
+    ;;
+esac
+exit 3
+`
+
 func TestTurnStreamsAndReplays(t *testing.T) {
 	root := t.TempDir()
 	promptFile := filepath.Join(root, "prompt.txt")
@@ -275,6 +308,238 @@ func TestProjectMode(t *testing.T) {
 
 	cancel()
 	wait()
+}
+
+func TestSessionListAndReplay(t *testing.T) {
+	root := shortTempDir(t)
+	sessionCWD := filepath.Join(root, "session-cwd")
+	sessionArgs := filepath.Join(root, "session-args")
+	replayCWD := filepath.Join(root, "replay-cwd")
+	replayArgs := filepath.Join(root, "replay-args")
+	t.Setenv("CAKE_CHROME_TEST_SESSION_CWD", sessionCWD)
+	t.Setenv("CAKE_CHROME_TEST_SESSION_ARGS", sessionArgs)
+	t.Setenv("CAKE_CHROME_TEST_REPLAY_CWD", replayCWD)
+	t.Setenv("CAKE_CHROME_TEST_REPLAY_ARGS", replayArgs)
+	binary := writeCake(t, root, sessionCake)
+	workspace := filepath.Join(root, "project")
+	if err := os.MkdirAll(workspace, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	allowed, err := config.AddWorkspace(root, workspace, "project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	socket, wait := startDaemon(t, ctx, root, binary)
+	defer wait()
+	defer cancel()
+
+	conn := dial(t, socket)
+	defer conn.Close()
+	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(uint64(0))})
+	readServer(t, conn)
+
+	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "sessions", RequestID: "sessions-project", Workspace: allowed.Path})
+	projectList := readServer(t, conn)
+	if projectList.Type != "sessions" || projectList.Sessions == nil || len(*projectList.Sessions) != 2 {
+		t.Fatalf("unexpected project session list: %+v", projectList)
+	}
+	if projectList.Workspace != allowed.Path || projectList.Mode != "project" {
+		t.Fatalf("project session list context = %+v", projectList)
+	}
+	if (*projectList.Sessions)[0].SessionID == "" || (*projectList.Sessions)[0].FirstPrompt != "First prompt" {
+		t.Fatalf("session list entry = %+v", (*projectList.Sessions)[0])
+	}
+
+	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "sessions", RequestID: "sessions-page"})
+	pageList := readServer(t, conn)
+	if pageList.Type != "sessions" || pageList.Workspace != config.PageWorkspace(root) || pageList.Mode != "page" {
+		t.Fatalf("unexpected page session list: %+v", pageList)
+	}
+
+	cwdRaw, err := os.ReadFile(sessionCWD)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cwdLines := strings.Split(strings.TrimSpace(string(cwdRaw)), "\n")
+	pageWorkspace, err := filepath.EvalSymlinks(config.PageWorkspace(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cwdLines) != 2 || cwdLines[0] != allowed.Path || cwdLines[1] != pageWorkspace {
+		t.Fatalf("session list cwd = %q, want project then page workspace", cwdLines)
+	}
+	argsRaw, err := os.ReadFile(sessionArgs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(argsRaw), "sessions\nlist\n--json") {
+		t.Fatalf("session list args = %q", argsRaw)
+	}
+
+	sessionID := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	sendClient(t, conn, protocol.ClientMessage{
+		V:         1,
+		Type:      "replay",
+		RequestID: "replay-1",
+		Workspace: allowed.Path,
+		SessionID: sessionID,
+	})
+	var eventTypes []string
+	var started protocol.Event
+	for {
+		message := readServer(t, conn)
+		if message.Type == "error" {
+			t.Fatalf("replay error: %+v", message)
+		}
+		if message.Type != "event" || message.Event == nil {
+			continue
+		}
+		event := *message.Event
+		eventTypes = append(eventTypes, event.Type)
+		if event.Type == "session.replay.started" {
+			started = event
+		}
+		if event.Type == "session.replay.completed" || event.Type == "session.replay.failed" {
+			break
+		}
+	}
+	wantTypes := []string{
+		"session.replay.started",
+		"session.message",
+		"session.tool_call",
+		"session.tool_output",
+		"session.message",
+		"session.replay.completed",
+	}
+	if strings.Join(eventTypes, ",") != strings.Join(wantTypes, ",") {
+		t.Fatalf("replay event types = %v, want %v", eventTypes, wantTypes)
+	}
+	if started.SessionID != sessionID || started.Workspace != allowed.Path || started.Mode != "project" {
+		t.Fatalf("replay start = %+v", started)
+	}
+	if !strings.Contains(started.ResumeCommand, allowed.Path) || !strings.Contains(started.ResumeCommand, sessionID) {
+		t.Fatalf("replay resume command = %q", started.ResumeCommand)
+	}
+
+	replayRaw, err := os.ReadFile(replayArgs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(replayRaw), "--output-format\nstream-json\nreplay\n"+sessionID) {
+		t.Fatalf("replay args = %q", replayRaw)
+	}
+	if strings.Contains(string(replayRaw), "--no-project-config") {
+		t.Fatalf("replay must not use agent-run flags: %q", replayRaw)
+	}
+	replayCwdRaw, err := os.ReadFile(replayCWD)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(replayCwdRaw)); got != allowed.Path {
+		t.Fatalf("replay cwd = %q, want %q", got, allowed.Path)
+	}
+
+	replayConn := dial(t, socket)
+	defer replayConn.Close()
+	sendClient(t, replayConn, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(uint64(0))})
+	readServer(t, replayConn)
+	var replayed []string
+	for {
+		message := readServer(t, replayConn)
+		if message.Type != "event" || message.Event == nil {
+			continue
+		}
+		replayed = append(replayed, message.Event.Type)
+		if message.Event.Type == "session.replay.completed" {
+			break
+		}
+	}
+	if strings.Join(replayed, ",") != strings.Join(wantTypes, ",") {
+		t.Fatalf("replayed session history = %v, want %v", replayed, wantTypes)
+	}
+}
+
+func TestReplayRejectsUnlistedAndBusy(t *testing.T) {
+	root := shortTempDir(t)
+	t.Setenv("CAKE_CHROME_TEST_SESSION_CWD", filepath.Join(root, "session-cwd"))
+	t.Setenv("CAKE_CHROME_TEST_SESSION_ARGS", filepath.Join(root, "session-args"))
+	replayArgs := filepath.Join(root, "replay-args")
+	t.Setenv("CAKE_CHROME_TEST_REPLAY_CWD", filepath.Join(root, "replay-cwd"))
+	t.Setenv("CAKE_CHROME_TEST_REPLAY_ARGS", replayArgs)
+	t.Setenv("CAKE_CHROME_TEST_REPLAY_DELAY", "1")
+	binary := writeCake(t, root, sessionCake)
+	ctx, cancel := context.WithCancel(context.Background())
+	socket, wait := startDaemon(t, ctx, root, binary)
+	defer wait()
+	defer cancel()
+
+	conn := dial(t, socket)
+	defer conn.Close()
+	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(uint64(0))})
+	readServer(t, conn)
+
+	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "replay", RequestID: "replay-missing", SessionID: "cccccccc-cccc-4ccc-8ccc-cccccccccccc"})
+	missing := readServer(t, conn)
+	if missing.Type != "error" || missing.Code != "session_not_found" {
+		t.Fatalf("unknown session response = %+v", missing)
+	}
+	if _, err := os.Stat(replayArgs); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("replay started for an unlisted session: %v", err)
+	}
+
+	sessionID := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "replay", RequestID: "replay-busy", SessionID: sessionID})
+	started := readServer(t, conn)
+	if started.Type != "event" || started.Event == nil || started.Event.Type != "session.replay.started" {
+		t.Fatalf("replay start = %+v", started)
+	}
+	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "prompt", RequestID: "req-during-replay", Prompt: "Do not start."})
+	busy := readServer(t, conn)
+	if busy.Type != "error" || busy.Code != "busy" {
+		t.Fatalf("prompt during replay = %+v", busy)
+	}
+	for {
+		message := readServer(t, conn)
+		if message.Type == "event" && message.Event != nil && message.Event.Type == "session.replay.completed" {
+			break
+		}
+	}
+}
+
+func TestReplayFailureIsReported(t *testing.T) {
+	root := shortTempDir(t)
+	t.Setenv("CAKE_CHROME_TEST_SESSION_CWD", filepath.Join(root, "session-cwd"))
+	t.Setenv("CAKE_CHROME_TEST_SESSION_ARGS", filepath.Join(root, "session-args"))
+	t.Setenv("CAKE_CHROME_TEST_REPLAY_CWD", filepath.Join(root, "replay-cwd"))
+	t.Setenv("CAKE_CHROME_TEST_REPLAY_ARGS", filepath.Join(root, "replay-args"))
+	t.Setenv("CAKE_CHROME_TEST_REPLAY_FAIL", "1")
+	binary := writeCake(t, root, sessionCake)
+	ctx, cancel := context.WithCancel(context.Background())
+	socket, wait := startDaemon(t, ctx, root, binary)
+	defer wait()
+	defer cancel()
+
+	conn := dial(t, socket)
+	defer conn.Close()
+	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(uint64(0))})
+	readServer(t, conn)
+	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "replay", RequestID: "replay-fail", SessionID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"})
+	var failed *protocol.Event
+	for {
+		message := readServer(t, conn)
+		if message.Type != "event" || message.Event == nil {
+			continue
+		}
+		if message.Event.Type == "session.replay.failed" {
+			copy := *message.Event
+			failed = &copy
+			break
+		}
+	}
+	if failed == nil || !strings.Contains(failed.Error, "bad transcript") {
+		t.Fatalf("replay failure = %+v", failed)
+	}
 }
 
 func TestProjectModeRequiresApprovalHook(t *testing.T) {

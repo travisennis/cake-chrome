@@ -16,6 +16,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/travisennis/cake-chrome/host/internal/approval"
 	"github.com/travisennis/cake-chrome/host/internal/protocol"
@@ -60,38 +61,63 @@ type Result struct {
 }
 
 type cakeRecord struct {
-	Type            string   `json:"type"`
-	SessionID       string   `json:"session_id"`
-	TaskID          string   `json:"task_id"`
-	Model           string   `json:"model"`
-	ModelConfig     string   `json:"model_config"`
-	Role            string   `json:"role"`
-	Content         string   `json:"content"`
-	ID              *string  `json:"id"`
-	Delta           string   `json:"delta"`
-	CallID          string   `json:"call_id"`
-	Name            string   `json:"name"`
-	Arguments       string   `json:"arguments"`
-	Output          string   `json:"output"`
-	Usage           *usage   `json:"usage"`
-	Turn            uint32   `json:"turn"`
-	ContextWindow   *uint64  `json:"context_window"`
-	RemainingTokens *uint64  `json:"remaining_context_tokens"`
-	Purpose         string   `json:"purpose"`
-	Subtype         string   `json:"subtype"`
-	IsError         bool     `json:"is_error"`
-	Result          string   `json:"result"`
-	Error           string   `json:"error"`
-	DurationMS      uint64   `json:"duration_ms"`
-	TurnCount       uint32   `json:"turn_count"`
-	ToolCallCount   uint32   `json:"tool_call_count"`
-	PermissionDeny  []string `json:"permission_denials"`
+	Type            string      `json:"type"`
+	SessionID       string      `json:"session_id"`
+	TaskID          string      `json:"task_id"`
+	Model           string      `json:"model"`
+	ModelConfig     string      `json:"model_config"`
+	Role            string      `json:"role"`
+	Content         contentText `json:"content"`
+	ID              *string     `json:"id"`
+	Delta           string      `json:"delta"`
+	CallID          string      `json:"call_id"`
+	Name            string      `json:"name"`
+	Arguments       string      `json:"arguments"`
+	Output          string      `json:"output"`
+	Usage           *usage      `json:"usage"`
+	Turn            uint32      `json:"turn"`
+	ContextWindow   *uint64     `json:"context_window"`
+	RemainingTokens *uint64     `json:"remaining_context_tokens"`
+	Purpose         string      `json:"purpose"`
+	Subtype         string      `json:"subtype"`
+	IsError         bool        `json:"is_error"`
+	Result          string      `json:"result"`
+	Error           string      `json:"error"`
+	DurationMS      uint64      `json:"duration_ms"`
+	TurnCount       uint32      `json:"turn_count"`
+	ToolCallCount   uint32      `json:"tool_call_count"`
+	PermissionDeny  []string    `json:"permission_denials"`
 }
 
 type usage struct {
 	InputTokens  uint64 `json:"input_tokens"`
 	OutputTokens uint64 `json:"output_tokens"`
 	TotalTokens  uint64 `json:"total_tokens"`
+}
+
+// contentText accepts both a plain string and the structured content array that
+// session records use for richer messages. Only text parts are retained.
+type contentText string
+
+func (c *contentText) UnmarshalJSON(data []byte) error {
+	var text string
+	if err := json.Unmarshal(data, &text); err == nil {
+		*c = contentText(text)
+		return nil
+	}
+	var parts []struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(data, &parts); err != nil {
+		*c = ""
+		return nil
+	}
+	var builder strings.Builder
+	for _, part := range parts {
+		builder.WriteString(part.Text)
+	}
+	*c = contentText(builder.String())
+	return nil
 }
 
 func Start(ctx context.Context, opts Options, page *protocol.Page, prompt string) (*Turn, error) {
@@ -275,7 +301,7 @@ func (t *Turn) event(record cakeRecord) (protocol.Event, bool) {
 			Type:   "assistant.message",
 			TurnID: t.opts.TurnID,
 			ItemID: record.ID,
-			Text:   record.Content,
+			Text:   string(record.Content),
 		}, true
 	case "message_aborted":
 		return protocol.Event{
@@ -327,7 +353,7 @@ func (t *Turn) event(record cakeRecord) (protocol.Event, bool) {
 			IsError:           isError,
 			Result:            record.Result,
 			Error:             record.Error,
-			ResumeCommand:     resumeCommand(t.opts.Workspace, record.SessionID),
+			ResumeCommand:     ResumeCommand(t.opts.Workspace, record.SessionID),
 			DurationMS:        record.DurationMS,
 			TurnCount:         record.TurnCount,
 			ToolCallCount:     record.ToolCallCount,
@@ -338,7 +364,7 @@ func (t *Turn) event(record cakeRecord) (protocol.Event, bool) {
 	}
 }
 
-func resumeCommand(workspace, sessionID string) string {
+func ResumeCommand(workspace, sessionID string) string {
 	if workspace == "" || sessionID == "" {
 		return ""
 	}
@@ -350,10 +376,18 @@ func shellQuote(value string) string {
 }
 
 func truncate(value string, limit int) string {
+	const suffix = "\n[truncated]"
 	if len(value) <= limit {
 		return value
 	}
-	return value[:limit] + "\n[truncated]"
+	if limit <= len(suffix) {
+		return value[:limit]
+	}
+	cut := limit - len(suffix)
+	for cut > 0 && !utf8.RuneStart(value[cut]) {
+		cut--
+	}
+	return value[:cut] + suffix
 }
 
 type tailBuffer struct {

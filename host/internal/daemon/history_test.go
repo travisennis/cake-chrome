@@ -298,6 +298,86 @@ func TestHistoryRecoversInterruptedTurn(t *testing.T) {
 	}
 }
 
+func TestHistoryRecoversInterruptedReplay(t *testing.T) {
+	tests := []struct {
+		name    string
+		events  []protocol.Event
+		recover bool
+	}{
+		{
+			name: "open replay",
+			events: []protocol.Event{
+				{Type: "session.replay.started", SessionID: "session-1"},
+				{Type: "session.message", SessionID: "session-1", Role: "user", Text: "question"},
+			},
+			recover: true,
+		},
+		{
+			name: "open replay after its start was trimmed",
+			events: []protocol.Event{
+				{Type: "session.message", SessionID: "session-1", Role: "assistant", Text: "partial"},
+				{Type: "session.tool_output", SessionID: "session-1", CallID: "call-1", Output: "tail"},
+			},
+			recover: true,
+		},
+		{
+			name: "open replay after a completed turn",
+			events: []protocol.Event{
+				{Type: "turn.accepted", TurnID: "turn-1"},
+				{Type: "turn.completed", TurnID: "turn-1", Subtype: "success"},
+				{Type: "session.replay.started", SessionID: "session-1"},
+				{Type: "session.message", SessionID: "session-1", Role: "user", Text: "question"},
+			},
+			recover: true,
+		},
+		{
+			name: "completed replay",
+			events: []protocol.Event{
+				{Type: "session.replay.started", SessionID: "session-1"},
+				{Type: "session.message", SessionID: "session-1", Role: "assistant", Text: "answer"},
+				{Type: "session.replay.completed", SessionID: "session-1"},
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			var messages []protocol.ServerMessage
+			for index, event := range test.events {
+				messages = append(messages, protocol.EventMessage(uint64(index+1), event))
+			}
+			if _, err := writeHistory(config.HistoryPath(root), messages); err != nil {
+				t.Fatal(err)
+			}
+			store, history, latest, err := openHistoryStore(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = store.close() }()
+			hub := newHub("test", store, history, latest)
+			hub.recoverInterruptedTurn()
+			expected := uint64(len(test.events))
+			if test.recover {
+				expected++
+			}
+			if hub.nextSeq != expected {
+				t.Fatalf("latest sequence = %d, want %d", hub.nextSeq, expected)
+			}
+			last := hub.history[len(hub.history)-1]
+			if test.recover {
+				if last.Event.Type != "session.replay.failed" || last.Event.SessionID != "session-1" {
+					t.Fatalf("recovery event = %+v", last.Event)
+				}
+				if !strings.Contains(last.Event.Error, "restarted") {
+					t.Fatalf("recovery error is not actionable: %q", last.Event.Error)
+				}
+			} else if last.Event.Type != "session.replay.completed" {
+				t.Fatalf("completed replay history was changed: %+v", last.Event)
+			}
+		})
+	}
+}
+
 func TestHistoryResetsAheadSequence(t *testing.T) {
 	root := t.TempDir()
 	store, history, latest, err := openHistoryStore(root)
