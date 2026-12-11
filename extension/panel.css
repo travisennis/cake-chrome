@@ -90,24 +90,63 @@ button.icon-button {
   font-size: 12px;
 }
 
-.workspace-controls {
+button.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.topbar-primary,
+.topbar-actions,
+.workspace-bar {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
+  gap: 0.4rem;
+}
+
+.topbar-primary {
+  justify-content: space-between;
+}
+
+.topbar-actions {
+  flex-wrap: wrap;
   justify-content: flex-end;
-  gap: 0.35rem;
+}
+
+.workspace-bar {
+  flex-wrap: wrap;
   min-width: 0;
 }
 
 #workspace {
-  min-width: 0;
-  max-width: min(20rem, 55vw);
+  flex: 1;
+  min-width: 8rem;
   overflow: hidden;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--bg);
   padding: 0.42rem 0.5rem;
   text-overflow: ellipsis;
+}
+
+.mode-badge {
+  flex: none;
+  border-radius: 999px;
+  background: var(--tool);
+  color: var(--muted);
+  padding: 0.12rem 0.5rem;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.mode-badge[data-mode="project"] {
+  background: color-mix(in srgb, var(--accent) 12%, var(--tool));
+  color: var(--accent);
+}
+
+.workspace-note {
+  overflow-wrap: anywhere;
 }
 
 .session-controls {
@@ -244,9 +283,8 @@ button.icon-button {
   top: 0;
   z-index: 2;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
+  flex-direction: column;
+  gap: 0.5rem;
   padding: 0.65rem 0.85rem;
   border-bottom: 1px solid var(--line);
   background: color-mix(in srgb, var(--bg) 88%, transparent);
@@ -344,6 +382,30 @@ h2 {
   padding: 0.55rem 0.65rem;
   font-size: 12px;
   white-space: pre-wrap;
+}
+
+.history-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  border: 1px solid color-mix(in srgb, var(--accent) 38%, var(--line));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--accent) 6%, var(--panel));
+  padding: 0.7rem;
+}
+
+.history-banner[hidden] {
+  display: none;
+}
+
+.history-title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.history-title span {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
 .button-row {
@@ -480,6 +542,26 @@ summary {
   padding: 1rem;
   text-align: center;
   font-size: 12px;
+}
+
+.session-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  border-top: 1px solid var(--line);
+  padding-top: 0.45rem;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.session-footer-meta {
+  overflow-wrap: anywhere;
+}
+
+.session-footer .session-copy {
+  padding: 0.15rem 0.35rem;
+  font-size: 11px;
 }
 
 .message {
@@ -744,6 +826,11 @@ summary {
 .hint {
   margin-top: 0.35rem;
   font-size: 11px;
+}
+
+body.view-history .page-card,
+body.view-history .composer {
+  display: none;
 }
 
 .visually-hidden {

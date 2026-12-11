@@ -9,8 +9,9 @@ toolbar action, attaches the page, asks a real question, starts a second turn,
 and clicks **Stop**. It then selects a fake project workspace and checks that
 the approval card appears, **Allow once** is sent, and the project turn
 completes. It verifies the fixture phrase, the Markdown-rendered assistant body,
-the resume command, `Stopped.`, `Allowed once`, and that the smoke daemon has
-no active Cake child afterward. The Markdown renderer's escaping and URL rules
+a copyable session footer, New session, `Stopped.`, `Allowed once`, a read-only
+history view, workspace persistence across a panel reload, and that the smoke
+daemon has no active Cake child afterward. The Markdown renderer's escaping and URL rules
 also have dependency-free unit tests in `scripts/markdown.test.mjs`, run by
 `just ci`.
 
@@ -54,7 +55,7 @@ cake-chrome-host approval install
 cake-chrome-host workspace add /path/to/project --name project
 ```
 
-Click **Refresh** in the **Workspace** card if the panel is already open. Project
+Click **Refresh** in the header workspace row if the panel is already open. Project
 mode runs Cake in that directory without the page-mode restrictions; Cake's
 normal trust decision, configured sandbox, tools, and project configuration
 apply. Each tool call opens an approval card showing the tool name, call id, and
@@ -64,7 +65,7 @@ also deny outstanding approvals. Project prompts are rejected with
 `approval_unavailable` before Cake starts when the tagged hook is missing,
 unreadable, or points at another host binary. `cake-chrome-host approval status`
 checks the installed hook; `cake-chrome-host doctor` warns when it is missing or
-stale. Select **Page only — no tools** to return to the page-first default.
+stale. Select **Page only** to return to the page-first default.
 
 ## Chrome for Testing
 

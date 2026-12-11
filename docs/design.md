@@ -22,8 +22,9 @@ side panel ──connectNative──▶ native shim ──0600 Unix socket──
                                                                     └── cake
 ```
 
-- **Side panel** owns the UI and the last rendered sequence. It reconnects with
-  `last_seq`; it never runs Cake.
+- **Side panel** owns the UI, the last rendered sequence, and a persisted view
+  start. It reconnects with `last_seq`; a fresh panel asks for replay from the
+  view start. It never runs Cake.
 - **Native shim** is short-lived. Chrome starts it with the extension origin
   as its only argument. It ensures the daemon is running, relays native frames
   to the socket, and chunks host messages above Chrome's 1 MiB outbound limit.
@@ -121,8 +122,10 @@ cake-chrome-host workspace remove ~/Projects/example
 ```
 
 The extension asks for the list with the `workspaces` request and shows a
-**Page only — no tools** default plus the allowed projects. The default remains
-page-first. A prompt may carry the path of one listed workspace; the daemon
+header selector with a **Page only** default plus the allowed projects by
+display name; the full path is available from the option title. A mode badge
+reports page-only or project/tools-on. The default remains page-first. A prompt
+may carry the path of one listed workspace; the daemon
 canonicalizes and rechecks it against the allowlist on every prompt and rejects
 anything else with `workspace_not_allowed`. The extension cannot add, remove,
 or choose an arbitrary directory.
@@ -148,13 +151,13 @@ child cwd, parses `data.sessions`, and sends at most 100 entries with each
 `first_prompt` bounded to 500 characters. An empty workspace value lists the
 host's private page workspace. The response is not sequenced.
 
-The extension can load only an id from that list. The daemon resolves the same
+The extension can view only an id from that list. The daemon resolves the same
 workspace again, repeats the list check, and rejects an unlisted id with
-`session_not_found` or a missing Cake list with `sessions_unavailable`. Loading
+`session_not_found` or a missing Cake list with `sessions_unavailable`. Viewing
 is serialized with turns: a prompt or replay during an active operation is
 rejected with `busy`.
 
-A load runs Cake's read-only replay, never a model:
+A view runs Cake's read-only replay, never a model:
 
 ```sh
 cake --output-format stream-json replay <uuid>
@@ -170,9 +173,21 @@ same bounded history as turn events; a reconnecting panel deduplicates by
 `seq`, and a daemon restart closes an unfinished hydration with
 `session.replay.failed` just as it closes an unfinished turn.
 
-The completed load displays `cd '<workspace>' && cake --resume '<uuid>'`.
-Loading is a read-only view: a later prompt in the panel starts a new Cake
-session, so the terminal command is the way to continue the selected session.
+The completed view displays `cd '<workspace>' && cake --resume '<uuid>'` in a
+read-only banner. History mode hides the composer and page controls and disables
+sends; a later prompt requires **New session**, which starts a new Cake session.
+The terminal command is the way to continue the selected session.
+
+The panel keeps three view states: `compose`, `live`, and `history`. **New
+session**, a workspace change, and starting a saved-session view set
+`viewStartSeq` to the latest rendered sequence, clear the transcript and
+turn/replay state, and leave the workspace and attached page in place. `viewStartSeq` is stored in `chrome.storage.local`;
+`lastSeq` remains in memory for reconnects. A fresh panel sends `viewStartSeq` in
+`hello`, so it rebuilds only the current view; after the first hello it
+reconnects with `lastSeq`. A host `reset` moves both cursors to `oldest_seq - 1`.
+A completed turn ends with a compact footer containing the elapsed time, short
+session id, and a copyable resume command instead of a command message in the
+transcript.
 
 ## Tool approvals
 

@@ -8,33 +8,47 @@
   </head>
   <body>
     <header class="topbar">
-      <div class="brand">
-        <span class="mark" aria-hidden="true">C</span>
-        <span class="title">Cake</span>
-        <span id="status" class="status" data-state="offline">Offline</span>
+      <div class="topbar-primary">
+        <div class="brand">
+          <span class="mark" aria-hidden="true">C</span>
+          <span class="title">Cake</span>
+          <span id="status" class="status" data-state="offline">Offline</span>
+        </div>
+        <div class="topbar-actions">
+          <button id="new-session" class="primary" type="button" title="Clear the panel and start a new session">
+            New session
+          </button>
+          <button id="reconnect" class="icon-button" type="button" title="Reconnect to the local host">
+            Reconnect
+          </button>
+        </div>
       </div>
-      <button id="reconnect" class="icon-button" type="button" title="Reconnect to the local host">
-        Reconnect
-      </button>
+      <div class="workspace-bar">
+        <label class="visually-hidden" for="workspace">Workspace</label>
+        <select id="workspace" aria-label="Workspace">
+          <option value="">Page only</option>
+        </select>
+        <span id="workspace-mode" class="mode-badge" data-mode="page">Page only</span>
+        <button id="refresh-workspaces" class="quiet" type="button" title="Reload the host allowlist">
+          Refresh
+        </button>
+      </div>
+      <p id="workspace-note" class="muted workspace-note" hidden></p>
     </header>
 
     <main>
       <div id="error" class="error" role="alert" hidden></div>
 
-      <section class="card workspace-card" aria-labelledby="workspace-heading">
-        <div class="card-row">
-          <div>
-            <h2 id="workspace-heading">Workspace</h2>
-            <p id="workspace-note" class="muted">Page-only mode: no tools.</p>
-          </div>
-          <div class="workspace-controls">
-            <select id="workspace" aria-label="Workspace">
-              <option value="">Page only — no tools</option>
-            </select>
-            <button id="refresh-workspaces" class="quiet" type="button" title="Reload the host allowlist">
-              Refresh
-            </button>
-          </div>
+      <section id="history-banner" class="history-banner" hidden aria-live="polite">
+        <div>
+          <p class="history-title">
+            Viewing saved session <span id="history-session"></span> — read-only.
+          </p>
+          <p class="muted">Start a new session to ask Cake. This view cannot send prompts.</p>
+        </div>
+        <div class="button-row">
+          <button id="history-copy" class="quiet" type="button" disabled>Copy resume command</button>
+          <button id="history-new" class="primary" type="button">Start new session</button>
         </div>
       </section>
 
@@ -66,7 +80,7 @@
           <select id="sessions" aria-label="Sessions for the selected workspace" disabled>
             <option value="">No sessions loaded</option>
           </select>
-          <button id="load-session" type="button" disabled>Load</button>
+          <button id="load-session" type="button" disabled title="View this saved session read-only">View</button>
         </div>
       </section>
 

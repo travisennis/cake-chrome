@@ -11,8 +11,14 @@ const ui = {
   reconnect: document.getElementById("reconnect"),
   error: document.getElementById("error"),
   workspace: document.getElementById("workspace"),
+  workspaceMode: document.getElementById("workspace-mode"),
   workspaceNote: document.getElementById("workspace-note"),
   refreshWorkspaces: document.getElementById("refresh-workspaces"),
+  newSession: document.getElementById("new-session"),
+  historyBanner: document.getElementById("history-banner"),
+  historySession: document.getElementById("history-session"),
+  historyCopy: document.getElementById("history-copy"),
+  historyNew: document.getElementById("history-new"),
   diagnosticsNote: document.getElementById("diagnostics-note"),
   refreshDiagnostics: document.getElementById("refresh-diagnostics"),
   diagnosticsSummary: document.getElementById("diagnostics-summary"),
@@ -38,6 +44,10 @@ const ui = {
 
 let port = null;
 let lastSeq = 0;
+let viewStartSeq = 0;
+let viewStartInitialized = false;
+let attachedOnce = false;
+let viewMode = "compose";
 let hadHello = false;
 let reconnectTimer = null;
 let currentRequest = null;
@@ -98,12 +108,18 @@ function setBusy(next) {
 }
 
 function updateSend() {
-  ui.send.disabled = busy || replaying || !hadHello || !ui.prompt.value.trim();
+  ui.send.disabled =
+    busy || replaying || viewMode === "history" || !hadHello || !ui.prompt.value.trim();
 }
 
 function updateWorkspaceControls() {
   ui.workspace.disabled = busy || replaying || !hadHello;
-  ui.refreshWorkspaces.disabled = replaying || !hadHello;
+  ui.refreshWorkspaces.disabled = busy || replaying || !hadHello;
+  updateNewSession();
+}
+
+function updateNewSession() {
+  ui.newSession.disabled = busy || replaying || !hadHello;
 }
 
 function setReplaying(next) {
@@ -114,19 +130,68 @@ function setReplaying(next) {
   updateSessionsNote();
   updateDiagnosticsControls();
   updateDiagnosticsNote();
+  updateHistoryBanner();
 }
 
 function saveWorkspaceSelection() {
-  chrome.storage.session.set({workspace: selectedWorkspace}).catch(() => {});
+  chrome.storage.local.set({workspace: selectedWorkspace}).catch(() => {});
 }
 
 async function loadWorkspaceSelection() {
   try {
-    const stored = await chrome.storage.session.get("workspace");
-    selectedWorkspace = String(stored?.workspace || "");
+    const stored = await chrome.storage.local.get("workspace");
+    if (stored && stored.workspace !== undefined) {
+      selectedWorkspace = String(stored.workspace || "");
+      return;
+    }
+  } catch {
+    selectedWorkspace = "";
+    return;
+  }
+  try {
+    const legacy = await chrome.storage.session.get("workspace");
+    selectedWorkspace = String(legacy?.workspace || "");
+    if (selectedWorkspace) {
+      await chrome.storage.local.set({workspace: selectedWorkspace});
+    }
+    await chrome.storage.session.remove("workspace");
   } catch {
     selectedWorkspace = "";
   }
+}
+
+function saveViewStartSeq() {
+  chrome.storage.local.set({viewStartSeq}).catch(() => {});
+}
+
+async function loadViewStartSeq() {
+  try {
+    const stored = await chrome.storage.local.get("viewStartSeq");
+    if (Number.isInteger(stored?.viewStartSeq) && stored.viewStartSeq >= 0) {
+      viewStartSeq = stored.viewStartSeq;
+      lastSeq = viewStartSeq;
+      viewStartInitialized = true;
+      return;
+    }
+  } catch {
+    // Fall through to the legacy session cursor.
+  }
+  try {
+    const legacy = await chrome.storage.session.get("lastSeq");
+    if (legacy && Object.prototype.hasOwnProperty.call(legacy, "lastSeq")) {
+      viewStartSeq = Math.max(0, Number(legacy.lastSeq) || 0);
+      lastSeq = viewStartSeq;
+      viewStartInitialized = true;
+      await chrome.storage.local.set({viewStartSeq});
+      await chrome.storage.session.remove("lastSeq");
+      return;
+    }
+  } catch {
+    // A missing legacy cursor starts a fresh view.
+  }
+  viewStartSeq = 0;
+  lastSeq = 0;
+  viewStartInitialized = false;
 }
 
 function requestWorkspaces() {
@@ -154,12 +219,12 @@ function renderWorkspaces() {
   ui.workspace.replaceChildren();
   const pageOnly = document.createElement("option");
   pageOnly.value = "";
-  pageOnly.textContent = "Page only — no tools";
+  pageOnly.textContent = "Page only";
   ui.workspace.append(pageOnly);
   for (const workspace of workspaces) {
     const option = document.createElement("option");
     option.value = workspace.path;
-    option.textContent = `${workspace.name} — ${workspace.path}`;
+    option.textContent = workspace.name;
     option.title = workspace.path;
     ui.workspace.append(option);
   }
@@ -168,24 +233,103 @@ function renderWorkspaces() {
     : "";
   ui.workspace.value = selectedWorkspace;
   saveWorkspaceSelection();
-  renderWorkspaceNote();
+  renderWorkspaceMode();
   if (previous !== selectedWorkspace) {
     resetSessions();
+    beginNewView({focus: false});
   }
   requestSessions();
   requestDiagnostics();
 }
 
-function renderWorkspaceNote() {
+function renderWorkspaceMode() {
   const selected = workspaces.find((workspace) => workspace.path === selectedWorkspace);
+  ui.workspaceMode.textContent = selected ? "Project · tools on" : "Page only";
+  ui.workspaceMode.dataset.mode = selected ? "project" : "page";
+  ui.workspaceMode.title = selected
+    ? selected.path
+    : "Page-only mode: no tools or project configuration.";
+  renderWorkspaceNote();
+  updateEmptyState();
+}
+
+function renderWorkspaceNote() {
   if (!workspaces.length) {
+    ui.workspaceNote.hidden = false;
     ui.workspaceNote.textContent =
-      "Page-only mode. Add a project with: cake-chrome-host workspace add <path>";
-  } else if (selected) {
-    ui.workspaceNote.textContent =
-      "Project mode: Cake's normal trust, sandbox, and tools apply.";
+      "No project workspaces. Add one with: cake-chrome-host workspace add <path>";
+    return;
+  }
+  ui.workspaceNote.hidden = true;
+  ui.workspaceNote.textContent = "";
+}
+
+function emptyStateText() {
+  const selected = workspaces.find((workspace) => workspace.path === selectedWorkspace);
+  if (selected) {
+    return `New project session in ${selected.name}. Ask Cake anything; tool use needs approval.`;
+  }
+  return "Page-only session. Attach this page for context, then ask Cake.";
+}
+
+function updateEmptyState() {
+  const empty = ui.transcript.querySelector(".empty");
+  if (empty) {
+    empty.textContent = emptyStateText();
+  }
+}
+
+function updateHistoryBanner() {
+  const history = viewMode === "history";
+  ui.historyBanner.hidden = !history;
+  if (!history) {
+    return;
+  }
+  ui.historySession.textContent = replaySession ? shortSession(replaySession) : "";
+  ui.historySession.title = replaySession;
+  const command = replayResumeCommand;
+  ui.historyCopy.disabled = !command;
+  if (command) {
+    ui.historyCopy.dataset.resumeCommand = command;
+    ui.historyCopy.title = command;
   } else {
-    ui.workspaceNote.textContent = "Page-only mode: no tools or project configuration.";
+    delete ui.historyCopy.dataset.resumeCommand;
+    ui.historyCopy.title = "Loading the saved session…";
+  }
+}
+
+function setViewMode(next) {
+  viewMode = next === "live" ? "live" : next === "history" ? "history" : "compose";
+  document.body.classList.toggle("view-history", viewMode === "history");
+  updateHistoryBanner();
+  updateSend();
+  updateNewSession();
+}
+
+function beginNewView({focus = true} = {}) {
+  clearApprovals();
+  clearError();
+  clearTranscript(emptyStateText());
+  ui.usage.textContent = "";
+  currentTurn = null;
+  currentRequest = null;
+  replayRequest = null;
+  replaySession = "";
+  replayResumeCommand = "";
+  assistantNode = null;
+  assistantItem = null;
+  assistantByItem.clear();
+  toolNodes.clear();
+  sawAssistantFinal = false;
+  currentWorkspace = selectedWorkspace;
+  viewStartSeq = Math.max(0, lastSeq);
+  viewStartInitialized = true;
+  saveViewStartSeq();
+  setReplaying(false);
+  setBusy(false);
+  setViewMode("compose");
+  if (focus) {
+    ui.prompt.focus();
   }
 }
 
@@ -223,7 +367,7 @@ function updateSessionsNote() {
   }
   const where = sessionsMode === "project" ? "this project" : "the page-only workspace";
   const noun = sessions.length === 1 ? "session" : "sessions";
-  ui.sessionsNote.textContent = `${formatNumber(sessions.length)} ${noun} in ${where}. Load is read-only; continue in terminal to resume.`;
+  ui.sessionsNote.textContent = `${formatNumber(sessions.length)} ${noun} in ${where}. View is read-only; continue in terminal to resume.`;
 }
 
 function updateDiagnosticsControls() {
@@ -566,19 +710,6 @@ function loadSelectedSession() {
   }
 }
 
-function saveSeq() {
-  chrome.storage.session.set({lastSeq}).catch(() => {});
-}
-
-async function loadSeq() {
-  try {
-    const stored = await chrome.storage.session.get("lastSeq");
-    lastSeq = Number(stored?.lastSeq) || 0;
-  } catch {
-    lastSeq = 0;
-  }
-}
-
 function connect() {
   if (reconnectTimer) {
     clearTimeout(reconnectTimer);
@@ -605,7 +736,11 @@ function connect() {
   port = next;
   port.onMessage.addListener(handleNativeMessage);
   port.onDisconnect.addListener(handleDisconnect);
-  post({v: PROTOCOL_VERSION, type: "hello", last_seq: lastSeq});
+  post({
+    v: PROTOCOL_VERSION,
+    type: "hello",
+    last_seq: attachedOnce ? lastSeq : viewStartSeq,
+  });
 }
 
 function post(message) {
@@ -698,6 +833,14 @@ function handleNativeMessage(message) {
   switch (message.type) {
     case "hello":
       hadHello = true;
+      attachedOnce = true;
+      if (!viewStartInitialized) {
+        const latest = Number(message.latest_seq);
+        viewStartSeq = Number.isInteger(latest) && latest >= 0 ? latest : lastSeq;
+        lastSeq = viewStartSeq;
+        viewStartInitialized = true;
+        saveViewStartSeq();
+      }
       clearError();
       setStatus("Connected", "connected");
       updateWorkspaceControls();
@@ -791,7 +934,6 @@ function handleNativeMessage(message) {
         return;
       }
       lastSeq = message.seq;
-      saveSeq();
       applyEvent(message.event);
       break;
     default:
@@ -800,8 +942,11 @@ function handleNativeMessage(message) {
 }
 
 function resetStream(message) {
+  const nextViewMode = viewMode === "history" ? "compose" : viewMode;
   lastSeq = Math.max(0, Number(message.oldest_seq || 0) - 1);
-  saveSeq();
+  viewStartSeq = lastSeq;
+  viewStartInitialized = true;
+  saveViewStartSeq();
   chunkBuffers.clear();
   clearApprovals();
   clearTranscript();
@@ -809,6 +954,7 @@ function resetStream(message) {
   replaySession = "";
   replayResumeCommand = "";
   setReplaying(false);
+  setViewMode(nextViewMode);
   addSystem("The host trimmed older events; showing the retained stream.");
   currentTurn = null;
   currentRequest = null;
@@ -1277,7 +1423,13 @@ function startSessionReplay(event) {
   sawAssistantFinal = false;
   ui.usage.textContent = "";
   clearApprovals();
+  // The event handler advances lastSeq before applying this event, so keep
+  // the replay-started event itself in the persisted view.
+  viewStartSeq = Math.max(0, lastSeq - 1);
+  viewStartInitialized = true;
+  saveViewStartSeq();
   clearTranscript();
+  setViewMode("history");
   const workspace = workspaces.find((item) => item.path === currentWorkspace);
   const where = event.mode === "project" ? workspace?.name || currentWorkspace : "the page-only workspace";
   addSystem(`Session ${shortSession(replaySession)} — ${where}`);
@@ -1306,26 +1458,25 @@ function completeSessionReplay(event) {
   if (event.resume_command) {
     replayResumeCommand = String(event.resume_command);
   }
+  if (!replayResumeCommand && replaySession) {
+    replayResumeCommand = fallbackResumeCommand(replaySession);
+  }
   setReplaying(false);
   setStatus("Connected", "connected");
-  addSystem("Session loaded.");
-  const command = replayResumeCommand || fallbackResumeCommand(replaySession);
-  if (command) {
-    addSystem(`Continue in terminal: ${command}`);
-  }
   if (!sessionsLoaded) {
     requestSessions();
   }
 }
 
 function failSessionReplay(event) {
+  replaySession = "";
+  replayResumeCommand = "";
   setReplaying(false);
+  setViewMode("compose");
   setStatus("Connected", "connected");
   const message = String(event.error || "cake replay failed.");
   showError(`Could not load the session: ${message}`);
   addSystem(`Could not load the session: ${message}`);
-  replaySession = "";
-  replayResumeCommand = "";
   if (!sessionsLoaded) {
     requestSessions();
   }
@@ -1336,26 +1487,28 @@ function completeTurn(event) {
   setBusy(false);
   setStatus("Connected", "connected");
   const interrupted = event.subtype === "interrupted" || event.error === "stopped by user";
+  const elapsed = Number.isFinite(event.duration_ms)
+    ? ` in ${(event.duration_ms / 1000).toFixed(1)}s`
+    : "";
+  let footerLabel = "Done";
   if (interrupted) {
+    footerLabel = "Stopped";
     addSystem("Stopped.");
   } else if (event.is_error) {
+    footerLabel = "Failed";
     showError(event.error || `Cake finished with ${event.subtype || "an error"}.`);
     addSystem(`Cake finished with ${event.subtype || "an error"}.`);
-  } else {
-    if (!sawAssistantFinal && event.result) {
-      finalMessage({text: event.result, item_id: null});
-    }
-    const elapsed = Number.isFinite(event.duration_ms)
-      ? ` in ${(event.duration_ms / 1000).toFixed(1)}s`
-      : "";
-    addSystem(`Done${elapsed}.`);
-  }
-  if (event.session_id) {
-    const command = event.resume_command || fallbackResumeCommand(event.session_id);
-    addSystem(`Continue in terminal: ${command}`);
+  } else if (!sawAssistantFinal && event.result) {
+    finalMessage({text: event.result, item_id: null});
   }
   if (Array.isArray(event.permission_denials) && event.permission_denials.length) {
     addSystem(`Permission denials: ${event.permission_denials.join(", ")}`);
+  }
+  if (event.session_id) {
+    const command = event.resume_command || fallbackResumeCommand(event.session_id);
+    addSessionFooter(footerLabel, elapsed, event.session_id, command);
+  } else {
+    addSystem(`${footerLabel}${elapsed}.`);
   }
   currentTurn = null;
   currentRequest = null;
@@ -1449,6 +1602,52 @@ function addSystem(text) {
   scrollToBottom();
 }
 
+function addSessionFooter(label, elapsed, sessionID, command) {
+  removeEmpty();
+  const footer = document.createElement("div");
+  footer.className = "session-footer";
+  footer.dataset.sessionId = sessionID;
+
+  const meta = document.createElement("span");
+  meta.className = "session-footer-meta";
+  meta.textContent = `${label}${elapsed} · Session ${shortSession(sessionID)}`;
+  meta.title = sessionID;
+  footer.append(meta);
+
+  if (command) {
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.className = "quiet session-copy";
+    copy.textContent = "Copy resume command";
+    copy.title = command;
+    copy.dataset.resumeCommand = command;
+    copy.addEventListener("click", () => copyText(command, copy));
+    footer.append(copy);
+  }
+  ui.transcript.append(footer);
+  scrollToBottom();
+}
+
+async function copyText(value, button) {
+  const text = String(value || "");
+  if (!text) {
+    return;
+  }
+  const label = button.textContent;
+  try {
+    await navigator.clipboard.writeText(text);
+    button.textContent = "Copied";
+    button.dataset.copied = "true";
+  } catch {
+    showError("Could not copy to the clipboard. Select the command manually instead.");
+    button.textContent = "Copy failed";
+  }
+  setTimeout(() => {
+    button.textContent = label;
+    delete button.dataset.copied;
+  }, 1500);
+}
+
 function removeEmpty() {
   const empty = ui.transcript.querySelector(".empty");
   if (empty) {
@@ -1456,13 +1655,15 @@ function removeEmpty() {
   }
 }
 
-function clearTranscript() {
+function clearTranscript(text = "") {
   markdownPending.clear();
   ui.transcript.replaceChildren();
-  const empty = document.createElement("div");
-  empty.className = "empty";
-  empty.textContent = "Attach a page, ask a question, and Cake's answer will appear here.";
-  ui.transcript.append(empty);
+  if (text) {
+    const empty = document.createElement("div");
+    empty.className = "empty";
+    empty.textContent = text;
+    ui.transcript.append(empty);
+  }
   scrollToBottom();
 }
 
@@ -1553,13 +1754,15 @@ function detachPage() {
 
 function sendPrompt() {
   const prompt = ui.prompt.value.trim();
-  if (!prompt || busy || replaying || !hadHello) {
+  if (!prompt || busy || replaying || viewMode === "history" || !hadHello) {
     return;
   }
   const requestId = crypto.randomUUID();
   replayRequest = null;
   replaySession = "";
   replayResumeCommand = "";
+  currentWorkspace = selectedWorkspace;
+  setViewMode("live");
   addMessage("user", "You", prompt);
   if (attachedPage) {
     addSystem(`Attached page: ${attachedPage.title || attachedPage.url}`);
@@ -1610,9 +1813,14 @@ function stopTurn() {
 }
 
 ui.workspace.addEventListener("change", () => {
+  if (busy || replaying) {
+    ui.workspace.value = selectedWorkspace;
+    return;
+  }
   selectedWorkspace = ui.workspace.value;
   saveWorkspaceSelection();
-  renderWorkspaceNote();
+  renderWorkspaceMode();
+  beginNewView();
   resetSessions();
   requestSessions();
   requestDiagnostics();
@@ -1625,6 +1833,9 @@ ui.loadSession.addEventListener("click", loadSelectedSession);
 ui.attach.addEventListener("click", attachCurrentPage);
 ui.detach.addEventListener("click", detachPage);
 ui.reconnect.addEventListener("click", connect);
+ui.newSession.addEventListener("click", () => beginNewView());
+ui.historyNew.addEventListener("click", () => beginNewView());
+ui.historyCopy.addEventListener("click", () => copyText(replayResumeCommand, ui.historyCopy));
 ui.send.addEventListener("click", sendPrompt);
 ui.stop.addEventListener("click", stopTurn);
 
@@ -1645,10 +1856,12 @@ document.addEventListener("keydown", (event) => {
 });
 
 async function init() {
-  await Promise.all([loadSeq(), loadWorkspaceSelection()]);
-  clearTranscript();
+  await Promise.all([loadViewStartSeq(), loadWorkspaceSelection()]);
+  clearTranscript(emptyStateText());
   resetSessions();
   resetDiagnostics();
+  renderWorkspaceMode();
+  setViewMode("compose");
   updateWorkspaceControls();
   updateSend();
   connect();

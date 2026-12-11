@@ -860,10 +860,49 @@ async function runSmoke() {
   }
   note("Markdown: assistant answer rendered");
 
-  const resume = await transcriptText();
-  if (!resume.includes("Continue in terminal:") || !resume.includes("cake --resume")) {
-    throw new Error("page answer did not include a resume command");
-  }
+  const footer = await waitFor("session footer", async () => {
+    const value = await evaluate(panelExpression(`
+      const footer = document.querySelector('.session-footer');
+      const copy = footer?.querySelector('.session-copy');
+      return footer && copy
+        ? {
+            text: footer.innerText,
+            command: copy.dataset.resumeCommand || '',
+            sessionId: footer.dataset.sessionId || '',
+          }
+        : null;
+    `));
+    if (value && value.text.includes("Done") && value.command.includes("cake --resume")) {
+      return value;
+    }
+    const error = await panelError();
+    if (error) {
+      throw new Error(`session footer failed: ${error}`);
+    }
+    return false;
+  }, 10_000);
+  note(`Session footer: ${oneLine(footer.text)}`);
+
+  await evaluate("document.getElementById('new-session').click()");
+  await waitFor("new session", async () => {
+    const state = await evaluate(panelExpression(`
+      return {
+        messages: document.querySelectorAll('#transcript .message').length,
+        footer: Boolean(document.querySelector('.session-footer')),
+        empty: document.querySelector('#transcript .empty')?.textContent || '',
+        focused: document.activeElement?.id === 'prompt',
+        historyHidden: document.getElementById('history-banner').hidden,
+      };
+    `));
+    return state.messages === 0 &&
+      !state.footer &&
+      state.empty.includes("Page-only session") &&
+      state.focused &&
+      state.historyHidden
+      ? state
+      : false;
+  }, 5_000);
+  note("New session: transcript cleared and prompt focused");
 
   await waitFor("send button for Stop test", async () => {
     return await evaluate(panelExpression(`
@@ -893,6 +932,102 @@ async function runSmoke() {
   note("Stop: Stopped.");
 
   const approvalCard = await runProjectApprovalSmoke(evaluate, statusText, transcriptText, panelError, project.project);
+
+  await waitFor("project session option", async () => {
+    const options = await evaluate(
+      "Array.from(document.querySelectorAll('#sessions option')).map((option) => option.value).filter(Boolean)",
+    );
+    return Array.isArray(options) && options.length ? options : false;
+  }, 10_000);
+  await evaluate(panelExpression(`
+    const select = document.getElementById('sessions');
+    select.value = '55555555-5555-5555-5555-555555555555';
+    select.dispatchEvent(new Event('change', {bubbles: true}));
+    document.getElementById('load-session').click();
+    return true;
+  `));
+  const history = await waitFor("read-only history", async () => {
+    const state = await evaluate(panelExpression(`
+      return {
+        banner: !document.getElementById('history-banner').hidden,
+        session: document.getElementById('history-session').textContent,
+        command: document.getElementById('history-copy').dataset.resumeCommand || '',
+        composer: getComputedStyle(document.querySelector('.composer')).display,
+        sendDisabled: document.getElementById('send').disabled,
+        transcript: document.getElementById('transcript').innerText,
+      };
+    `));
+    if (
+      state.banner &&
+      state.transcript.includes("Project approval allowed") &&
+      state.composer === "none" &&
+      state.sendDisabled &&
+      state.command.includes("cake --resume")
+    ) {
+      return state;
+    }
+    const error = await panelError();
+    if (error) {
+      throw new Error(`history view failed: ${error}`);
+    }
+    return false;
+  }, 20_000);
+  note(`History: read-only session ${history.session}`);
+  const historyCursor = await evaluate(
+    "chrome.storage.local.get('viewStartSeq').then((value) => Number.isInteger(value.viewStartSeq) ? value.viewStartSeq : -1)",
+  );
+
+  await evaluate("document.getElementById('history-new').click()");
+  await waitFor("new session after history", async () => {
+    const state = await evaluate(panelExpression(`
+      return {
+        banner: document.getElementById('history-banner').hidden,
+        messages: document.querySelectorAll('#transcript .message').length,
+        composer: getComputedStyle(document.querySelector('.composer')).display,
+        empty: document.querySelector('#transcript .empty')?.textContent || '',
+        focused: document.activeElement?.id === 'prompt',
+      };
+    `));
+    return state.banner &&
+      state.messages === 0 &&
+      state.composer !== "none" &&
+      state.empty.includes("New project session") &&
+      state.focused
+      ? state
+      : false;
+  }, 5_000);
+  note("History: new session restored the composer");
+  await waitFor("new view cursor", async () => {
+    const stored = await evaluate(
+      "chrome.storage.local.get('viewStartSeq').then((value) => Number.isInteger(value.viewStartSeq) ? value.viewStartSeq : -1)",
+    );
+    return Number.isInteger(stored) && stored > historyCursor ? stored : false;
+  }, 3_000);
+
+  await cdp.send("Page.reload", {}, sessionId);
+  const reloaded = await waitFor("panel reload", async () => {
+    try {
+      const state = await evaluate(panelExpression(`
+        return {
+          status: document.getElementById('status')?.textContent || '',
+          workspace: document.getElementById('workspace')?.value || '',
+          mode: document.getElementById('workspace-mode')?.textContent || '',
+          messages: document.querySelectorAll('#transcript .message').length,
+          empty: document.querySelector('#transcript .empty')?.textContent || '',
+        };
+      `));
+      return state.status === "Connected" && state.workspace === project.project ? state : false;
+    } catch {
+      return false;
+    }
+  }, 30_000);
+  if (reloaded.workspace !== project.project) {
+    throw new Error(`workspace did not survive panel reload: ${reloaded.workspace || "(empty)"}`);
+  }
+  if (reloaded.messages !== 0) {
+    throw new Error(`new-session transcript replayed after panel reload: ${reloaded.messages} messages`);
+  }
+  note(`Panel reload: workspace ${reloaded.mode}, empty new session retained`);
 
   const hostPid = Number(readFileSync(join(stateDir, "host.pid"), "utf8").trim());
   if (!Number.isInteger(hostPid) || !isAlive(hostPid)) {

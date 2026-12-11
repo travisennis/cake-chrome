@@ -42,12 +42,13 @@ host-managed page workspace with no tools; project mode can select only a
 directory from the host's allowlist.
 
 The **Sessions** card lists recent sessions for the selected workspace using
-`cake sessions list --json`. **Load** runs the read-only
+`cake sessions list --json`. **View** runs the read-only
 `cake --output-format stream-json replay <uuid>` and renders the stored user and
 assistant messages and tool calls. It never resumes the session or calls a
-model; the completed load shows the `cd ... && cake --resume <uuid>` command for
-continuing in a terminal. Page-only sessions live in the host's private page
-workspace.
+model; the read-only history banner offers the `cd ... && cake --resume <uuid>`
+command for continuing in a terminal. Page-only sessions live in the host's
+private page workspace. **New session** in the panel header clears the current
+view without changing the workspace or the attached page.
 
 Assistant answers are rendered as Markdown by a local, dependency-free
 renderer. It escapes all text, never interprets raw HTML, does not load remote
@@ -71,7 +72,7 @@ Project mode runs Cake in the selected directory with only
 `--output-format stream-json --fail-on-error -`. It does not pass
 `--no-tools`, `--no-skills`, `--no-project-config`, `--trust-project`, or
 `--sandbox`: Cake's normal project trust decision, configured sandbox, and tools
-apply. Select **Page only — no tools** to return to the page-first default.
+apply. Select **Page only** to return to the page-first default.
 
 Install the approval bridge before using project mode:
 
@@ -93,12 +94,13 @@ uninstall` removes only the Cake Chrome entry.
 
 ## Sessions
 
-The **Sessions** card follows the **Workspace** selection. The host lists at
-most 100 sessions whose recorded working directory is that workspace, with each
-first prompt bounded to 500 characters. Selecting one and clicking **Load**
-hydrates it through Cake's read-only replay. The transcript is a view: the
-panel does not resume the session, and a new prompt starts a new Cake session.
-The command shown after loading resumes the selected session in a terminal.
+The **Sessions** card follows the header's **Workspace** selection. The host
+lists at most 100 sessions whose recorded working directory is that workspace,
+with each first prompt bounded to 500 characters. Selecting one and clicking
+**View** hydrates it through Cake's read-only replay. History mode hides the
+composer and page controls: the panel does not resume the session, and you must
+start a new session before asking again. The command shown in the history
+banner resumes the selected session in a terminal.
 
 ```sh
 # The panel runs this read-only hydrate; no model call is made.
@@ -236,8 +238,9 @@ It builds the extension and host, uses a disposable Chrome for Testing profile,
 serves a fixture page, attaches it, asks a real question, starts a second turn,
 and clicks **Stop**. It then selects a fake project workspace and verifies the
 approval card, **Allow once**, and completion. Success requires the phrase
-`walnut-orbit-42`, a resume command, `Stopped.`, `Allowed once`, and no active
-Cake child under the smoke daemon. See
+`walnut-orbit-42`, a copyable session footer, `Stopped.`, `Allowed once`, a
+read-only history view, workspace persistence across a panel reload, and no
+active Cake child under the smoke daemon. See
 [docs/extension-development.md](docs/extension-development.md) for prerequisites
 and the manual debugging workflow.
 
@@ -266,10 +269,11 @@ For the desktop-Chrome flow:
    access and opens the side panel; then choose **Attach current page**.
 6. Ask a question. Use **Stop** to interrupt; close and reopen the panel to test
    reconnect. The **Sessions** card lists saved sessions for the selected
-   workspace; **Load** hydrates one through read-only `cake replay` and shows
-   the command to continue it in a terminal.
+   workspace; **View** hydrates one through read-only `cake replay` and shows
+   the command to continue it in the terminal. **New session** clears the view
+   and keeps the workspace and attached page.
 7. For project mode, run `cake-chrome-host approval install`, add a workspace
-   with the host CLI, and refresh the panel's **Workspace** selector. Project
+   with the host CLI, and refresh the header's **Workspace** selector. Project
    mode uses Cake's normal trust, sandbox, and tools; each tool call asks for
    approval, and page mode remains the default.
 

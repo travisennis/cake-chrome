@@ -49,12 +49,19 @@ for (const relative of ["panel.js", "panel.css"]) {
   assert(html.includes(relative), `panel.html must reference ${relative}`);
 }
 assert(html.includes('id="workspace"'), "panel.html must include the workspace selector");
+assert(html.includes('id="workspace-mode"'), "panel.html must include the workspace mode badge");
 assert(html.includes('id="refresh-workspaces"'), "panel.html must include the workspace refresh control");
+assert(html.includes('id="new-session"'), "panel.html must include the new-session action");
+assert(html.includes('id="history-banner"'), "panel.html must include the read-only history banner");
+assert(html.includes('id="history-copy"'), "panel.html must include the history copy action");
+assert(html.includes('id="history-new"'), "panel.html must include the history new-session action");
+assert(!html.includes('workspace-card'), "the workspace card belongs in the header, not above the transcript");
 assert(html.includes('id="diagnostics-list"'), "panel.html must include the diagnostics list");
 assert(html.includes('id="refresh-diagnostics"'), "panel.html must include the diagnostics refresh control");
 assert(html.includes('id="sessions"'), "panel.html must include the session selector");
 assert(html.includes('id="refresh-sessions"'), "panel.html must include the session refresh control");
-assert(html.includes('id="load-session"'), "panel.html must include the session load control");
+assert(html.includes('id="load-session"'), "panel.html must include the session view control");
+assert(html.includes('>View</button>'), "the session action must be labelled View");
 assert(html.includes('id="approvals"'), "panel.html must include the approval area");
 
 for (const relative of ["background.js", "panel.js", "markdown.js"]) {
@@ -91,6 +98,24 @@ assert(
   panel.includes('from "./markdown.js"'),
   "panel.js must load the local Markdown renderer",
 );
+assert(
+  panel.includes("chrome.storage.local.set({workspace: selectedWorkspace})"),
+  "panel.js must persist the selected workspace in local storage",
+);
+assert(
+  panel.includes("chrome.storage.local.set({viewStartSeq})"),
+  "panel.js must persist the view start sequence in local storage",
+);
+assert(
+  !panel.includes("chrome.storage.session.set({lastSeq})"),
+  "panel.js must not persist the transient rendered cursor in session storage",
+);
+for (const marker of ["viewStartSeq", "viewMode", "beginNewView", "addSessionFooter"]) {
+  assert(panel.includes(marker), `panel.js must implement ${marker}`);
+}
+for (const marker of ['"compose"', '"live"', '"history"']) {
+  assert(panel.includes(marker), `panel.js must track the ${marker} view mode`);
+}
 for (const marker of ['type: "approval"', '"approval.request"', '"approval.resolved"', '"approval.pending"', '"approval_unavailable"']) {
   assert(panel.includes(marker), `panel.js must handle ${marker}`);
 }
@@ -102,6 +127,10 @@ assert(css.includes(".approval"), "panel.css must style approval cards");
 assert(css.includes(".markdown"), "panel.css must style Markdown answers");
 assert(css.includes(".session-controls"), "panel.css must style the session picker");
 assert(css.includes(".diagnostics-list"), "panel.css must style the diagnostics list");
+assert(css.includes(".mode-badge"), "panel.css must style the workspace mode badge");
+assert(css.includes(".history-banner"), "panel.css must style the read-only history banner");
+assert(css.includes(".session-footer"), "panel.css must style the session footer");
+assert(css.includes("body.view-history"), "panel.css must hide the composer in history view");
 
 const background = readFileSync(join(extension, "background.js"), "utf8");
 assert(
