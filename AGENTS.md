@@ -60,10 +60,12 @@ the wire shape, or the page-first boundary.
   directory; the daemon starts detached and outlives the shim and service
   worker.
 - `cake-chrome-host install` writes one native-messaging manifest for one
-  browser and the current host binary. It validates the exact 32-character
-  extension ID, writes mode `0644` atomically, and is idempotent. `uninstall`
-  removes only Cake Chrome's manifest for that browser. Run install from the
-  installed host path, not `dist`, so the manifest does not pin a build.
+  browser and the current host binary. It defaults to the key-pinned Chrome Web
+  Store extension ID and accepts `--extension-id` for a differently keyed
+  build. It validates the exact 32-character ID, writes mode `0644` atomically,
+  and is idempotent. `uninstall` removes only Cake Chrome's manifest for that
+  browser. Run install from the installed host path, not `dist`, so the
+  manifest does not pin a build.
   `doctor` derives the extension ID from the manifest `key` when present, or
   from `dist/extension` otherwise (or uses `--extension-id`), and fails on an
   origin mismatch or a host path that is not the current binary. It also runs
@@ -109,7 +111,7 @@ cake-chrome-host workspace remove <path>
 cake-chrome-host approval install
 cake-chrome-host approval status [--json]
 cake-chrome-host approval uninstall
-cake-chrome-host install --extension-id ID [--browser NAME]
+cake-chrome-host install [--extension-id ID] [--browser NAME]
 cake-chrome-host uninstall [--browser NAME]
 cake-chrome-host doctor [--json] [--extension-id ID]
 ```

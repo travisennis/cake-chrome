@@ -131,6 +131,20 @@ func TestNativeManifestCommands(t *testing.T) {
 	extensionID := strings.Repeat("a", 32)
 
 	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"install", "--browser", "chrome"}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("default install exit %d: %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), config.ExtensionOrigin(config.DefaultExtensionID)) {
+		t.Fatalf("default install output lacks the store extension origin: %q", stdout.String())
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run([]string{"uninstall", "--browser", "chrome"}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("default uninstall exit %d: %s", code, stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
 	if code := Run([]string{"install", "--extension-id", extensionID, "--browser", "chrome"}, strings.NewReader(""), &stdout, &stderr); code != 0 {
 		t.Fatalf("install exit %d: %s", code, stderr.String())
 	}
@@ -170,8 +184,8 @@ func TestNativeManifestCommands(t *testing.T) {
 
 	stdout.Reset()
 	stderr.Reset()
-	if code := Run([]string{"install"}, strings.NewReader(""), &stdout, &stderr); code != 2 {
-		t.Fatalf("install without an extension ID exit %d, want 2", code)
+	if code := Run([]string{"install", "--extension-id", "", "--browser", "chrome"}, strings.NewReader(""), &stdout, &stderr); code != 2 {
+		t.Fatalf("install with an empty extension ID exit %d, want 2", code)
 	}
 	stdout.Reset()
 	stderr.Reset()

@@ -16,7 +16,8 @@ just build
 ```
 
 Open `chrome://extensions`, enable Developer mode, choose **Load unpacked**, and
-select `dist/extension`. Copy the extension ID shown on the card.
+select `dist/extension`. The manifest `key` pins the Chrome Web Store ID, so the
+unpacked card shows the same ID as the store item.
 
 ## 2. Install the host manifest
 
@@ -25,9 +26,12 @@ manifest does not pin a build in `dist`:
 
 ```sh
 just install
-EXTENSION_ID="paste-the-extension-id"
-"$HOME/bin/cake-chrome-host" install --extension-id "$EXTENSION_ID" --browser chrome
+"$HOME/bin/cake-chrome-host" install --browser chrome
 ```
+
+`install` defaults to the key-pinned Chrome Web Store ID
+(`gaddbngefogempjehahjimdphmedijnb`); use `--extension-id ID` only for a
+differently keyed build.
 
 `--browser` defaults to `chrome`. Supported names are `chrome`, `chromium`,
 `edge`, and `brave`, plus `chrome-beta`, `chrome-dev`, and `chrome-canary` on
@@ -67,7 +71,7 @@ The template remains useful for a custom path:
 
 ```sh
 HOST_PATH="$PWD/dist/cake-chrome-host"
-EXTENSION_ID="paste-the-extension-id"
+EXTENSION_ID="gaddbngefogempjehahjimdphmedijnb"
 DIR="$PROFILE/NativeMessagingHosts"
 mkdir -p "$DIR"
 sed \

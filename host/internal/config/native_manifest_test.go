@@ -161,6 +161,12 @@ func TestRemoveNativeManifestOnlyRemovesCakeManifest(t *testing.T) {
 	}
 }
 
+func TestDefaultExtensionIDIsValid(t *testing.T) {
+	if err := ValidateExtensionID(DefaultExtensionID); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestNativeManifestRejectsInvalidExtensionID(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	host := filepath.Join(t.TempDir(), "cake-chrome-host")

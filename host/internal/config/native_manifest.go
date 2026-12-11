@@ -14,7 +14,14 @@ import (
 	"github.com/travisennis/cake-chrome/host/internal/protocol"
 )
 
-const nativeManifestMode = 0o644
+const (
+	nativeManifestMode = 0o644
+
+	// DefaultExtensionID is the Chrome Web Store item's public-key-derived ID.
+	// The same value is asserted against the manifest key by
+	// scripts/check-extension.mjs.
+	DefaultExtensionID = "gaddbngefogempjehahjimdphmedijnb"
+)
 
 type BrowserTarget struct {
 	Name string

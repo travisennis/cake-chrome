@@ -18,6 +18,15 @@ assert(
   `manifest key derives extension ID ${extensionID}, want ${webStoreExtensionID}`,
 );
 
+const hostDefaultID = readFileSync(
+  join(root, "host", "internal", "config", "native_manifest.go"),
+  "utf8",
+).match(/DefaultExtensionID\s*=\s*"([a-p]{32})"/)?.[1];
+assert(
+  hostDefaultID === extensionID,
+  `host install default ${hostDefaultID ?? "(missing)"} does not match the manifest key ID ${extensionID}`,
+);
+
 assert(manifest.manifest_version === 3, "manifest_version must be 3");
 assert(manifest.background?.service_worker, "background.service_worker is required");
 assert(manifest.side_panel?.default_path, "side_panel.default_path is required");

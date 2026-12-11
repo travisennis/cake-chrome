@@ -115,18 +115,23 @@ allowlist entry.
 brew install travisennis/tap/cake-chrome-host
 ```
 
-The formula installs the host binary and the extension files. Load the
-extension once:
+The formula installs the host binary and the extension files. On macOS it also
+writes Chrome's native-messaging manifest. Load the extension once:
 
 1. Open `chrome://extensions`, enable Developer mode, choose **Load unpacked**,
    and select
    `$(brew --prefix cake-chrome-host)/share/cake-chrome-host/extension`.
-2. Copy the 32-character extension ID from the card, then register the host:
-   ```sh
-   cake-chrome-host install --extension-id <id> --browser chrome
-   ```
-3. Restart Chrome so it reads the native-messaging manifest. Click the Cake
-   toolbar icon on a page and choose **Attach current page**.
+2. Restart Chrome so it reads the native-messaging manifest, then click the
+   Cake toolbar icon on a page and choose **Attach current page**.
+
+For a browser other than Chrome, or on Linux, register that browser explicitly:
+
+```sh
+cake-chrome-host install --browser brave
+```
+
+The install defaults to the key-pinned Chrome Web Store ID. Use
+`--extension-id ID` only for a differently keyed build.
 
 For project mode, install the approval bridge and add a workspace:
 
@@ -157,7 +162,7 @@ just doctor
 just smoke
 just smoke-installed
 
-cake-chrome-host install --extension-id ID [--browser chrome]
+cake-chrome-host install [--extension-id ID] [--browser chrome]
 cake-chrome-host uninstall [--browser chrome]
 cake-chrome-host daemon stop
 cake-chrome-host doctor [--json] [--extension-id ID]
@@ -234,11 +239,12 @@ For the desktop-Chrome flow:
 1. `just build`
 2. Open `chrome://extensions`, enable Developer mode, choose **Load unpacked**,
    and select `dist/extension`.
-3. Copy the extension ID from `chrome://extensions`, then run
-   `cake-chrome-host install --extension-id <id> --browser chrome`. Use the
-   installed host (`~/bin/cake-chrome-host` after `just install`) so the
-   manifest does not point into `dist`. `cake-chrome-host uninstall` removes
-   only that manifest. See [packaging/README.md](packaging/README.md).
+3. Run `cake-chrome-host install --browser chrome`. It defaults to the
+   key-pinned Chrome Web Store ID; use `--extension-id ID` only for a
+   differently keyed build. Use the installed host (`~/bin/cake-chrome-host`
+   after `just install`) so the manifest does not point into `dist`.
+   `cake-chrome-host uninstall` removes only that manifest. See
+   [packaging/README.md](packaging/README.md).
 4. Store any provider variable named by `settings.toml` in the host's private
    environment file:
    ```sh

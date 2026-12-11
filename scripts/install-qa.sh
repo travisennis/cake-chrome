@@ -51,6 +51,7 @@ export CAKE_BIN="$home/bin/cake"
 unset CAKE_CHROME_HOST_BIN
 
 host_bin="$home/bin/cake-chrome-host"
+default_id=gaddbngefogempjehahjimdphmedijnb
 extension_id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 other_id=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 
@@ -76,8 +77,12 @@ inode_of() {
   esac
 }
 
-if "$host_bin" install --browser chrome >/dev/null 2>&1; then
-  fail "install accepted a missing extension ID"
+default_output=$("$host_bin" install --browser chrome)
+grep -Fq "chrome-extension://$default_id/" <<<"$default_output" ||
+  fail "default install did not use the store extension ID"
+"$host_bin" uninstall --browser chrome >/dev/null
+if "$host_bin" install --extension-id "" --browser chrome >/dev/null 2>&1; then
+  fail "install accepted an empty extension ID"
 fi
 if "$host_bin" install --extension-id short --browser chrome >/dev/null 2>&1; then
   fail "install accepted an invalid extension ID"

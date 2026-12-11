@@ -51,17 +51,19 @@ binary, and `allowed_origins` contains exactly one
 `a-p`; wildcards and arbitrary origins are rejected before writing.
 
 ```sh
-cake-chrome-host install --extension-id ID [--browser chrome]
+cake-chrome-host install [--extension-id ID] [--browser chrome]
 cake-chrome-host uninstall [--browser chrome]
 ```
 
 `--browser` defaults to `chrome`; supported names come from the platform's
 `NativeMessagingHosts` catalog (`chrome`, `chromium`, `edge`, `brave`, and the
-Chrome channels on macOS). Install writes mode `0644` through a temporary file
-and rename. Repeating the same install leaves the existing file untouched;
-changing the host binary or extension ID replaces it atomically. Uninstall
-removes only that manifest path and is idempotent. Run install from the
-installed host path so the manifest does not pin a build under `dist`.
+Chrome channels on macOS). `--extension-id` defaults to the key-pinned Chrome
+Web Store ID; use it only for a differently keyed build. Install writes mode
+`0644` through a temporary file and rename. Repeating the same install leaves
+the existing file untouched; changing the host binary or extension ID replaces
+it atomically. Uninstall removes only that manifest path and is idempotent. Run
+install from the installed host path so the manifest does not pin a build under
+`dist`.
 
 `cake-chrome-host doctor` derives the unpacked extension ID from the extension
 directory, or from the manifest `key` when present. `--extension-id ID`

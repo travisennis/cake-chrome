@@ -64,5 +64,5 @@ release:
     `checksums.txt`, and place `cake-chrome-host` on your `PATH`.
 
     Load `extension/` as an unpacked Chrome extension, then run
-    `cake-chrome-host install --extension-id <id> --browser chrome`. For
-    project mode, also run `cake-chrome-host approval install`.
+    `cake-chrome-host install --browser chrome`. For project mode, also run
+    `cake-chrome-host approval install`.
