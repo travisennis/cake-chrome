@@ -174,7 +174,35 @@ table, safe link; raw HTML and unsafe link stayed text
 Results: `.smoke/qa/qa-results-cft.json`. The run used the real extension,
 host, native messaging, and Chrome, and spent no model quota.
 
-### Not run in this record
+### 2026-12-11 — macOS desktop Chrome session picker
+
+| Field | Value |
+| --- | --- |
+| OS | macOS 27.2.1 (arm64) |
+| Browser | Google Chrome 159.0.8154.58 |
+| Host | `dist/cake-chrome-host` (`dev`) |
+| Extension | `pbmjjcgpdndponmanngommecopioaboc` |
+| Mode | Desktop Chrome stable, disposable profile/state/config, real Cake |
+
+The session-picker run used `dist/cake-chrome-host`, a disposable
+`/tmp/cake-chrome-sp-state`, and the real extension, native manifest, and
+desktop Chrome. One page turn asked Cake for a unique token; the run then
+refreshed the Sessions card and loaded that session through the panel.
+
+| Check | Result | Detail |
+| --- | --- | --- |
+| Session picker (row 20) | Pass | Page attach read 133 characters. The turn returned the exact token and session `bc86986e-7586-4e86-bbdb-248b67184c9a`. The Sessions card listed the session; **Load** rebuilt the stored user prompt (including the attached-page wrapper) and assistant token, returned to **Connected**, and showed the exact turn command `cd '/tmp/cake-chrome-sp-state/page-workspace' && cake --resume 'bc86986e-7586-4e86-bbdb-248b67184c9a'`. |
+
+The session file stayed byte-identical during replay (7,450 bytes, SHA-256
+`c216fd24…`), `cake sessions list` returned the same one session before and
+after, the history gained `session.replay.started`, two `session.message`
+events, and `session.replay.completed` but no new `turn.started`, and the
+daemon had no Cake child after completion. The replay made no model call. The
+one live page turn used the configured model; this page-only turn had no tool
+calls, so tool-call replay remains covered by the fake-Cake host suite.
+Results: `.smoke/session-picker-qa/session-picker-result.json`.
+
+### Not run in these records
 
 Linux, Edge, Brave, and the Chrome Beta/Dev/Canary channels were not run. The
 Chrome stable run covered the four UI checks above, not the full lifecycle and
@@ -182,5 +210,6 @@ approval matrix. Markdown row 19 passed the separate Chrome for Testing run
 above. A visual check in desktop Chrome stable on 2026-12-10, after reloading
 the unpacked extension, showed the Markdown answer rendered as formatted HTML;
 that was a user report, not a scripted run, and did not exercise every item in
-row 19. Session picker row 20 has fake-Cake host coverage and extension static
-checks, but no desktop-Chrome run yet.
+row 19. Session picker row 20 has fake-Cake host coverage and a desktop-Chrome
+stable run on 2026-12-11 above; no Chrome for Testing session-picker run was
+recorded.
