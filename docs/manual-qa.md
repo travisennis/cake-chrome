@@ -222,18 +222,51 @@ Environment card. Selecting the project workspace reported
 hook and pressing **Check** changed the summary to
 `Project environment: Needs attention` and the approval row to "requires the
 approval hook"; reinstalling and refreshing restored OK. The page-only state was
-restored before the rest of the matrix. The browser run did not exercise the
-shell-only or missing credential states; host tests cover both source paths and
-their remediation.
+restored before the rest of the matrix. This run did not exercise the shell-only
+or missing credential states; the separate credential-states run below covers
+both.
 
 | Check | Result | Detail |
 | --- | --- | --- |
-| Environment diagnostics (row 21) | Partial | Page-only and project checks, private-file credential, approval missing/restored, refresh, and no credential name/value in the card passed. Shell-only and missing credential states were not exercised in the browser. |
+| Environment diagnostics (row 21) | Partial | Page-only and project checks, private-file credential, approval missing/restored, refresh, and no credential name/value in the card passed. Shell-only and missing credential states were not exercised in this run; the credential-states run below covers them. |
 
 17 checks, 0 failures. Results:
 `.smoke/diagnostics-qa/qa-results-cft.json`. The run used the real extension,
 host, native messaging, and Chrome with a deterministic fake Cake; it spent no
 model quota.
+
+### 2026-12-11 — macOS Chrome for Testing credential states
+
+| Field | Value |
+| --- | --- |
+| OS | macOS 27.2.1 (arm64) |
+| Browser | Google Chrome for Testing 160.0.8195.19 |
+| Host | `dist/cake-chrome-host` (`dev`) |
+| Extension | `pbmjjcgpdndponmanngommecopioaboc` |
+| Mode | Disposable profile/state/config, deterministic fake Cake, no model calls |
+
+This run closed the row 21 gap left by the diagnostics run above. The same
+temporary QA app bundle launched Chrome for Testing outside the Cake sandbox.
+The page-only Environment card was checked with a private env file, with the
+file removed, and after relaunching Chrome with `FAKE_QA_KEY` in the process
+environment but no private file. The panel reported
+`Page-only environment: OK` for the private-file state and
+`Page-only environment: Warning` for both warning states. The missing state
+named both sources and offered `cake-chrome-host doctor`; the process-only
+state added the Finder-launch inheritance warning and the same remediation. No
+credential name or value appeared in any card state.
+
+| Check | Result | Detail |
+| --- | --- | --- |
+| Private env file (row 21) | Pass | Credential reported as available from the private environment file; the file check reported one value; no name or value leaked. |
+| Missing credential (row 21) | Pass | With the private file removed, the credential row reported missing from both sources and the doctor remediation; no name or value leaked. |
+| Shell-only credential (row 21) | Pass | Chrome relaunched with the variable in its process environment and no private file; the credential row reported process-only, the Finder-launch warning, and the doctor remediation; no name or value leaked. |
+
+3 checks, 0 failures. Results:
+`.smoke/diagnostics-qa/qa-results-credentials.json`. The run used the real
+extension, host, native messaging, and Chrome with a deterministic fake Cake;
+it spent no model quota. Row 21 now passes across this run and the diagnostics
+run above.
 
 ### Not run in these records
 
@@ -245,7 +278,7 @@ the unpacked extension, showed the Markdown answer rendered as formatted HTML;
 that was a user report, not a scripted run, and did not exercise every item in
 row 19. Session picker row 20 has fake-Cake host coverage and a desktop-Chrome
 stable run on 2026-12-11 above; no Chrome for Testing session-picker run was
-recorded. Environment diagnostics row 21 passed the browser portion of the Chrome
-for Testing run above (page/project, private-file credential, approval
-missing/restored); no browser run exercised the shell-only or missing credential
-states, and no desktop Chrome run was recorded for that row.
+recorded. Environment diagnostics row 21 passed the browser portion across two
+Chrome for Testing runs (page/project, private-file credential, approval
+missing/restored, and the shell-only and missing credential states); no desktop
+Chrome run was recorded for that row.
