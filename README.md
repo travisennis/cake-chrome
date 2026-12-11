@@ -11,7 +11,8 @@ events, and survives a Chrome service-worker restart or a daemon restart.
 > restart, a host-managed workspace allowlist, explicit project mode, per-call
 > tool approval, session listing and replay hydration, native-messaging
 > manifest install, doctor model/credential checks, and offline install QA work.
-> Screenshot input and a Homebrew or signed package are not implemented yet.
+> Screenshot input and signed packaging are not implemented yet; the host and
+> extension install from the `travisennis/tap` Homebrew formula.
 
 ## How it works
 
@@ -107,6 +108,43 @@ cake --output-format stream-json replay <uuid>
 Only ids returned for the current workspace are accepted. Page-only sessions
 are listed from the host's private page workspace, not from a project
 allowlist entry.
+
+## Install from Homebrew
+
+```sh
+brew install travisennis/tap/cake-chrome-host
+```
+
+The formula installs the host binary and the extension files. Load the
+extension once:
+
+1. Open `chrome://extensions`, enable Developer mode, choose **Load unpacked**,
+   and select
+   `$(brew --prefix cake-chrome-host)/share/cake-chrome-host/extension`.
+2. Copy the 32-character extension ID from the card, then register the host:
+   ```sh
+   cake-chrome-host install --extension-id <id> --browser chrome
+   ```
+3. Restart Chrome so it reads the native-messaging manifest. Click the Cake
+   toolbar icon on a page and choose **Attach current page**.
+
+For project mode, install the approval bridge and add a workspace:
+
+```sh
+cake-chrome-host approval install
+cake-chrome-host workspace add ~/Projects/example --name example
+```
+
+Provider variables for a Finder-launched Chrome go in the private host
+environment file; see [GUI environment](#gui-environment).
+
+```sh
+printf '%s' "$OPENCODE_ZEN_API_TOKEN" | \
+  cake-chrome-host env set OPENCODE_ZEN_API_TOKEN
+```
+
+The direct release archives contain the same `extension/` directory and the
+`cake-chrome-host` binary.
 
 ## Build and check
 

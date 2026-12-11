@@ -6,7 +6,8 @@ one exact extension origin. Wildcards are rejected by Chrome and by
 `cake-chrome-host doctor`.
 
 `cake-chrome-host install` writes one manifest for one browser and the current
-host binary. A later slice owns the Homebrew formula and signed package.
+host binary. The Homebrew formula installs the host and the `extension/`
+directory; signed packaging is still a later slice.
 
 ## 1. Build and load the extension
 

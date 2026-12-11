@@ -1,0 +1,68 @@
+version: 2
+
+project_name: cake-chrome-host
+
+before:
+  hooks:
+    - go mod tidy -diff
+
+builds:
+  - id: cake-chrome-host
+    main: ./host/cmd/cake-chrome-host
+    binary: cake-chrome-host
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X github.com/travisennis/cake-chrome/host/internal/version.Value={{ .Version }}
+
+archives:
+  - id: cake-chrome-host
+    ids:
+      - cake-chrome-host
+    name_template: >-
+      {{ .ProjectName }}_
+      {{- .Version }}_
+      {{- .Os }}_
+      {{- .Arch }}
+    formats:
+      - tar.gz
+    files:
+      - README.md
+      - LICENSE
+      - src: extension/*
+        dst: extension
+
+checksum:
+  name_template: "checksums.txt"
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-next"
+
+changelog:
+  use: git
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^chore:"
+
+release:
+  github:
+    owner: travisennis
+    name: cake-chrome
+  footer: |
+    **Install:** `brew install travisennis/tap/cake-chrome-host`, or download
+    the archive for your OS and architecture, verify it against
+    `checksums.txt`, and place `cake-chrome-host` on your `PATH`.
+
+    Load `extension/` as an unpacked Chrome extension, then run
+    `cake-chrome-host install --extension-id <id> --browser chrome`. For
+    project mode, also run `cake-chrome-host approval install`.
