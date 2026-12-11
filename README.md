@@ -277,8 +277,9 @@ it.
 - The event history is owner-only (`0600`) in the owner-only state directory
   and is bounded by event count and bytes.
 - Session listing is scoped to the selected host-resolved workspace. Hydration
-  rechecks that scope, runs only `cake replay`, discards the stored system
-  prompt and prompt context, and never resumes the session.
+  rechecks that scope with `cake sessions list --json`, runs only read-only
+  `cake replay`, discards the stored system prompt and prompt context, and never
+  resumes the session.
 - The workspace allowlist is owner-only (`0600`), canonicalized, and validated
   on every prompt. The extension cannot change it.
 - The private environment file is owner-only (`0600`) in the owner-only state

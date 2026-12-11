@@ -39,10 +39,10 @@ the wire shape, or the page-first boundary.
   using the resolved workspace as the child cwd, and hydrate only a session id
   from that response with `cake --output-format stream-json replay <uuid>`. The
   host rechecks membership, serializes replay with turns, maps only stored user
-  and assistant messages and tool calls into `session.*` events, and discards
-  `session_meta`, `prompt_context`, and reasoning so the system prompt never
-  reaches the extension. Hydration is read-only; the completion command is
-  `cd '<workspace>' && cake --resume '<uuid>'`.
+  and assistant messages, tool calls, and tool output into `session.*` events,
+  and discards `session_meta`, `prompt_context`, and reasoning so the system
+  prompt never reaches the extension. Hydration is read-only; the completion
+  command is `cd '<workspace>' && cake --resume '<uuid>'`.
 - Project-mode tool calls use the user-level `PreToolUse` approval bridge. Install
   it only through `cake-chrome-host approval install`; the entry is tagged and
   inert without the per-turn `CAKE_CHROME_APPROVAL_*` environment. The daemon
