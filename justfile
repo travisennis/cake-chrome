@@ -25,7 +25,7 @@ test-race:
 
 extension-check:
     node scripts/check-extension.mjs
-    node --test scripts/markdown.test.mjs scripts/native-client.test.mjs
+    node --test scripts/markdown.test.mjs scripts/native-client.test.mjs scripts/view-state.test.mjs
 
 check: fmt-check vet test extension-check
 
@@ -49,8 +49,8 @@ install-qa: build
 doctor: build
     if [ -x "$HOME/bin/cake-chrome-host" ]; then CAKE_CHROME_HOST_BIN="$HOME/bin/cake-chrome-host" ./dist/cake-chrome-host doctor; else ./dist/cake-chrome-host doctor; fi
 
-# Real Chrome for Testing options, page-attachment, page-question, Stop, history,
-# and project approval smoke. Not part of CI.
+# Real Chrome for Testing layout, error, copy, attachment, page-question,
+# scrolling, Stop, history, and project approval smoke. Not part of CI.
 # On macOS it launches Chrome through LaunchServices, so it also runs inside Cake's sandbox.
 smoke: build
     node scripts/smoke-chrome.mjs

@@ -717,6 +717,11 @@ function prepareProjectCake(realCake) {
     tool_use_id: "call-project-1",
     tool_input_json: JSON.stringify({command: "echo project-approved"}),
   });
+  const projectAllowedMessage = shellQuote(JSON.stringify({
+    type: "message",
+    role: "assistant",
+    content: "Project approval allowed\n\n```sh\necho project-approved\n```",
+  }));
   const projectCake = join(project, "cake");
   writeFileSync(
     projectCake,
@@ -749,6 +754,9 @@ case "$decision" in
   *'"permission":"allow"'*) result="Project approval allowed" ;;
   *) result="Project approval denied" ;;
 esac
+if [ "$result" = "Project approval allowed" ]; then
+  printf '%s\n' ${projectAllowedMessage}
+fi
 printf '{"type":"task_complete","task_id":"t5","session_id":"55555555-5555-5555-5555-555555555555","subtype":"success","is_error":false,"duration_ms":5,"turn_count":1,"result":"%s"}\n' "$result"
 `,
     {mode: 0o700},
@@ -800,6 +808,29 @@ async function runProjectApprovalSmoke(evaluate, statusText, transcriptText, pan
     return text.includes("Bash") && text.includes("echo project-approved") ? text : false;
   }, 30_000);
   note(`Approval card: ${oneLine(card).slice(0, 240)}`);
+  const approvalLayout = await evaluate(panelExpression(`
+    const transcript = document.getElementById('transcript');
+    transcript.scrollTop = 0;
+    transcript.dispatchEvent(new Event('scroll'));
+    const card = document.querySelector('#approvals .approval');
+    const dock = document.querySelector('.compose-dock');
+    const cardRect = card.getBoundingClientRect();
+    const dockRect = dock.getBoundingClientRect();
+    return {
+      cardTop: cardRect.top,
+      cardBottom: cardRect.bottom,
+      dockBottom: dockRect.bottom,
+      viewport: innerHeight,
+    };
+  `));
+  if (
+    approvalLayout.cardTop < 0 ||
+    approvalLayout.cardBottom > approvalLayout.viewport + 1 ||
+    approvalLayout.dockBottom > approvalLayout.viewport + 1
+  ) {
+    throw new Error(`pending approval scrolled out of the tray: ${JSON.stringify(approvalLayout)}`);
+  }
+  note("Approvals: pending card stayed visible above the composer");
   await evaluate("document.querySelector('#approvals .approval .approval-allow').click()");
 
   await waitFor("project approval completion", async () => {
@@ -815,6 +846,34 @@ async function runProjectApprovalSmoke(evaluate, statusText, transcriptText, pan
       (await statusText()) === "Connected";
   }, 30_000);
   note("Project approval: allowed");
+  const codeCopy = await waitFor("code block copy action", async () => {
+    const value = await evaluate(panelExpression(`
+      const block = document.querySelector('.message.assistant .md-code');
+      const button = block?.querySelector('.md-copy');
+      return block && button
+        ? {
+            code: block.querySelector('code')?.textContent || '',
+            label: button.textContent,
+            aria: button.getAttribute('aria-label') || '',
+          }
+        : null;
+    `));
+    return value?.code.includes("echo project-approved") && value.aria === "Copy code block" ? value : false;
+  }, 10_000);
+  await evaluate(panelExpression(`
+    window.focus();
+    const button = document.querySelector('.message.assistant .md-copy');
+    button.focus();
+    button.click();
+    return true;
+  `));
+  await waitFor("copied code block", async () => {
+    return await evaluate(panelExpression(`
+      const button = document.querySelector('.message.assistant .md-copy');
+      return button?.dataset.copied === 'true' || button?.textContent === 'Copied';
+    `));
+  }, 5_000);
+  note(`Copy: code block (${codeCopy.code.split("\n")[0]})`);
   return oneLine(card);
 }
 
@@ -873,6 +932,10 @@ async function runSmoke() {
 
   const extensionId = await discoverExtensionId();
   note(`Extension ID: ${extensionId}`);
+  await cdp.send("Browser.grantPermissions", {
+    origin: `chrome-extension://${extensionId}`,
+    permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"],
+  }).catch((error) => note(`Clipboard permission grant skipped: ${oneLine(error.message)}`));
   const nativeManifest = writeNativeManifest(extensionId);
   note(`Native manifest: ${nativeManifest.path} -> ${nativeManifest.host}`);
 
@@ -993,12 +1056,72 @@ async function runSmoke() {
       pageCard: Boolean(document.querySelector('.page-card')),
       sessionOptions: document.querySelectorAll('#sessions option').length,
       transcriptOverflow: getComputedStyle(document.getElementById('transcript')).overflowY,
+      transcriptLive: document.getElementById('transcript').hasAttribute('aria-live'),
+      transcriptRole: document.getElementById('transcript').getAttribute('role'),
+      announcerLive: document.getElementById('announcer').getAttribute('aria-live'),
+      sendDisabled: document.getElementById('send').disabled,
+      sendNote: document.getElementById('send-note').textContent,
+      jumpHidden: document.getElementById('jump-latest').hidden,
+      setupHidden: document.getElementById('setup').hidden,
     };
   `));
-  if (!shell.app || !shell.transcript || shell.diagnostics || shell.sessionsCard || shell.pageCard || shell.sessionOptions !== 1 || shell.transcriptOverflow !== "auto") {
+  if (
+    !shell.app ||
+    !shell.transcript ||
+    shell.diagnostics ||
+    shell.sessionsCard ||
+    shell.pageCard ||
+    shell.sessionOptions !== 1 ||
+    shell.transcriptOverflow !== "auto" ||
+    shell.transcriptLive ||
+    shell.transcriptRole !== "region" ||
+    shell.announcerLive !== "polite" ||
+    !shell.sendDisabled ||
+    !shell.sendNote.includes("Type a question") ||
+    !shell.jumpHidden ||
+    !shell.setupHidden
+  ) {
     throw new Error(`panel shell is not simplified or requested history eagerly: ${JSON.stringify(shell)}`);
   }
-  note("Panel shell: transcript app surface, no setup cards");
+  note("Panel shell: transcript app surface, disabled-Send explanation, no setup cards");
+
+  await cdp.send("Emulation.setDeviceMetricsOverride", {
+    width: 320,
+    height: 760,
+    deviceScaleFactor: 1,
+    mobile: false,
+  }, sessionId);
+  await cdp.send("Emulation.setEmulatedMedia", {
+    features: [
+      {name: "prefers-color-scheme", value: "dark"},
+      {name: "prefers-reduced-motion", value: "reduce"},
+    ],
+  }, sessionId);
+  const layout = await evaluate(panelExpression(`
+    const root = document.documentElement;
+    return {
+      width: innerWidth,
+      height: innerHeight,
+      overflow: root.scrollWidth > root.clientWidth + 1,
+      dark: matchMedia('(prefers-color-scheme: dark)').matches,
+      reduced: matchMedia('(prefers-reduced-motion: reduce)').matches,
+      background: getComputedStyle(document.documentElement).getPropertyValue('--bg').trim(),
+      transition: getComputedStyle(document.body).transitionDuration,
+    };
+  `));
+  await cdp.send("Emulation.clearDeviceMetricsOverride", {}, sessionId);
+  await cdp.send("Emulation.setEmulatedMedia", {features: []}, sessionId);
+  if (
+    layout.width > 360 ||
+    layout.overflow ||
+    !layout.dark ||
+    !layout.reduced ||
+    layout.background === "#f6f4ef" ||
+    (Number.parseFloat(layout.transition) || 0) > 0.001
+  ) {
+    throw new Error(`narrow/dark/reduced-motion layout failed: ${JSON.stringify(layout)}`);
+  }
+  note(`Layout: ${layout.width}px dark, reduced motion, no horizontal overflow`);
 
   await evaluate(panelExpression(`
     document.getElementById('menu').open = true;
@@ -1029,7 +1152,15 @@ async function runSmoke() {
     }
     return result.result?.value;
   };
-  const optionsError = async () => String(await evaluateOptions("document.getElementById('error')?.textContent || ''")).trim();
+  const optionsError = async () => {
+    const state = await evaluateOptions(panelExpression(`
+      return {
+        hidden: document.getElementById('error')?.hidden !== false,
+        text: document.getElementById('error-text')?.textContent || '',
+      };
+    `));
+    return state.hidden ? "" : String(state.text).trim();
+  };
   const workspaceList = await waitFor("options workspaces", async () => {
     const error = await optionsError();
     if (error) {
@@ -1051,11 +1182,48 @@ async function runSmoke() {
     return {
       messages: document.querySelectorAll('.message').length,
       diagnosticsHidden: document.getElementById('diagnostics-summary')?.hidden !== false,
+      offlineHidden: document.getElementById('offline-setup')?.hidden !== false,
+      statusLive: document.getElementById('connection-status')?.getAttribute('aria-live') || '',
     };
   `));
-  if (optionsState.messages !== 0 || !optionsState.diagnosticsHidden) {
+  if (optionsState.messages !== 0 || !optionsState.diagnosticsHidden || !optionsState.offlineHidden || optionsState.statusLive !== "polite") {
     throw new Error(`options page rendered history or ran diagnostics early: ${JSON.stringify(optionsState)}`);
   }
+  await evaluateOptions(`
+    (() => {
+      window.focus();
+      const button = document.querySelector('#workspace-list .workspace-item .copy-button');
+      button.focus();
+      button.click();
+      return true;
+    })()
+  `);
+  await waitFor("copied workspace path", async () => {
+    return await evaluateOptions(`
+      (() => {
+        const button = document.querySelector('#workspace-list .workspace-item .copy-button');
+        return button?.dataset.copied === 'true' || button?.textContent === 'Copied';
+      })()
+    `);
+  }, 5_000);
+  await evaluateOptions(`
+    (() => {
+      window.focus();
+      const button = document.querySelector('#about .copy-button');
+      button.focus();
+      button.click();
+      return true;
+    })()
+  `);
+  await waitFor("copied setup commands", async () => {
+    return await evaluateOptions(`
+      (() => {
+        const button = document.querySelector('#about .copy-button');
+        return button?.dataset.copied === 'true' || button?.textContent === 'Copied';
+      })()
+    `);
+  }, 5_000);
+  note("Copy: workspace path and setup commands");
   mkdirSync(refreshProjectDir, {recursive: true});
   execFileSync(hostBin, ["workspace", "add", refreshProjectDir, "--name", "smoke-two"], {
     env: {...process.env, CAKE_CHROME_STATE_DIR: stateDir},
@@ -1110,6 +1278,65 @@ async function runSmoke() {
   );
   note(`Active tab: ${oneLine(activeTab?.url || "(none)")}`);
 
+  const rejectedWorkspace = join(smokeDir, "not-allowed");
+  await evaluate(panelExpression(`
+    const select = document.getElementById('workspace');
+    const option = document.createElement('option');
+    option.value = ${JSON.stringify(rejectedWorkspace)};
+    option.textContent = 'Not allowed';
+    select.append(option);
+    select.value = option.value;
+    select.dispatchEvent(new Event('change', {bubbles: true}));
+    const prompt = document.getElementById('prompt');
+    prompt.value = 'This workspace should be rejected.';
+    prompt.dispatchEvent(new Event('input', {bubbles: true}));
+    return !document.getElementById('send').disabled;
+  `));
+  await evaluate("document.getElementById('send').click()");
+  const mappedError = await waitFor("actionable workspace error", async () => {
+    const state = await evaluate(panelExpression(`
+      return {
+        text: document.getElementById('error-text')?.textContent || '',
+        action: document.getElementById('error-action')?.textContent || '',
+        actionHidden: document.getElementById('error-action')?.hidden !== false,
+        actionName: document.getElementById('error-action')?.dataset.action || '',
+        actionSection: document.getElementById('error-action')?.dataset.section || '',
+        copyHidden: document.getElementById('error-copy')?.hidden !== false,
+        copyCommand: document.getElementById('error-copy')?.dataset.command || '',
+        detailHidden: document.getElementById('error-detail')?.hidden !== false,
+        detail: document.getElementById('error-detail-text')?.textContent || '',
+        workspace: document.getElementById('workspace')?.value || '',
+        mode: document.getElementById('workspace-mode')?.textContent || '',
+        sendNote: document.getElementById('send-note')?.textContent || '',
+      };
+    `));
+    if (
+      state.text.includes("allowlist") &&
+      !state.actionHidden &&
+      state.action === "Open Settings" &&
+      state.actionName === "settings" &&
+      state.actionSection === "workspaces" &&
+      !state.copyHidden &&
+      state.copyCommand.includes("workspace list") &&
+      !state.detailHidden &&
+      state.detail.includes("workspace_not_allowed") &&
+      state.workspace === "" &&
+      state.mode === "Page only"
+    ) {
+      return state;
+    }
+    return false;
+  }, 20_000);
+  await evaluate("document.getElementById('error-dismiss').click()");
+  await waitFor("dismissed workspace error", async () => {
+    return await evaluate(panelExpression(`
+      return document.getElementById('error').hidden &&
+        document.getElementById('workspace').value === '' &&
+        document.getElementById('workspace-mode').textContent === 'Page only';
+    `));
+  }, 5_000);
+  note(`Error mapping: ${mappedError.text} (${mappedError.actionSection} / ${mappedError.copyCommand})`);
+
   await evaluate("document.getElementById('attach').click()");
   const attachedPage = await waitFor("page attachment dialog", async () => {
     const error = await panelError();
@@ -1121,9 +1348,10 @@ async function runSmoke() {
         open: document.getElementById('page-dialog')?.open === true,
         meta: document.getElementById('page-meta')?.textContent || '',
         text: document.getElementById('page-text')?.value || '',
+        focused: document.activeElement?.id || '',
       };
     `));
-    if (state.open && state.meta.includes("Cake Chrome Smoke") && state.text.includes(phrase)) {
+    if (state.open && state.meta.includes("Cake Chrome Smoke") && state.text.includes(phrase) && state.focused === "page-text") {
       return {meta: state.meta, characters: state.text.length};
     }
     return false;
@@ -1135,9 +1363,10 @@ async function runSmoke() {
         hidden: document.getElementById('attachment-chip')?.hidden !== false,
         title: document.getElementById('attachment-title')?.textContent || '',
         dialogOpen: document.getElementById('page-dialog')?.open === true,
+        focused: document.activeElement?.id || '',
       };
     `));
-    return !state.hidden && state.title.includes("Cake Chrome Smoke") && !state.dialogOpen ? state : false;
+    return !state.hidden && state.title.includes("Cake Chrome Smoke") && !state.dialogOpen && state.focused === "attachment-preview" ? state : false;
   }, 5_000);
   note(`Attached: ${attachedPage.meta} (${attachedPage.characters} characters)`);
 
@@ -1194,6 +1423,28 @@ async function runSmoke() {
     return false;
   }, 10_000);
   note(`Session footer: ${oneLine(footer.text)}`);
+  await evaluate(panelExpression(`
+    window.focus();
+    const button = document.querySelector('.session-footer .session-copy');
+    button.focus();
+    button.click();
+    return true;
+  `));
+  await waitFor("copied resume command", async () => {
+    const state = await evaluate(panelExpression(`
+      const button = document.querySelector('.session-footer .session-copy');
+      return {
+        copied: button?.dataset.copied === 'true' || button?.textContent === 'Copied',
+        label: button?.textContent || '',
+        error: document.getElementById('error').hidden ? '' : document.getElementById('error-text').textContent,
+      };
+    `));
+    if (state.error) {
+      throw new Error(`resume copy failed: ${state.error}`);
+    }
+    return state.copied;
+  }, 5_000);
+  note("Copy: resume command");
 
   await evaluate("document.getElementById('attachment-preview').click()");
   await waitFor("page attachment preview", async () => {
@@ -1256,9 +1507,54 @@ async function runSmoke() {
     }
     return await evaluate(panelExpression(`
       const stop = document.getElementById('stop');
-      return document.getElementById('status').textContent === 'Streaming' && !stop.hidden && !stop.disabled;
+      return document.getElementById('status').textContent === 'Streaming' &&
+        !stop.hidden &&
+        !stop.disabled &&
+        document.getElementById('send').disabled &&
+        document.getElementById('send-note').textContent.includes('running');
     `));
   }, 30_000, 25);
+
+  await waitFor("scrollable streaming answer", async () => {
+    return await evaluate(panelExpression(`
+      const transcript = document.getElementById('transcript');
+      return transcript.scrollHeight > transcript.clientHeight + 120;
+    `));
+  }, 30_000, 100);
+  await evaluate(panelExpression(`
+    const transcript = document.getElementById('transcript');
+    transcript.scrollTop = 0;
+    transcript.dispatchEvent(new Event('scroll'));
+    return true;
+  `));
+  await waitFor("jump to latest control", async () => {
+    return await evaluate(panelExpression(`
+      const transcript = document.getElementById('transcript');
+      const jump = document.getElementById('jump-latest');
+      return !jump.hidden && transcript.scrollTop < 40;
+    `));
+  }, 5_000);
+  await delay(500);
+  const heldScroll = await evaluate(panelExpression(`
+    const transcript = document.getElementById('transcript');
+    return {
+      scrollTop: transcript.scrollTop,
+      jumpHidden: document.getElementById('jump-latest').hidden,
+    };
+  `));
+  if (heldScroll.scrollTop >= 40 || heldScroll.jumpHidden) {
+    throw new Error(`streaming forced the transcript away from the reader: ${JSON.stringify(heldScroll)}`);
+  }
+  await evaluate("document.getElementById('jump-latest').click()");
+  await waitFor("jump to latest", async () => {
+    return await evaluate(panelExpression(`
+      const transcript = document.getElementById('transcript');
+      const distance = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight;
+      return distance <= 80 && document.getElementById('jump-latest').hidden;
+    `));
+  }, 5_000);
+  note("Scrolling: reader position held; Jump to latest returned to the stream");
+
   await evaluate("document.getElementById('stop').click()");
   await waitFor("stopped turn", async () => {
     const text = await transcriptText();
@@ -1304,6 +1600,7 @@ async function runSmoke() {
         composer: getComputedStyle(document.querySelector('.compose-dock')).display,
         sendDisabled: document.getElementById('send').disabled,
         transcript: document.getElementById('transcript').innerText,
+        focused: document.activeElement?.id || '',
       };
     `));
     if (
@@ -1312,6 +1609,7 @@ async function runSmoke() {
       state.transcript.includes("Project approval allowed") &&
       state.composer === "none" &&
       state.sendDisabled &&
+      state.focused === "history-new" &&
       state.command.includes("cake --resume")
     ) {
       return state;
@@ -1323,6 +1621,20 @@ async function runSmoke() {
     return false;
   }, 20_000);
   note(`History: read-only session ${history.session}`);
+  await evaluate(panelExpression(`
+    window.focus();
+    const button = document.getElementById('history-copy');
+    button.focus();
+    button.click();
+    return true;
+  `));
+  await waitFor("copied history resume command", async () => {
+    return await evaluate(panelExpression(`
+      const button = document.getElementById('history-copy');
+      return button.dataset.copied === 'true' || button.textContent === 'Copied';
+    `));
+  }, 5_000);
+  note("Copy: history resume command");
   const historyCursor = await evaluate(
     "chrome.storage.local.get('viewStartSeq').then((value) => Number.isInteger(value.viewStartSeq) ? value.viewStartSeq : -1)",
   );
@@ -1398,6 +1710,9 @@ async function runSmoke() {
     answer: oneLine(answer),
     stopped: true,
     approvalCard,
+    approvalVisible: true,
+    layout: `${layout.width}px dark reduced-motion`,
+    errorMapping: mappedError.text,
     optionsEnvironment: diagnostics.summary,
     workspaces: workspaceList,
     pageCharacters: attachedPage.characters,
@@ -1411,7 +1726,7 @@ async function runSmoke() {
   };
   writeFileSync(resultPath, `${JSON.stringify(result, null, 2)}\n`);
   success = true;
-  note(`PASS: ${installedMode ? "installed" : "dist"} host options, page attachment, page question, Stop, history, and project approval completed`);
+  note(`PASS: ${installedMode ? "installed" : "dist"} host layout, error mapping, copy actions, page attachment, scrolling, page question, Stop, history, and project approval completed`);
 }
 
 function childPids(pid) {

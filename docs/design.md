@@ -99,7 +99,11 @@ profile directory and the smoke script writes its own profile-local manifest.
 
 The side panel is a task surface: a fixed header, an independently scrolling
 transcript, and a composer dock that keeps pending approvals above the prompt.
-Setup and occasional operator work live in `options.html`, a tab opened from the
+The transcript follows new output only while the reader is within 80 CSS pixels
+of the bottom; scrolling up leaves the position alone and reveals **Jump to
+latest**. Approval cards live outside the transcript scroller in a capped tray,
+so a pending card cannot be scrolled away while the transcript is read. Setup
+and occasional operator work live in `options.html`, a tab opened from the
 panel menu. Settings has read-only Workspaces, on-demand Environment checks, and
 About/setup commands. It never renders turn history or messages, and it cannot
 change the allowlist, the panel's workspace selection, the model, or any
@@ -109,7 +113,32 @@ The panel and options page share `extension/native-client.js`, which owns one
 native port, sends `hello`, and reassembles chunked host messages. The options
 page requests only `workspaces` and `diagnostics`; event and replay frames are
 ignored. Both pages use their own request IDs and render only the responses they
-asked for.
+asked for. `extension/view-state.js` holds dependency-free helpers for the
+three view modes, new-session/workspace/history/reset cursors, the disabled-Send
+gate, near-bottom detection, and host error guidance. The panel wires them to
+the DOM; the options page uses the same error guidance. Unit tests exercise the
+transitions without Chrome or a host.
+
+Errors are translated into a short sentence plus at most one primary action:
+**Open Settings**, **Retry**, or **Stop**. Workspace, environment, and approval
+failures link to the relevant Settings section; session-list and replay
+failures retry the History drawer; `busy` offers Stop. A copy button carries the
+operator command (`workspace list`, `doctor`, or `approval install`) when one is
+relevant, and the bounded daemon text stays collapsed under **Technical
+detail**. When the host is missing or disconnected, a setup card replaces the
+long raw error with install/doctor steps, **Open Settings**, a copyable setup
+command, and **Retry**. The same offline callout appears in Settings.
+
+The composer always explains a disabled **Ask Cake** button: offline, a running
+turn, an in-flight replay, history mode, or an empty prompt. The transcript is a
+non-live labelled region with `aria-busy` during a turn; a separate polite
+announcement region reports only state changes such as connected, working,
+approval required, stopped, and complete. Streaming tokens are not announced.
+Dialogs restore focus to their trigger, History focuses its selector and then
+the read-only action, and the panel respects dark mode, narrow widths, keyboard
+focus, and reduced-motion preferences. Assistant code blocks get a DOM-generated
+copy button; resume commands, workspace paths, and setup commands are copyable
+from the panel or Settings.
 
 ## Page-first boundary
 
@@ -389,11 +418,11 @@ to `http`, `https`, and `mailto`; unsafe schemes are rendered as plain text.
 
 | Failure | Behavior |
 | --- | --- |
-| Native manifest missing | The panel shows the packaging instructions; no daemon starts. |
-| Workspace not allowlisted | The daemon rejects the prompt with `workspace_not_allowed`; no Cake process starts. The panel offers **Open Settings** for the read-only allowlist. |
-| Allowlist unreadable | Project prompts fail with `workspaces_unavailable`; page mode still works. The panel offers **Open Settings** for the read-only allowlist. |
-| Approval hook not installed | Project prompts fail with `approval_unavailable`; no Cake process starts. Page mode still works. The panel offers **Open Settings** → Environment; run `cake-chrome-host approval install`. |
-| Private env file unsafe | Prompts fail with `environment_unavailable`; no Cake process starts. The panel shows **Open Settings**, and Settings → Environment reports the file as unsafe with the doctor remediation. Run `cake-chrome-host doctor`, fix the file mode or syntax, or remove the file. |
+| Native manifest missing | The panel replaces the error with a setup card: install/doctor steps, **Open Settings**, copyable setup commands, and **Retry**; no daemon starts. |
+| Workspace not allowlisted | The daemon rejects the prompt with `workspace_not_allowed`; no Cake process starts. The panel shows a short message with **Open Settings** → Workspaces, a copyable `cake-chrome-host workspace list`, and collapsed detail. |
+| Allowlist unreadable | Project prompts fail with `workspaces_unavailable`; page mode still works. The panel shows **Open Settings** → Workspaces and the same copyable list command. |
+| Approval hook not installed | Project prompts fail with `approval_unavailable`; no Cake process starts. Page mode still works. The panel shows **Open Settings** → Environment and a copyable `cake-chrome-host approval install`. |
+| Private env file unsafe | Prompts fail with `environment_unavailable`; no Cake process starts. The panel shows **Open Settings** → Environment and a copyable `cake-chrome-host doctor`; Settings reports the file as unsafe with the doctor remediation. |
 | Provider credential missing | Cake exits with its environment-variable error. The panel appends the `printf ... | cake-chrome-host env set NAME` command; the next prompt uses the file without a daemon restart. Settings → Environment reports the credential as missing without a name. |
 | Diagnostics busy | The daemon rejects a probe with `busy` while a turn or replay is active; Settings shows a stop-and-retry message and leaves prompt handling unchanged. |
 | Diagnostics Cake missing | Settings → Environment reports Cake as unavailable and leaves prompts available so a page question still produces Cake's own startup error. |
@@ -408,9 +437,9 @@ to `http`, `https`, and `mailto`; unsafe schemes are rendered as plain text.
 | Daemon dies | The shim disconnects; the panel reconnects and auto-starts a new daemon, which loads the persisted history and replays by sequence. An unfinished turn is closed with `turn.failed`. |
 | History missing or trimmed | The daemon sends `reset`; the panel clears the transcript and continues from the retained range. |
 | History file unsafe or unreadable | The daemon fails to start and names `history.jsonl`; fix or remove the file. A corrupt or partial suffix is discarded instead. |
-| Session list unavailable | The panel shows `sessions_unavailable`; page and project prompts still work. Refresh after fixing Cake or the private environment file. |
-| Session not in workspace | The daemon rejects the replay with `session_not_found`; no Cake child starts. |
-| Cake replay fails | The panel receives `session.replay.failed` and keeps the partial transcript; the next prompt still works. |
+| Session list unavailable | The panel shows a short `sessions_unavailable` message with **Retry**, a copyable `cake-chrome-host doctor`, and collapsed detail; page and project prompts still work. |
+| Session not in workspace | The daemon rejects the replay with `session_not_found`; no Cake child starts. The panel offers **Retry** for the History drawer and keeps the daemon detail collapsed. |
+| Cake replay fails | The panel receives `session.replay.failed` and keeps the partial transcript; the error offers **Retry** for History and the next prompt still works. |
 | Daemon dies mid-replay | The new daemon appends `session.replay.failed` for the unclosed hydration, so the panel can leave the loading state. |
 | Slow client | Its bounded outbound queue closes; it reconnects and replays by sequence. |
 

@@ -49,7 +49,19 @@ calls a model; the read-only history banner offers the
 `cd ... && cake --resume <uuid>` command for continuing in a terminal. Page-only
 sessions live in the host's private page workspace. **New session** in the panel
 header clears the current view without changing the workspace or the attached
-page.
+page. The transcript follows streaming output only while you are near the
+bottom; scroll up to read and it stays put, with **Jump to latest** to return.
+Pending approvals sit in a tray above the composer and stay visible while the
+transcript scrolls. Assistant code blocks and resume commands have copy
+buttons.
+
+Host errors are reduced to a short message with **Open Settings**, **Retry**,
+**Stop**, or a copyable operator command when one applies. The daemon text stays
+under **Technical detail**. If the host is missing or offline, the panel shows
+install/doctor steps with **Open Settings**, a copyable setup command, and
+**Retry** instead of a long raw error; Settings shows the same offline callout.
+A disabled **Ask Cake** button explains whether it is waiting for a connection,
+a running turn, a replay, history mode, or a question.
 
 Assistant answers are rendered as Markdown by a local, dependency-free
 renderer. It escapes all text, never interprets raw HTML, does not load remote
@@ -209,25 +221,29 @@ because a Finder-launched Chrome will not inherit it. It never prints a value.
 `just build` writes `dist/cake-chrome-host` and copies the extension to
 `dist/extension`. `just ci` runs formatting, vet, Go tests, extension checks,
 build, a version check, and the offline install QA. CI tests use a fake Cake
-binary and never call a model. `just install-qa` alone exercises install,
-repeat install, origin mismatch, stale host path, scoped uninstall, and repeated
-uninstall under a temporary `HOME`; it starts no browser and makes no model
-calls.
+binary and never call a model. Extension tests also cover the pure view-state
+helpers for new sessions, workspace switches, history entry, reset, send gating,
+near-bottom scrolling, and error guidance. `just install-qa` alone exercises
+install, repeat install, origin mismatch, stale host path, scoped uninstall, and
+repeated uninstall under a temporary `HOME`; it starts no browser and makes no
+model calls.
 
 `just smoke` is a separate developer check that drives a real Chrome for
-Testing side panel through the Settings workspace and environment checks, the
-page-attachment preview, a page question, a Stop, history, and a project-mode
-approval card. It downloads Chrome for Testing into `.smoke/browsers` and uses a
-throwaway profile and profile-local native manifest. On macOS it launches
-Chrome through a signed LaunchServices helper app, so it can run inside Cake's
-sandbox; it writes the shell's configured `api_key_env` values into the smoke
-host's private environment file. On other platforms run it from a normal
-terminal. It still needs the provider environment Cake needs and is
-intentionally not part of `just ci`.
+Testing side panel through Settings workspace/environment checks, narrow dark
+and reduced-motion layout, actionable workspace errors, copy actions, the
+page-attachment preview, a page question, reader-position scrolling and **Jump
+to latest**, a Stop, history, and a project-mode approval tray. It downloads
+Chrome for Testing into `.smoke/browsers` and uses a throwaway profile and
+profile-local native manifest. On macOS it launches Chrome through a signed
+LaunchServices helper app, so it can run inside Cake's sandbox; it writes the
+shell's configured `api_key_env` values into the smoke host's private
+environment file. On other platforms run it from a normal terminal. It still
+needs the provider environment Cake needs and is intentionally not part of
+`just ci`.
 
 `just smoke-installed` builds and installs the host into `~/bin`, then repeats
-the same options, attachment, page-question, Stop, history, and approval checks
-against that installed host.
+the same layout, error, copy, attachment, page-question, scrolling, Stop,
+history, and approval checks against that installed host.
 It still uses a throwaway Chrome profile and temporary state/config directories,
 links the real Cake settings for the page-mode model, and verifies that the
 native manifest, daemon, and approval hook point at the installed binary. Only
@@ -237,8 +253,8 @@ runs, is in [docs/manual-qa.md](docs/manual-qa.md).
 
 ## Try it
 
-For the repeatable version of the options, attachment, page-question, Stop,
-history, and approval check, run:
+For the repeatable version of the options, layout, error, copy, attachment,
+page-question, scrolling, Stop, history, and approval check, run:
 
 ```sh
 just smoke
@@ -246,9 +262,13 @@ just smoke
 
 It builds the extension and host, uses a disposable Chrome for Testing profile,
 serves a fixture page, opens Settings to check the workspace list and page-mode
-environment, previews and attaches the page, asks a real question, starts a
-second turn, and clicks **Stop**. It then selects a fake project workspace and
-verifies the approval card, **Allow once**, and completion. Success requires the
+environment, checks a 320-pixel dark/reduced-motion layout, rejects an
+unallowlisted workspace and verifies the actionable error, and copies a
+workspace path and setup commands. It previews and attaches the page, asks a
+real question, starts a second turn, checks that scrolling up stops forced
+autoscroll and that **Jump to latest** returns, and clicks **Stop**. It then
+selects a fake project workspace and verifies the visible approval tray,
+**Allow once**, a copyable code block, and completion. Success requires the
 environment checks to pass without exposing a credential name or value, the
 attachment dialog and chip, the phrase `walnut-orbit-42`, a copyable session
 footer, `Stopped.`, `Allowed once`, a read-only history view, workspace
@@ -336,7 +356,7 @@ it.
 
 | Path | Purpose |
 | --- | --- |
-| `extension/` | MV3 background worker, side panel, shared native client, and read-only options page. No build step. |
+| `extension/` | MV3 background worker, side panel, shared native client and view-state helpers, and read-only options page. No build step. |
 | `host/cmd/cake-chrome-host/` | Host binary entry point. |
 | `host/internal/native/` | Native framing, chunking, daemon autostart. |
 | `host/internal/config/` | State paths, Cake discovery, workspace allowlist, and private environment file. |
@@ -348,7 +368,7 @@ it.
 | `docs/design.md` | Process model, security boundaries, and phase plan. |
 | `docs/extension-development.md` | Repeatable Chrome for Testing and side-panel smoke workflow. |
 | `docs/manual-qa.md` | Desktop Chrome QA matrix, expected results, and recorded runs. |
-| `scripts/smoke-chrome.mjs` | Automated `just smoke` and `just smoke-installed` driver for options, attachment, page question, Stop, history, and approval checks. |
+| `scripts/smoke-chrome.mjs` | Automated `just smoke` and `just smoke-installed` driver for options, layout, error mappings, copy actions, attachment, page question, scrolling, Stop, history, and approval checks. |
 | `packaging/` | Native-messaging manifest installer documentation and template. |
 
 ## Security

@@ -12,7 +12,7 @@
         <span class="mark" aria-hidden="true">C</span>
         <div>
           <h1>Cake settings</h1>
-          <p id="connection-status" class="status" data-state="connecting">Connecting…</p>
+          <p id="connection-status" class="status" role="status" aria-live="polite" data-state="connecting">Connecting…</p>
         </div>
       </div>
       <button id="reconnect" class="quiet" type="button">Reconnect</button>
@@ -25,7 +25,34 @@
     </nav>
 
     <main>
-      <div id="error" class="error" role="alert" hidden></div>
+      <div id="error" class="error" role="alert" hidden>
+        <p id="error-text" class="error-text"></p>
+        <details id="error-detail" class="error-detail" hidden>
+          <summary>Technical detail</summary>
+          <pre id="error-detail-text"></pre>
+        </details>
+      </div>
+
+      <section id="offline-setup" class="offline-setup" hidden aria-labelledby="offline-heading">
+        <div class="section-heading">
+          <div>
+            <h2 id="offline-heading">Local host offline</h2>
+            <p class="muted">
+              Install or update the host, register its native-messaging manifest, and restart Chrome.
+              The About &amp; setup section has the exact commands.
+            </p>
+          </div>
+          <a class="button-link" href="#about">Setup details</a>
+        </div>
+        <div class="button-row">
+          <button id="offline-reconnect" class="primary" type="button">Reconnect</button>
+          <button
+            class="copy-button"
+            type="button"
+            data-copy="cake-chrome-host install&#10;cake-chrome-host doctor"
+          >Copy setup commands</button>
+        </div>
+      </section>
 
       <section id="workspaces" class="settings-card" aria-labelledby="workspaces-heading">
         <div class="section-heading">

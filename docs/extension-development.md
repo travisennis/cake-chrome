@@ -5,18 +5,25 @@
 `just smoke` automates the rest of this document: it builds `dist`, installs
 Chrome for Testing under `.smoke/browsers` if needed, creates a throwaway
 profile and profile-local native manifest, serves a fixture page, triggers the
-toolbar action, opens the Settings workspace and environment checks, previews and
-attaches the page, asks a real question, starts a second turn, and clicks
-**Stop**. It then selects a fake project workspace and checks that the approval
-card appears, **Allow once** is sent, and the project turn completes. It verifies
-the fixture phrase, the attachment dialog and chip, the Settings workspaces and
-page-mode environment response, the Markdown-rendered assistant body, a copyable
-session footer, New session, `Stopped.`, `Allowed once`, a read-only history
-drawer, workspace persistence across a panel reload, and that the smoke daemon
-has no active Cake child afterward. The Markdown renderer's escaping and URL
-rules have dependency-free unit tests in `scripts/markdown.test.mjs`, and the
-shared native client's hello, chunk reassembly, disconnect, and post-disconnect
-behavior is covered in `scripts/native-client.test.mjs`; both run in `just ci`.
+toolbar action, opens the Settings workspace and environment checks, checks a
+320-pixel dark/reduced-motion layout, rejects an unallowlisted workspace and
+verifies the short error/action/detail mapping, and copies a workspace path and
+setup commands. It previews and attaches the page, asks a real question, starts
+a second turn, scrolls the transcript up to verify forced autoscroll stops and
+**Jump to latest** returns, and clicks **Stop**. It then selects a fake project
+workspace and checks that the approval card stays visible above the composer,
+**Allow once** is sent, a generated code block copies, and the project turn
+completes. It verifies the fixture phrase, the attachment dialog and chip, the
+Settings workspaces and page-mode environment response, the Markdown-rendered
+assistant body, a copyable session footer, New session, `Stopped.`, `Allowed
+once`, a read-only history drawer, workspace persistence across a panel reload,
+and that the smoke daemon has no active Cake child afterward. The Markdown
+renderer's escaping and URL rules have dependency-free unit tests in
+`scripts/markdown.test.mjs`, the shared native client's hello, chunk
+reassembly, disconnect, and post-disconnect behavior is covered in
+`scripts/native-client.test.mjs`, and the pure view-state transitions, send
+gate, near-bottom check, and error guidance are covered in
+`scripts/view-state.test.mjs`; all run in `just ci`.
 
 `just smoke-installed` runs `just install` first and repeats the same checks
 against `~/bin/cake-chrome-host`. It uses the same disposable profile and

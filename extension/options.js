@@ -1,9 +1,15 @@
 import {createNativeClient, PROTOCOL_VERSION} from "./native-client.js";
+import {errorGuidance} from "./view-state.js";
 
 const ui = {
   status: document.getElementById("connection-status"),
   reconnect: document.getElementById("reconnect"),
+  offlineSetup: document.getElementById("offline-setup"),
+  offlineReconnect: document.getElementById("offline-reconnect"),
   error: document.getElementById("error"),
+  errorText: document.getElementById("error-text"),
+  errorDetail: document.getElementById("error-detail"),
+  errorDetailText: document.getElementById("error-detail-text"),
   currentWorkspace: document.getElementById("current-workspace"),
   workspacesNote: document.getElementById("workspaces-note"),
   workspaceList: document.getElementById("workspace-list"),
@@ -34,14 +40,32 @@ function setStatus(label, state) {
   ui.status.dataset.state = state;
 }
 
-function showError(message) {
-  ui.error.textContent = String(message || "");
+function showError(message, options = {}) {
+  if (typeof options === "string") {
+    options = {code: options};
+  }
+  const raw = String(message || "Something went wrong.");
+  const code = String(options.code || "");
+  const guidance = errorGuidance(code);
+  const short = guidance?.message || raw;
+  const detail = options.detail !== undefined
+    ? String(options.detail || "")
+    : guidance
+      ? `${code}: ${raw}`
+      : "";
+  ui.errorText.textContent = short;
+  ui.errorDetail.hidden = !detail;
+  ui.errorDetail.open = false;
+  ui.errorDetailText.textContent = detail;
   ui.error.hidden = false;
 }
 
 function clearError() {
   ui.error.hidden = true;
-  ui.error.textContent = "";
+  ui.errorText.textContent = "";
+  ui.errorDetail.hidden = true;
+  ui.errorDetail.open = false;
+  ui.errorDetailText.textContent = "";
 }
 
 function setControls() {
@@ -83,14 +107,14 @@ function handleDisconnect(error) {
   diagnosticsLoading = false;
   client = null;
   setStatus("Offline", "offline");
+  ui.offlineSetup.hidden = false;
   ui.hostVersion.textContent = "Offline";
   ui.workspacesNote.textContent = "Connect to load the host allowlist.";
   ui.diagnosticsNote.textContent = "Connect to run an environment check.";
   setControls();
-  const detail = error ? ` (${error})` : "";
-  showError(
-    `The local Cake host is not available${detail}. Run \`cake-chrome-host install\` and \`cake-chrome-host doctor\`, then reconnect.`,
-  );
+  showError("The local Cake host is not available. Follow About & setup, then reconnect.", {
+    detail: error ? String(error) : "",
+  });
 }
 
 function handleMessage(message) {
@@ -105,6 +129,7 @@ function handleMessage(message) {
     case "hello":
       connected = true;
       clearError();
+      ui.offlineSetup.hidden = true;
       setStatus("Connected", "connected");
       ui.hostVersion.textContent = message.daemon_version
         ? `cake-chrome-host ${message.daemon_version}`
@@ -140,7 +165,7 @@ function handleHostError(message) {
   if (requestID === workspacesRequest) {
     workspacesRequest = "";
     ui.workspacesNote.textContent = "Could not load the workspace allowlist.";
-    showError(text);
+    showError(text, {code});
     return;
   }
   if (requestID === diagnosticsRequest) {
@@ -153,10 +178,10 @@ function handleHostError(message) {
       return;
     }
     ui.diagnosticsNote.textContent = "Could not check the environment.";
-    showError(text);
+    showError(text, {code});
     return;
   }
-  showError(text);
+  showError(text, {code});
 }
 
 function requestWorkspaces() {
@@ -451,6 +476,7 @@ async function loadSelection() {
 }
 
 ui.reconnect.addEventListener("click", connect);
+ui.offlineReconnect.addEventListener("click", connect);
 ui.refreshWorkspaces.addEventListener("click", requestWorkspaces);
 ui.diagnosticsCheck.addEventListener("click", requestDiagnostics);
 ui.diagnosticsMode.addEventListener("change", () => {

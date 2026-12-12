@@ -1,21 +1,45 @@
 import {renderMarkdown} from "./markdown.js";
 import {createNativeClient, PROTOCOL_VERSION} from "./native-client.js";
+import {
+  errorGuidance,
+  helloCursor,
+  historyEntryView,
+  isNearBottom,
+  newSessionView,
+  resetView,
+  sendGate,
+  workspaceSwitchView,
+} from "./view-state.js";
 
 const MAX_PAGE_TEXT = 60000;
 const MAX_SELECTION = 20000;
 const MAX_SESSIONS = 100;
+const SETUP_COMMANDS = "cake-chrome-host install\ncake-chrome-host doctor";
 
 const ui = {
   status: document.getElementById("status"),
+  announcer: document.getElementById("announcer"),
   menu: document.getElementById("menu"),
+  menuButton: document.getElementById("menu-button"),
   menuHistory: document.getElementById("menu-history"),
   menuEnvironment: document.getElementById("menu-environment"),
   menuWorkspaces: document.getElementById("menu-workspaces"),
   menuAbout: document.getElementById("menu-about"),
   menuReconnect: document.getElementById("menu-reconnect"),
+  setup: document.getElementById("setup"),
+  setupText: document.getElementById("setup-text"),
+  setupSettings: document.getElementById("setup-settings"),
+  setupCopy: document.getElementById("setup-copy"),
+  setupRetry: document.getElementById("setup-retry"),
+  setupDetail: document.getElementById("setup-detail"),
+  setupDetailText: document.getElementById("setup-detail-text"),
   error: document.getElementById("error"),
   errorText: document.getElementById("error-text"),
   errorAction: document.getElementById("error-action"),
+  errorCopy: document.getElementById("error-copy"),
+  errorDismiss: document.getElementById("error-dismiss"),
+  errorDetail: document.getElementById("error-detail"),
+  errorDetailText: document.getElementById("error-detail-text"),
   workspace: document.getElementById("workspace"),
   workspaceMode: document.getElementById("workspace-mode"),
   newSession: document.getElementById("new-session"),
@@ -45,8 +69,10 @@ const ui = {
   pageRemove: document.getElementById("page-remove"),
   approvals: document.getElementById("approvals"),
   transcript: document.getElementById("transcript"),
+  jumpLatest: document.getElementById("jump-latest"),
   prompt: document.getElementById("prompt"),
   send: document.getElementById("send"),
+  sendNote: document.getElementById("send-note"),
   stop: document.getElementById("stop"),
   usage: document.getElementById("usage"),
 };
@@ -86,18 +112,71 @@ let approvalCards = new Map();
 let markdownFrame = 0;
 let markdownPending = new Set();
 let sawAssistantFinal = false;
+let followOutput = true;
+let setupVisible = false;
+let announceTimer = 0;
 
 function setStatus(label, state) {
   ui.status.textContent = label;
   ui.status.dataset.state = state;
 }
 
-function showError(message, settingsSection = "") {
-  ui.errorText.textContent = message;
-  ui.errorAction.hidden = !settingsSection;
-  ui.errorAction.textContent = settingsSection ? "Open Settings" : "";
-  ui.errorAction.dataset.section = settingsSection;
+function announce(text) {
+  const value = String(text || "").trim();
+  if (!value) {
+    return;
+  }
+  clearTimeout(announceTimer);
+  ui.announcer.textContent = "";
+  announceTimer = setTimeout(() => {
+    ui.announcer.textContent = value;
+  }, 30);
+}
+
+function showError(message, options = {}) {
+  if (typeof options === "string") {
+    options = {code: options};
+  }
+  const raw = String(message || "Something went wrong.");
+  const code = String(options.code || "");
+  const guidance = errorGuidance(code);
+  const short = guidance?.message || raw;
+  const action = String(options.action || guidance?.action || "");
+  const section = String(options.section || guidance?.section || "");
+  const retry = String(options.retry || guidance?.retry || "");
+  const command = String(options.command || guidance?.command || "");
+  const detail = options.detail !== undefined
+    ? String(options.detail || "")
+    : guidance
+      ? `${code}: ${raw}`
+      : "";
+
+  ui.errorText.textContent = short;
+  ui.errorAction.hidden = !action;
+  ui.errorAction.textContent = actionLabel(action);
+  ui.errorAction.dataset.action = action;
+  ui.errorAction.dataset.section = section;
+  ui.errorAction.dataset.retry = retry;
+  ui.errorCopy.hidden = !command;
+  ui.errorCopy.dataset.command = command;
+  ui.errorCopy.title = command;
+  ui.errorDetail.hidden = !detail;
+  ui.errorDetail.open = false;
+  ui.errorDetailText.textContent = detail;
   ui.error.hidden = false;
+}
+
+function actionLabel(action) {
+  if (action === "settings") {
+    return "Open Settings";
+  }
+  if (action === "retry") {
+    return "Retry";
+  }
+  if (action === "stop") {
+    return "Stop";
+  }
+  return "Action";
 }
 
 function clearError() {
@@ -105,17 +184,67 @@ function clearError() {
   ui.errorText.textContent = "";
   ui.errorAction.hidden = true;
   ui.errorAction.textContent = "";
+  delete ui.errorAction.dataset.action;
   delete ui.errorAction.dataset.section;
+  delete ui.errorAction.dataset.retry;
+  ui.errorCopy.hidden = true;
+  delete ui.errorCopy.dataset.command;
+  ui.errorCopy.title = "";
+  ui.errorDetail.hidden = true;
+  ui.errorDetail.open = false;
+  ui.errorDetailText.textContent = "";
 }
 
-function settingsSectionForError(code) {
-  if (code === "environment_unavailable" || code === "approval_unavailable") {
-    return "environment";
+function showSetup(detail = "") {
+  const first = !setupVisible;
+  setupVisible = true;
+  ui.setup.hidden = false;
+  ui.setupDetail.hidden = !detail;
+  ui.setupDetail.open = false;
+  ui.setupDetailText.textContent = String(detail || "");
+  ui.setupRetry.disabled = false;
+  clearError();
+  updateEmptyState();
+  if (first) {
+    announce("Cake host offline. Setup steps and Settings are available.");
   }
-  if (code === "workspace_not_allowed" || code === "workspaces_unavailable") {
-    return "workspaces";
+}
+
+function hideSetup() {
+  if (!setupVisible && ui.setup.hidden) {
+    return;
   }
-  return "";
+  setupVisible = false;
+  ui.setup.hidden = true;
+  ui.setupDetail.hidden = true;
+  ui.setupDetail.open = false;
+  ui.setupDetailText.textContent = "";
+  updateEmptyState();
+}
+
+function runErrorAction() {
+  const action = ui.errorAction.dataset.action || "";
+  if (action === "settings") {
+    openSettings(ui.errorAction.dataset.section || "");
+    return;
+  }
+  if (action === "stop") {
+    stopTurn();
+    return;
+  }
+  if (action === "retry") {
+    const retry = ui.errorAction.dataset.retry || "connect";
+    clearError();
+    if (retry === "sessions") {
+      if (ui.historyDialog.open) {
+        requestSessions();
+      } else {
+        openHistory();
+      }
+      return;
+    }
+    connect();
+  }
 }
 
 function setBusy(next) {
@@ -127,9 +256,14 @@ function setBusy(next) {
   updateMenuControls();
   updateAttachControls();
   updateSend();
+  updateTranscriptBusy();
   if (!next) {
     refreshWorkspacesIfPending();
   }
+}
+
+function updateTranscriptBusy() {
+  ui.transcript.setAttribute("aria-busy", busy || replaying ? "true" : "false");
 }
 
 function refreshWorkspacesIfPending() {
@@ -140,21 +274,17 @@ function refreshWorkspacesIfPending() {
 }
 
 function updateSend() {
-  const empty = !ui.prompt.value.trim();
-  ui.send.disabled = busy || replaying || viewMode === "history" || !hadHello || empty;
-  if (busy) {
-    ui.send.title = "Cake is running. Stop the current turn before asking again.";
-  } else if (replaying) {
-    ui.send.title = "A saved session is loading.";
-  } else if (viewMode === "history") {
-    ui.send.title = "Start a new session before asking Cake.";
-  } else if (!hadHello) {
-    ui.send.title = "Connect to the local Cake host first.";
-  } else if (empty) {
-    ui.send.title = "Type a question first.";
-  } else {
-    ui.send.title = "Ask Cake";
-  }
+  const gate = sendGate({
+    connected: hadHello,
+    busy,
+    replaying,
+    mode: viewMode,
+    prompt: ui.prompt.value,
+  });
+  ui.send.disabled = gate.disabled;
+  ui.send.title = gate.reason || "Ask Cake";
+  ui.sendNote.hidden = !gate.disabled;
+  ui.sendNote.textContent = gate.reason;
 }
 
 function updateWorkspaceControls() {
@@ -188,6 +318,7 @@ function setReplaying(next) {
   updateMenuControls();
   updateAttachControls();
   updateHistoryBanner();
+  updateTranscriptBusy();
   if (!next) {
     refreshWorkspacesIfPending();
   }
@@ -296,7 +427,11 @@ function renderWorkspaces() {
   renderWorkspaceMode();
   if (previous !== selectedWorkspace) {
     resetSessions();
-    beginNewView({focus: false, clearError: false});
+    beginNewView({
+      focus: false,
+      clearError: false,
+      transition: workspaceSwitchView({lastSeq, workspace: selectedWorkspace}),
+    });
   }
   if (ui.historyDialog.open) {
     requestSessions();
@@ -314,6 +449,9 @@ function renderWorkspaceMode() {
 }
 
 function emptyStateText() {
+  if (!hadHello) {
+    return "Cake is offline. Follow the setup steps above, then retry the connection.";
+  }
   const selected = workspaces.find((workspace) => workspace.path === selectedWorkspace);
   if (selected) {
     return `New project session in ${selected.name}. Ask Cake anything; tool use needs approval.`;
@@ -356,30 +494,32 @@ function setViewMode(next) {
   updateAttachControls();
 }
 
-function beginNewView({focus = true, clearError: clear = true} = {}) {
+function beginNewView({focus = true, clearError: clear = true, transition = null} = {}) {
   clearApprovals();
   if (clear) {
     clearError();
   }
+  const next = transition || newSessionView({lastSeq, workspace: selectedWorkspace});
   clearTranscript(emptyStateText());
   ui.usage.textContent = "";
-  currentTurn = null;
-  currentRequest = null;
+  currentTurn = next.currentTurn;
+  currentRequest = next.currentRequest;
   replayRequest = null;
-  replaySession = "";
-  replayResumeCommand = "";
+  replaySession = next.replaySession;
+  replayResumeCommand = next.replayResumeCommand;
   assistantNode = null;
   assistantItem = null;
   assistantByItem.clear();
   toolNodes.clear();
   sawAssistantFinal = false;
-  currentWorkspace = selectedWorkspace;
-  viewStartSeq = Math.max(0, lastSeq);
-  viewStartInitialized = true;
+  currentWorkspace = next.currentWorkspace;
+  viewStartSeq = next.viewStartSeq;
+  viewStartInitialized = next.viewStartInitialized;
   saveViewStartSeq();
-  setReplaying(false);
-  setBusy(false);
-  setViewMode("compose");
+  setReplaying(next.replaying);
+  setBusy(next.busy);
+  setViewMode(next.mode);
+  announce("New session.");
   if (focus) {
     ui.prompt.focus();
   }
@@ -440,13 +580,17 @@ function resetSessions() {
 
 function openHistory() {
   if (!hadHello) {
-    showError("The local host is not connected. Reconnect before opening history.");
+    showError("The local host is not connected.", {action: "retry", retry: "connect"});
     return;
   }
   closeMenu();
   try {
     if (!ui.historyDialog.open) {
       ui.historyDialog.showModal();
+      requestAnimationFrame(() => {
+        const target = sessions.length ? ui.sessions : ui.refreshSessions;
+        target.focus({preventScroll: true});
+      });
     }
     requestSessions();
   } catch (error) {
@@ -593,6 +737,7 @@ function connect() {
   }
   hadHello = false;
   setStatus("Connecting…", "connecting");
+  ui.setupRetry.disabled = true;
   updateMenuControls();
   client = createNativeClient({
     onMessage: handleNativeMessage,
@@ -612,7 +757,7 @@ function connect() {
 
 function post(message) {
   if (!client) {
-    showError("The local host is not connected.");
+    showError("The local host is not connected.", {action: "retry", retry: "connect"});
     return false;
   }
   return client.post(message);
@@ -629,11 +774,9 @@ function hostUnavailable(error) {
   setReplaying(false);
   resetSessions();
   setStatus("Offline", "offline");
-  const detail = error?.message ? ` (${error.message})` : error ? ` (${error})` : "";
+  const detail = error?.message ? error.message : error ? String(error) : "";
   updateWorkspaceControls();
-  showError(
-    `The local Cake host is not available${detail}. Build it with \`just build\` and install the native-messaging manifest; see packaging/README.md.`,
-  );
+  showSetup(detail);
 }
 
 function handleDisconnect(error) {
@@ -658,12 +801,10 @@ function handleDisconnect(error) {
     addSystem("The host disconnected while loading the session.");
   }
   if (wasConnected) {
-    showError(`The local host disconnected${error ? `: ${error}` : ""}. Reconnecting…`);
+    showSetup(`The local host disconnected${error ? `: ${error}` : ""}. Reconnecting…`);
     scheduleReconnect();
   } else {
-    showError(
-      `The local host could not be reached${error ? `: ${error}` : ""}. Build it with \`just build\` and install the native-messaging manifest; see packaging/README.md.`,
-    );
+    showSetup(error ? String(error) : "The local host could not be reached.");
   }
 }
 
@@ -691,19 +832,22 @@ function handleNativeMessage(message) {
       attachedOnce = true;
       workspacesRefreshPending = false;
       if (!viewStartInitialized) {
-        const latest = Number(message.latest_seq);
-        viewStartSeq = Number.isInteger(latest) && latest >= 0 ? latest : lastSeq;
+        viewStartSeq = helloCursor({latestSeq: message.latest_seq, fallback: lastSeq});
         lastSeq = viewStartSeq;
         viewStartInitialized = true;
         saveViewStartSeq();
       }
       clearError();
+      hideSetup();
       setStatus("Connected", "connected");
       updateWorkspaceControls();
       updateMenuControls();
       updateAttachControls();
       updateSend();
+      updateTranscriptBusy();
+      updateEmptyState();
       requestWorkspaces();
+      announce("Connected to the local Cake host.");
       break;
     case "workspaces":
       setWorkspaces(message.workspaces);
@@ -724,7 +868,7 @@ function handleNativeMessage(message) {
       const requestID = String(message.request_id || "");
       const code = String(message.code || "");
       const text = String(message.message || code || "The host rejected the request.");
-      showError(text, settingsSectionForError(code));
+      showError(text, {code});
       if (requestID && requestID === sessionsRequest) {
         resetSessions();
       }
@@ -780,27 +924,29 @@ function handleNativeMessage(message) {
 }
 
 function resetStream(message) {
-  const nextViewMode = viewMode === "history" ? "compose" : viewMode;
-  lastSeq = Math.max(0, Number(message.oldest_seq || 0) - 1);
-  viewStartSeq = lastSeq;
-  viewStartInitialized = true;
+  const next = resetView({oldestSeq: message.oldest_seq, mode: viewMode});
+  lastSeq = next.lastSeq;
+  viewStartSeq = next.viewStartSeq;
+  viewStartInitialized = next.viewStartInitialized;
   saveViewStartSeq();
   clearApprovals();
   clearTranscript();
   replayRequest = null;
-  replaySession = "";
-  replayResumeCommand = "";
-  setReplaying(false);
-  setViewMode(nextViewMode);
+  replaySession = next.replaySession;
+  replayResumeCommand = next.replayResumeCommand;
+  setReplaying(next.replaying);
+  setViewMode(next.mode);
   addSystem("The host trimmed older events; showing the retained stream.");
-  currentTurn = null;
-  currentRequest = null;
+  currentTurn = next.currentTurn;
+  currentRequest = next.currentRequest;
   assistantNode = null;
   assistantItem = null;
   assistantByItem.clear();
   toolNodes.clear();
-  setBusy(false);
+  setBusy(next.busy);
   setStatus("Connected", "connected");
+  updateTranscriptBusy();
+  announce("The host trimmed older events. The retained conversation is showing.");
 }
 
 function applyEvent(event) {
@@ -817,6 +963,7 @@ function applyEvent(event) {
       sawAssistantFinal = false;
       setBusy(true);
       setStatus("Starting Cake…", "streaming");
+      announce("Cake is working.");
       break;
     case "turn.started":
       currentTurn = event.turn_id || currentTurn;
@@ -1062,9 +1209,14 @@ function addApprovalRequest(event) {
   approvalCards.set(id, card);
   ui.approvals.append(root);
   ui.approvals.hidden = false;
+  ui.approvals.scrollTop = ui.approvals.scrollHeight;
   setStatus("Approval needed", "streaming");
   startApprovalCountdown(card);
   scrollToBottom();
+  announce(`Approval required for ${String(event.tool_name || "a tool")}.`);
+  if (!ui.pageDialog.open && !ui.historyDialog.open) {
+    allow.focus({preventScroll: true});
+  }
 }
 
 function formatApprovalInput(value) {
@@ -1198,12 +1350,18 @@ function clearApprovals() {
 }
 
 function startSessionReplay(event) {
+  const next = historyEntryView({
+    lastSeq,
+    sessionID: event.session_id,
+    workspace: event.workspace || currentWorkspace,
+    replayMode: event.mode,
+  });
   replayRequest = null;
-  replaySession = String(event.session_id || "");
-  replayResumeCommand = String(event.resume_command || "");
-  currentTurn = null;
-  currentRequest = null;
-  currentWorkspace = String(event.workspace || currentWorkspace);
+  replaySession = next.replaySession;
+  replayResumeCommand = next.replayResumeCommand;
+  currentTurn = next.currentTurn;
+  currentRequest = next.currentRequest;
+  currentWorkspace = next.currentWorkspace;
   assistantNode = null;
   assistantItem = null;
   assistantByItem.clear();
@@ -1211,18 +1369,18 @@ function startSessionReplay(event) {
   sawAssistantFinal = false;
   ui.usage.textContent = "";
   clearApprovals();
-  // The event handler advances lastSeq before applying this event, so keep
-  // the replay-started event itself in the persisted view.
-  viewStartSeq = Math.max(0, lastSeq - 1);
-  viewStartInitialized = true;
+  viewStartSeq = next.viewStartSeq;
+  viewStartInitialized = next.viewStartInitialized;
   saveViewStartSeq();
   clearTranscript();
-  setViewMode("history");
+  setViewMode(next.mode);
   const workspace = workspaces.find((item) => item.path === currentWorkspace);
-  const where = event.mode === "project" ? workspace?.name || currentWorkspace : "the page-only workspace";
+  const where = next.replayMode === "project" ? workspace?.name || currentWorkspace : "the page-only workspace";
   addSystem(`Session ${shortSession(replaySession)} — ${where}`);
-  setReplaying(true);
+  setReplaying(next.replaying);
   setStatus("Loading session…", "streaming");
+  announce("Loading saved session.");
+  ui.historyNew.focus({preventScroll: true});
 }
 
 function addSessionMessage(event) {
@@ -1251,19 +1409,22 @@ function completeSessionReplay(event) {
   }
   setReplaying(false);
   setStatus("Connected", "connected");
+  announce("Saved session loaded read-only.");
   refreshHistoryIfOpen();
 }
 
 function failSessionReplay(event) {
+  const message = String(event.error || "cake replay failed.");
   replaySession = "";
   replayResumeCommand = "";
   setReplaying(false);
   setViewMode("compose");
   setStatus("Connected", "connected");
-  const message = String(event.error || "cake replay failed.");
-  showError(`Could not load the session: ${message}`);
+  showError(message, {code: "session_replay_failed"});
   addSystem(`Could not load the session: ${message}`);
+  announce("Saved session failed to load.");
   refreshHistoryIfOpen();
+  ui.prompt.focus();
 }
 
 function completeTurn(event) {
@@ -1294,6 +1455,7 @@ function completeTurn(event) {
   } else {
     addSystem(`${footerLabel}${elapsed}.`);
   }
+  announce(interrupted ? "Stopped." : event.is_error ? "Cake failed." : "Answer complete.");
   currentTurn = null;
   currentRequest = null;
   assistantNode = null;
@@ -1310,6 +1472,7 @@ function failTurn(event) {
   const message = event.error || "Cake failed.";
   showError(message);
   addSystem(`Cake failed: ${message}`);
+  announce("Cake failed.");
   currentTurn = null;
   currentRequest = null;
   assistantNode = null;
@@ -1342,7 +1505,7 @@ function addMessage(role, label, text) {
   body.textContent = text;
   root.append(meta, body);
   ui.transcript.append(root);
-  scrollToBottom();
+  scrollToBottom({force: role === "user"});
   return {root, body, text};
 }
 
@@ -1370,6 +1533,32 @@ function renderMarkdownNode(node) {
   }
   if (node.root.classList.contains("assistant")) {
     node.body.innerHTML = renderMarkdown(node.text);
+    enhanceCodeBlocks(node.body);
+  }
+}
+
+function enhanceCodeBlocks(body) {
+  for (const block of body.querySelectorAll(".md-code")) {
+    if (block.querySelector(".md-code-head")) {
+      continue;
+    }
+    const head = document.createElement("div");
+    head.className = "md-code-head";
+    const language = block.querySelector(".md-code-lang");
+    if (language) {
+      head.append(language);
+    }
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.className = "quiet md-copy";
+    copy.textContent = "Copy";
+    copy.title = "Copy code block";
+    copy.setAttribute("aria-label", "Copy code block");
+    copy.addEventListener("click", () => {
+      copyText(block.querySelector("code")?.textContent || "", copy);
+    });
+    head.append(copy);
+    block.prepend(head);
   }
 }
 
@@ -1444,11 +1633,42 @@ function clearTranscript(text = "") {
     empty.textContent = text;
     ui.transcript.append(empty);
   }
-  scrollToBottom();
+  followOutput = true;
+  scrollToBottom({force: true});
 }
 
-function scrollToBottom() {
+function transcriptNearBottom() {
+  return isNearBottom({
+    scrollTop: ui.transcript.scrollTop,
+    scrollHeight: ui.transcript.scrollHeight,
+    clientHeight: ui.transcript.clientHeight,
+  });
+}
+
+function updateJumpLatest() {
+  ui.jumpLatest.hidden = followOutput && transcriptNearBottom();
+}
+
+function scrollToBottom({force = false} = {}) {
+  if (force) {
+    followOutput = true;
+  }
+  if (!followOutput) {
+    updateJumpLatest();
+    return;
+  }
   ui.transcript.scrollTop = ui.transcript.scrollHeight;
+  updateJumpLatest();
+}
+
+function jumpToLatest() {
+  followOutput = true;
+  const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+  ui.transcript.scrollTo({
+    top: ui.transcript.scrollHeight,
+    behavior: reduceMotion ? "auto" : "smooth",
+  });
+  updateJumpLatest();
 }
 
 function formatNumber(value) {
@@ -1554,12 +1774,15 @@ function savePageDraft() {
   pageDraftIsNew = false;
   ui.pageDialog.close();
   renderPage();
+  ui.attachmentPreview.focus({preventScroll: true});
 }
 
 function cancelPageDraft() {
   pageDraft = null;
   pageDraftIsNew = false;
   ui.pageDialog.close();
+  const target = attachedPage ? ui.attachmentPreview : ui.attach;
+  target.focus({preventScroll: true});
 }
 
 function removeAttachedPage() {
@@ -1568,6 +1791,7 @@ function removeAttachedPage() {
   pageDraftIsNew = false;
   ui.pageDialog.close();
   renderPage();
+  ui.attach.focus({preventScroll: true});
 }
 
 function renderPage() {
@@ -1606,6 +1830,7 @@ function sendPrompt() {
   currentWorkspace = selectedWorkspace;
   setViewMode("live");
   addMessage("user", "You", prompt);
+  scrollToBottom({force: true});
   if (attachedPage) {
     addSystem(`Attached page: ${attachedPage.title || attachedPage.url}`);
   }
@@ -1631,6 +1856,7 @@ function sendPrompt() {
   sawAssistantFinal = false;
   setBusy(true);
   setStatus("Starting Cake…", "streaming");
+  announce("Question sent.");
   if (!post(message)) {
     setBusy(false);
     setStatus("Connected", "connected");
@@ -1679,8 +1905,11 @@ ui.workspace.addEventListener("change", () => {
   selectedWorkspace = ui.workspace.value;
   saveWorkspaceSelection();
   renderWorkspaceMode();
-  beginNewView();
+  beginNewView({
+    transition: workspaceSwitchView({lastSeq, workspace: selectedWorkspace}),
+  });
   resetSessions();
+  announce("Workspace changed.");
   if (ui.historyDialog.open) {
     requestSessions();
   }
@@ -1693,7 +1922,12 @@ ui.menuReconnect.addEventListener("click", () => {
   closeMenu();
   connect();
 });
-ui.errorAction.addEventListener("click", () => openSettings(ui.errorAction.dataset.section || ""));
+ui.setupSettings.addEventListener("click", () => openSettings("about"));
+ui.setupCopy.addEventListener("click", () => copyText(SETUP_COMMANDS, ui.setupCopy));
+ui.setupRetry.addEventListener("click", connect);
+ui.errorAction.addEventListener("click", runErrorAction);
+ui.errorCopy.addEventListener("click", () => copyText(ui.errorCopy.dataset.command || "", ui.errorCopy));
+ui.errorDismiss.addEventListener("click", clearError);
 ui.refreshSessions.addEventListener("click", requestSessions);
 ui.sessions.addEventListener("change", updateSessionControls);
 ui.loadSession.addEventListener("click", loadSelectedSession);
@@ -1708,23 +1942,57 @@ ui.pageRemove.addEventListener("click", removeAttachedPage);
 ui.pageDialog.addEventListener("close", () => {
   pageDraft = null;
   pageDraftIsNew = false;
+  requestAnimationFrame(() => {
+    const active = document.activeElement;
+    if (active && active !== document.body && !ui.pageDialog.contains(active)) {
+      return;
+    }
+    const target = attachedPage ? ui.attachmentPreview : ui.attach;
+    if (target.hidden) {
+      return;
+    }
+    target.focus({preventScroll: true});
+  });
+});
+ui.historyDialog.addEventListener("close", () => {
+  requestAnimationFrame(() => {
+    const active = document.activeElement;
+    if (active && active !== document.body && !ui.historyDialog.contains(active)) {
+      return;
+    }
+    if (viewMode === "history") {
+      ui.historyNew.focus({preventScroll: true});
+    } else if (!replaying) {
+      ui.menuButton.focus({preventScroll: true});
+    }
+  });
 });
 ui.newSession.addEventListener("click", () => beginNewView());
 ui.historyNew.addEventListener("click", () => beginNewView());
 ui.historyCopy.addEventListener("click", () => copyText(replayResumeCommand, ui.historyCopy));
 ui.send.addEventListener("click", sendPrompt);
 ui.stop.addEventListener("click", stopTurn);
+ui.jumpLatest.addEventListener("click", jumpToLatest);
+ui.transcript.addEventListener("scroll", () => {
+  followOutput = transcriptNearBottom();
+  updateJumpLatest();
+});
+window.addEventListener("resize", updateJumpLatest);
 
 ui.prompt.addEventListener("input", updateSend);
 ui.pageText.addEventListener("input", updatePageDraftMeta);
 
 document.addEventListener("keydown", (event) => {
   if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+    if (ui.pageDialog.open || ui.historyDialog.open) {
+      return;
+    }
     event.preventDefault();
     sendPrompt();
   }
   if (event.key === "Escape" && ui.menu.open) {
     closeMenu();
+    ui.menuButton.focus({preventScroll: true});
   }
 });
 document.addEventListener("click", (event) => {

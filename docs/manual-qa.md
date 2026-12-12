@@ -2,9 +2,10 @@
 
 CI covers the host and extension with fake Cake, `just install-qa` covers the
 offline install path, and `just smoke` / `just smoke-installed` cover the
-repeatable options, attachment, page-question, Stop, history, and allow-once
-flow. This checklist covers the parts that need a real Chrome UI: lifecycle
-recovery, approval decisions, and the native-messaging install boundary.
+repeatable options, layout, error, copy, attachment, page-question, scrolling,
+Stop, history, and allow-once flow. This checklist covers the parts that need a
+real Chrome UI: lifecycle recovery, approval decisions, and the native-messaging
+install boundary.
 
 Use a disposable Chrome profile and temporary state/config directories. Never
 load a development build into a desktop profile.
@@ -64,27 +65,30 @@ want the checks to touch the desktop installation.
 | 9 | Approval timeout | Repeat and do not answer for 45 seconds. | The card resolves as timed out/denied, the hook receives `deny`, and the turn completes without running the tool. |
 | 10 | Stop during approval | Leave a card pending and click **Stop**. | The card resolves as denied with a stopped-by-user reason, the transcript says **Stopped.**, and no Cake child remains. |
 | 11 | Multiple pending approvals | Trigger two tool calls in one project turn, allow one, and deny the other. | Two cards appear. Each decision resolves only its card; both the allow and deny outcomes reach Cake; the turn completes without cross-talk. |
-| 12 | Hook missing/stale | Run `cake-chrome-host approval uninstall`, send a project prompt, then install a hook pointing at a different host binary and retry. | Both attempts fail with `approval_unavailable` before `turn.accepted`; no Cake process starts. The panel shows an **Open Settings** action to the Environment section. Page mode still works. Reinstall the current hook before continuing. |
-| 13 | Workspace rejection | Send a prompt naming a path that is not in `workspaces.json`. | The daemon returns `workspace_not_allowed`; no Cake process starts; the allowlist is unchanged. The panel shows an **Open Settings** action to Workspaces, and the selector normally makes this hard by only offering allowlisted paths. |
-| 14 | Uninstall/upgrade | Remove the native manifest and reconnect; restore/reinstall it and reconnect; repeat install and uninstall. | Missing manifest shows the packaging/offline state; reinstall reconnects; install is idempotent; uninstall removes only this host's manifest. `just install-qa` covers the CLI path offline. |
+| 12 | Hook missing/stale | Run `cake-chrome-host approval uninstall`, send a project prompt, then install a hook pointing at a different host binary and retry. | Both attempts fail with `approval_unavailable` before `turn.accepted`; no Cake process starts. The panel shows a short message, **Open Settings** → Environment, a copyable `cake-chrome-host approval install`, and **Technical detail**. Page mode still works. Reinstall the current hook before continuing. |
+| 13 | Workspace rejection | Send a prompt naming a path that is not in `workspaces.json`. | The daemon returns `workspace_not_allowed`; no Cake process starts; the allowlist is unchanged. The panel shows a short message with **Open Settings** → Workspaces, a copyable `workspace list` command, and collapsed detail. The selector normally makes this hard by only offering allowlisted paths. |
+| 14 | Uninstall/upgrade | Remove the native manifest and reconnect; restore/reinstall it and reconnect; repeat install and uninstall. | Missing manifest shows the setup card with install/doctor steps, **Open Settings**, **Copy setup commands**, **Retry**, and collapsed detail instead of a long raw error; reinstall reconnects; install is idempotent; uninstall removes only this host's manifest. `just install-qa` covers the CLI path offline. |
 | 15 | Chrome stable | Load `dist/extension` unpacked from `chrome://extensions`, copy the displayed ID, write the profile-local manifest, and run checks 1, 2, 7, and 8. | Same results as Chrome for Testing. Branded Chrome ignores `--load-extension`; the manual **Load unpacked** path is required. |
 | 16 | Chrome for Testing | Run the automated smoke and the full matrix in a disposable profile. | `just smoke-installed` passes, including page question, Stop, approval, and no orphan Cake. |
 | 17 | Linux / Edge / Brave | Run the same matrix on each target when a machine is available. | Record the browser version and any platform-specific native-manifest path. These are manual-only until runners exist. |
 | 18 | GUI provider credential | Launch Chrome from Finder or the Dock, not a shell. Store the provider variable with `cake-chrome-host env set NAME`, then ask a page question. | The answer succeeds without exporting the variable to the shell that launched Chrome. `cake-chrome-host env list` shows the name, not the value; `doctor` reports the file as present. |
-| 19 | Markdown answer | Ask for a heading, bold and italic text, a bulleted list, inline code, a fenced code block, a table, and a link. Include a literal `<not-html>` token and a `javascript:` link. | The answer renders headings, lists, code, tables, and safe links; raw HTML and the unsafe link appear as text. No remote image is loaded or script executed. |
-| 20 | History drawer | Complete a page or project turn, note its session id and resume command, then open **Menu → History**, refresh, and **View** that session. | The drawer is scoped to the selected workspace and opens with date, first prompt, and View. The transcript rebuilds from `cake replay` with the stored user/assistant messages and tools, status returns to **Connected**, and the read-only banner shows the matching `cd ... && cake --resume <id>` command. The drawer closes after loading; the composer and page controls are hidden and Send is disabled until **Start new session**. Viewing makes no model call and does not resume the session. |
+| 19 | Markdown answer | Ask for a heading, bold and italic text, a bulleted list, inline code, a fenced code block, a table, and a link. Include a literal `<not-html>` token and a `javascript:` link. | The answer renders headings, lists, code, tables, and safe links; each fenced block has a **Copy** button; raw HTML and the unsafe link appear as text. No remote image is loaded or script executed. |
+| 20 | History drawer | Complete a page or project turn, note its session id and resume command, then open **Menu → History**, refresh, and **View** that session. | The drawer is scoped to the selected workspace and opens with date, first prompt, and View; focus starts on the selector or Refresh. The transcript rebuilds from `cake replay` with the stored user/assistant messages and tools, status returns to **Connected**, and the read-only banner shows the matching `cd ... && cake --resume <id>` command with a working copy button. The drawer closes after loading; focus moves to **Start new session**; the composer and page controls are hidden and Send is disabled until **Start new session**. Viewing makes no model call and does not resume the session. |
 | 21 | Environment diagnostics | Launch Chrome from Finder or the Dock with a disposable state. Open **Menu → Environment** with no private file, a process-only credential, and a private-file credential. Select page or project mode, press **Check environment**, then select a project with the approval hook missing, install it, and check again. | Settings reports page/project mode and host, Cake, env-file, model, credential, and approval states. Shell-only and missing credentials warn with the `cake-chrome-host doctor` remediation. No credential name or value appears; the panel does not run diagnostics on startup; **Check environment** updates without a prompt and makes no model call. |
-| 22 | New session | Complete a turn, then click **New session** in the header. | The transcript, approvals, usage, and session footer clear; the workspace and attached page remain; the prompt receives focus. Reloading the side panel does not replay the cleared turn. |
+| 22 | New session | Complete a turn, then click **New session** in the header. | The transcript, approvals, usage, and session footer clear; the workspace and attached page remain; the prompt receives focus. The disabled-Send note reads **Type a question first.** Reloading the side panel does not replay the cleared turn. |
 | 23 | Workspace persistence | Select a project workspace, close and reopen the side panel, then select **Page only**. | The project workspace is still selected after the reload and its mode badge reads project. Selecting **Page only** starts a clean page-mode view without discarding an attached page. |
-| 24 | Settings and workspaces | Open **Menu → Workspaces**, compare the read-only list and current selection with `cake-chrome-host workspace list`, copy a path, refresh, then add a workspace from a terminal and refresh again. | Settings shows the same names and paths as the CLI, marks the panel's current selection, and provides copyable add/remove/list commands. Refresh updates the list and an open panel's selector; Settings has no add, remove, or selection controls. |
+| 24 | Settings and workspaces | Open **Menu → Workspaces**, compare the read-only list and current selection with `cake-chrome-host workspace list`, copy a path, refresh, then add a workspace from a terminal and refresh again. | Settings shows the same names and paths as the CLI, marks the panel's current selection, and provides copyable add/remove/list commands. The path copy button reports **Copied**; Refresh updates the list and an open panel's selector; Settings has no add, remove, or selection controls. |
+| 25 | Scroll and copy | Ask for a long answer, scroll the transcript up while it streams, then click **Jump to latest**. Ask for a fenced code block and click its **Copy** button; do the same with a session footer and history resume command. | Scrolling up stops forced autoscroll and reveals **Jump to latest**; the reader position does not jump while tokens continue. Jump returns to the bottom and hides the control. Each copy action reports **Copied** and places the code, resume command, workspace path, or setup command on the clipboard. |
+| 26 | Actionable errors and offline setup | Remove the native manifest and reopen the panel, then restore it and reconnect. Send a prompt with a path outside `workspaces.json`. | Offline shows the setup card with install/doctor steps, **Open Settings**, **Copy setup commands**, **Retry**, and collapsed technical detail. The workspace rejection shows a short message, **Open Settings** → Workspaces, a copyable `workspace list` command, and the daemon text collapsed under **Technical detail**. Settings shows its own offline callout and setup steps. |
+| 27 | Accessibility and layout | Keyboard-only pass at a ~320-pixel side-panel width with dark mode and reduced motion. Tab through the header, composer, dialogs, approvals, and history; screen-reader-check a streaming turn. | Focus rings are visible, icon-only buttons have names, dialogs restore focus, the transcript is keyboard-scrollable, and no horizontal scrollbar appears. Dark colors and reduced motion apply. Streaming tokens are not announced; only state changes such as working, approval required, stopped, and complete are spoken. |
 
 ## Automated coverage
 
 | Command | Covers |
 | --- | --- |
-| `just ci` | Formatting, vet, host tests, extension checks, build, version, and offline install QA. Extension checks include Markdown escaping, safe-link, and formatting tests plus shared native-client hello, chunk-reassembly, disconnect, and post-disconnect tests. Host tests cover private env parsing, `0600` enforcement, merge precedence, delivery to Cake, pre-turn rejection, durable history across daemon restart, corrupt-tail recovery, bounded compaction, interrupted-turn and interrupted-replay recovery, session listing and replay hydration, replay rejection outside the workspace, replay failure events, busy serialization, and GUI diagnostics (page/project model, credential source, unsafe env file, approval hook, and no credential name/value leakage). Fake Cake; no model calls. |
+| `just ci` | Formatting, vet, host tests, extension checks, build, version, and offline install QA. Extension checks include Markdown escaping, safe-link, and formatting tests; shared native-client hello, chunk-reassembly, disconnect, and post-disconnect tests; and pure view-state tests for new sessions, workspace switches, history entry, reset, send gating, near-bottom scrolling, and error guidance. Host tests cover private env parsing, `0600` enforcement, merge precedence, delivery to Cake, pre-turn rejection, durable history across daemon restart, corrupt-tail recovery, bounded compaction, interrupted-turn and interrupted-replay recovery, session listing and replay hydration, replay rejection outside the workspace, replay failure events, busy serialization, and GUI diagnostics (page/project model, credential source, unsafe env file, approval hook, and no credential name/value leakage). Fake Cake; no model calls. |
 | `just install-qa` | Native manifest install, repeat install, origin mismatch, stale host, scoped uninstall, repeated uninstall under a temporary HOME. |
-| `just smoke` | Real Chrome for Testing settings workspace and environment checks, page attachment preview and chip, page question, Markdown assistant body, copyable session footer, New session, Stop, project allow-once, read-only history drawer, panel reload with workspace persistence, and no active Cake child. |
+| `just smoke` | Real Chrome for Testing settings workspace and environment checks, 320-pixel dark/reduced-motion layout, actionable workspace error with copy command and technical detail, workspace-path/setup-command/resume/code copy actions, page attachment preview and chip, page question, Markdown assistant body, reader-position scrolling and **Jump to latest**, pending-approval visibility, New session, Stop, project allow-once, read-only history drawer, panel reload with workspace persistence, and no active Cake child. |
 | `just smoke-installed` | Same flow against `~/bin/cake-chrome-host`; verifies the installed manifest, daemon, and approval hook. |
 
 ## Recorded runs
@@ -116,6 +120,34 @@ Recorded runs describe the UI and extension version at the time of the run.
 The real model ran only for the page question; the project turn used the fake
 project Cake. `just smoke` passed repeatedly with the options, attachment,
 history, and reload checks.
+
+### 2026-12-11 — macOS panel polish, copy actions, and scrolling
+
+| Field | Value |
+| --- | --- |
+| OS | macOS (arm64) |
+| Browser | Google Chrome for Testing 160.0.8195.19 |
+| Host | `/Users/travisennis/Projects/cake/cake-chrome/dist/cake-chrome-host` (`dev`) |
+| Extension | `gaddbngefogempjehahjimdphmedijnb` |
+| Mode | Dist host, disposable profile/state, fake project Cake |
+
+| Check | Result | Detail |
+| --- | --- | --- |
+| Panel shell | Pass | The transcript had no live-region attribute, the polite announcer existed, the disabled Send explained **Type a question first.**, and Jump to latest was hidden at the bottom. |
+| Narrow/dark/reduced motion | Pass | At 320px in dark mode with `prefers-reduced-motion: reduce`, computed colors changed to the dark palette, transitions collapsed to `1e-05s`, and there was no horizontal overflow. |
+| Copy actions | Pass | Workspace path, setup commands, resume command, history resume command, and a generated code block all reported **Copied**. |
+| Actionable error | Pass | A synthetic unallowlisted workspace prompt produced `This workspace is not in the host allowlist.`, **Open Settings** with the Workspaces target, a copyable `cake-chrome-host workspace list`, and `workspace_not_allowed` under **Technical detail**. |
+| Scrolling | Pass | A streaming long answer was scrolled to the top; forced autoscroll stopped, **Jump to latest** appeared, and clicking it returned to the bottom and hid the control. |
+| Pending approval | Pass | The project approval card stayed fully inside the viewport above the composer after the transcript was scrolled away. |
+| Page attach/focus | Pass | The dialog focused the page text; **Use page** closed it, showed the chip, and restored focus to the chip. |
+| History/focus | Pass | History loaded read-only, closed the drawer, moved focus to **Start new session**, and the banner command copied. |
+| Page question | Pass | Answer `Cake walnut-orbit-42`; Markdown body and copyable footer rendered. |
+| Stop/project/panel reload | Pass | **Stopped.**, no active Cake child, allow-once completed, and the workspace/empty session survived a panel reload. |
+
+The real model ran only for the page question; the project turn used the fake
+project Cake. `just smoke` passed with the new layout, error, copy, scrolling,
+and approval-visibility assertions. `just smoke-installed` and the full manual
+matrix were not rerun for this record.
 
 ### 2026-12-10 — macOS Chrome for Testing
 
@@ -312,4 +344,7 @@ stable run on 2026-12-11 above; no Chrome for Testing session-picker run was
 recorded. Environment diagnostics row 21 passed the browser portion across two
 Chrome for Testing runs (page/project, private-file credential, approval
 missing/restored, and the shell-only and missing credential states); no desktop
-Chrome run was recorded for that row.
+Chrome run was recorded for that row. Rows 25-27 have automated Chrome for
+Testing coverage for scrolling, copy actions, error mapping, layout, focus
+restoration, and the non-live transcript; no manual screen-reader pass or
+desktop-browser run was recorded for those rows.

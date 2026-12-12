@@ -45,6 +45,7 @@ for (const relative of [
   "panel.css",
   "markdown.js",
   "native-client.js",
+  "view-state.js",
   "options.js",
   "options.css",
 ]) {
@@ -66,6 +67,15 @@ for (const id of [
   "menu-about",
   "menu-reconnect",
   "error-action",
+  "error-copy",
+  "error-detail",
+  "error-detail-text",
+  "error-dismiss",
+  "setup",
+  "setup-settings",
+  "setup-copy",
+  "setup-retry",
+  "setup-detail-text",
   "history-banner",
   "history-copy",
   "history-new",
@@ -74,6 +84,7 @@ for (const id of [
   "refresh-sessions",
   "load-session",
   "transcript",
+  "jump-latest",
   "approvals",
   "attach",
   "attachment-chip",
@@ -87,11 +98,23 @@ for (const id of [
   "page-remove",
   "prompt",
   "send",
+  "send-note",
   "stop",
+  "announcer",
 ]) {
   assert(html.includes(`id="${id}"`), `panel.html must include #${id}`);
 }
 assert(html.includes(">View</button>"), "the session action must be labelled View");
+assert(html.includes('id="announcer"') && html.includes('aria-live="polite"'), "the panel must have a polite announcement region");
+assert(html.includes("Jump to latest"), "the panel must have a jump-to-latest control");
+const transcriptTag = html.match(/<section[^>]*id="transcript"[^>]*>/)?.[0] || "";
+assert(!transcriptTag.includes("aria-live"), "the transcript must not announce every streaming token");
+assert(transcriptTag.includes('role="region"'), "the transcript must be a labelled region");
+assert(transcriptTag.includes("tabindex=\"0\""), "the transcript must be keyboard-scrollable");
+assert(
+  html.includes("cake-chrome-host install") && html.includes("cake-chrome-host doctor"),
+  "the panel setup state must name the install and doctor commands",
+);
 assert(!html.includes("diagnostics-list"), "diagnostics belong in the options page");
 assert(!html.includes('id="refresh-diagnostics"'), "the panel must not run diagnostics");
 assert(!html.includes("page-card"), "page attachment belongs in the composer");
@@ -116,6 +139,11 @@ for (const id of [
   "host-version",
   "protocol-version",
   "extension-version",
+  "error-text",
+  "error-detail",
+  "error-detail-text",
+  "offline-setup",
+  "offline-reconnect",
 ]) {
   assert(optionsHtml.includes(`id="${id}"`), `options.html must include #${id}`);
 }
@@ -128,14 +156,14 @@ assert(
   "options.html must document doctor",
 );
 
-for (const relative of ["background.js", "panel.js", "markdown.js", "native-client.js", "options.js"]) {
+for (const relative of ["background.js", "panel.js", "markdown.js", "native-client.js", "view-state.js", "options.js"]) {
   const result = spawnSync(process.execPath, ["--check", join(extension, relative)], {
     encoding: "utf8",
   });
   assert(result.status === 0, `${relative} does not parse:\n${result.stderr}`);
 }
 
-for (const relative of ["smoke-chrome.mjs", "markdown.test.mjs", "native-client.test.mjs"]) {
+for (const relative of ["smoke-chrome.mjs", "markdown.test.mjs", "native-client.test.mjs", "view-state.test.mjs"]) {
   const result = spawnSync(process.execPath, ["--check", join(root, "scripts", relative)], {
     encoding: "utf8",
   });
@@ -151,6 +179,10 @@ assert(
 assert(
   panel.includes('from "./markdown.js"'),
   "panel.js must load the local Markdown renderer",
+);
+assert(
+  panel.includes('from "./view-state.js"'),
+  "panel.js must use the pure view-state helpers",
 );
 assert(
   !panel.includes("connectNative"),
@@ -189,6 +221,15 @@ for (const marker of [
   "openHistory",
   "openSettings",
   "savePageDraft",
+  "newSessionView",
+  "workspaceSwitchView",
+  "historyEntryView",
+  "resetView",
+  "sendGate",
+  "errorGuidance",
+  "jumpToLatest",
+  "showSetup",
+  "announce",
 ]) {
   assert(panel.includes(marker), `panel.js must implement ${marker}`);
 }
@@ -206,6 +247,10 @@ const options = readFileSync(join(extension, "options.js"), "utf8");
 assert(
   options.includes('from "./native-client.js"'),
   "options.js must use the shared native client",
+);
+assert(
+  options.includes('from "./view-state.js"'),
+  "options.js must use the shared error guidance",
 );
 assert(!options.includes("connectNative"), "native messaging belongs in native-client.js");
 assert(!options.includes("chrome.scripting"), "options.js must not read pages");
@@ -250,15 +295,21 @@ const css = readFileSync(join(extension, "panel.css"), "utf8");
 for (const marker of [
   ".app-shell",
   ".transcript",
+  ".transcript-wrap",
+  ".jump-latest",
   ".compose-dock",
   ".attachment-chip",
   ".sheet",
   ".menu",
   ".approval",
   ".markdown",
+  ".md-code-head",
   ".mode-badge",
   ".history-banner",
   ".session-footer",
+  ".setup",
+  ".error-detail",
+  ".send-note",
 ]) {
   assert(css.includes(marker), `panel.css must style ${marker}`);
 }
@@ -272,8 +323,29 @@ assert(
 );
 
 const optionsCss = readFileSync(join(extension, "options.css"), "utf8");
-for (const marker of [".settings-card", ".workspace-list", ".diagnostics-list", ".command-block"]) {
+for (const marker of [
+  ".settings-card",
+  ".workspace-list",
+  ".diagnostics-list",
+  ".command-block",
+  ".offline-setup",
+  ".error-detail",
+  ":focus-visible",
+]) {
   assert(optionsCss.includes(marker), `options.css must style ${marker}`);
+}
+
+const viewState = readFileSync(join(extension, "view-state.js"), "utf8");
+for (const marker of [
+  "export function newSessionView",
+  "export function workspaceSwitchView",
+  "export function historyEntryView",
+  "export function resetView",
+  "export function sendGate",
+  "export function errorGuidance",
+  "export function isNearBottom",
+]) {
+  assert(viewState.includes(marker), `view-state.js must export ${marker}`);
 }
 
 const background = readFileSync(join(extension, "background.js"), "utf8");

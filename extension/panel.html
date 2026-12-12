@@ -19,7 +19,7 @@
             New session
           </button>
           <details id="menu" class="menu">
-            <summary id="menu-button" class="menu-button" aria-label="Settings and actions">Menu</summary>
+            <summary id="menu-button" class="menu-button" aria-label="Settings and actions" aria-haspopup="menu">Menu</summary>
             <div class="menu-list" role="menu">
               <button id="menu-history" type="button" role="menuitem">History</button>
               <button id="menu-environment" type="button" role="menuitem">Environment</button>
@@ -40,12 +40,46 @@
     </header>
 
     <main class="app-shell">
+      <section id="setup" class="setup" hidden aria-labelledby="setup-heading">
+        <div class="setup-head">
+          <div>
+            <h2 id="setup-heading">Connect the local Cake host</h2>
+            <p id="setup-text" class="muted">
+              The panel needs the installed host and its native-messaging manifest.
+            </p>
+          </div>
+          <span class="mode-badge">Offline</span>
+        </div>
+        <ol class="setup-steps">
+          <li>Install the host from Homebrew or this checkout, then run <code>cake-chrome-host install</code> and <code>cake-chrome-host doctor</code>.</li>
+          <li>Restart Chrome and reopen this side panel.</li>
+          <li>Open Settings → Environment to check the model and credential without exposing either.</li>
+        </ol>
+        <div class="button-row">
+          <button id="setup-settings" class="primary" type="button">Open Settings</button>
+          <button id="setup-copy" class="quiet" type="button">Copy setup commands</button>
+          <button id="setup-retry" class="quiet" type="button">Retry</button>
+        </div>
+        <details id="setup-detail" class="error-detail" hidden>
+          <summary>Technical detail</summary>
+          <pre id="setup-detail-text"></pre>
+        </details>
+      </section>
+
       <div id="error" class="error" role="alert" hidden>
-        <span id="error-text"></span>
-        <button id="error-action" class="quiet" type="button" hidden></button>
+        <p id="error-text" class="error-text"></p>
+        <div class="button-row error-actions">
+          <button id="error-action" class="quiet" type="button" hidden></button>
+          <button id="error-copy" class="quiet" type="button" hidden>Copy command</button>
+          <button id="error-dismiss" class="icon-button" type="button" title="Dismiss error" aria-label="Dismiss error">×</button>
+        </div>
+        <details id="error-detail" class="error-detail" hidden>
+          <summary>Technical detail</summary>
+          <pre id="error-detail-text"></pre>
+        </details>
       </div>
 
-      <section id="history-banner" class="history-banner" hidden aria-live="polite">
+      <section id="history-banner" class="history-banner" hidden>
         <div>
           <p class="history-title">
             Viewing saved session <span id="history-session"></span> — read-only.
@@ -58,7 +92,16 @@
         </div>
       </section>
 
-      <section id="transcript" class="transcript" aria-live="polite" aria-label="Conversation"></section>
+      <div class="transcript-wrap">
+        <section
+          id="transcript"
+          class="transcript"
+          role="region"
+          tabindex="0"
+          aria-label="Conversation"
+        ></section>
+        <button id="jump-latest" class="jump-latest" type="button" hidden>Jump to latest</button>
+      </div>
 
       <div class="compose-dock">
         <section id="approvals" class="approvals" aria-label="Tool approvals" hidden></section>
@@ -86,9 +129,10 @@
             </div>
             <div class="button-row">
               <button id="stop" class="danger" type="button" hidden>Stop</button>
-              <button id="send" type="button" disabled>Ask Cake</button>
+              <button id="send" type="button" aria-describedby="send-note" disabled>Ask Cake</button>
             </div>
           </div>
+          <p id="send-note" class="muted send-note" hidden></p>
           <p class="muted hint">Cmd/Ctrl+Enter sends. Attaching a page is explicit and editable.</p>
         </section>
       </div>
@@ -141,6 +185,8 @@
         <button id="load-session" class="primary" type="button" disabled title="View this saved session read-only">View</button>
       </div>
     </dialog>
+
+    <p id="announcer" class="visually-hidden" role="status" aria-live="polite"></p>
 
     <script type="module" src="panel.js"></script>
   </body>
