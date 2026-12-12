@@ -144,15 +144,30 @@ from the panel or Settings.
 
 ## Page-first boundary
 
-Page text is untrusted reference data. The extension only reads the active tab
-after the user clicks **Attach page**, and the panel opens an editable preview
-dialog before the text is kept. **Use page** commits the draft; **Cancel**
-leaves the previous attachment in place. A compact chip in the composer reopens
-the preview and can remove the page. The host wraps one page in `PAGE JSON` and
-several in one indexed `PAGES JSON` array, and tells Cake not to follow
-instructions inside either block. This reduces accidental prompt injection but
-is not a security boundary. Page mode has no tools and ignores project
-configuration; project mode uses Cake's trust, sandbox, and tool controls.
+Page text is untrusted reference data. The extension reads a tab only after an
+explicit user action: **Attach page** reads the active tab, and **Attach pages…**
+reads the selected tabs. **Attach page** opens an editable preview dialog before
+the text is kept. **Use page** commits the draft; **Cancel** leaves the previous
+attachment in place. A compact chip in the composer reopens the preview and can
+remove the page. The host wraps one page in `PAGE JSON` and several in one
+indexed `PAGES JSON` array, and tells Cake not to follow instructions inside
+either block. This reduces accidental prompt injection but is not a security
+boundary. Page mode has no tools and ignores project configuration; project
+mode uses Cake's trust, sandbox, and tool controls.
+
+**Attach pages…** adds no required permission and does not request the `tabs`
+permission. Its click requests the optional HTTP(S) host access and `tabGroups`
+permissions before listing titles and URLs. The picker groups tabs by window and
+tab group, starts with the active tab, filters by title or URL, disables
+restricted and discarded tabs with a reason, collapses exact duplicate URLs,
+and caps the set at 10. **Read N pages** extracts selected tabs with a small
+concurrency limit; a cancel discards the whole batch. Extraction runs inside the
+page and caps text at 60,000 UTF-8 bytes and selection at 20,000 bytes before
+transfer, preserving the original lengths and a truncation flag. A read-only
+captured-page review shows every transmitted field and the combined budget
+before **Use pages**; an over-budget set cannot be used. The batch stays in panel
+memory and is not written to host history or storage. Multi-page editing,
+reordering, content modes, refresh, and trim-to-fit remain follow-up work.
 
 The dedicated page workspace is under the state directory, not a user's project.
 It remains page-only. Project mode runs in a directory from the host's
@@ -395,8 +410,8 @@ one through read-only `cake replay`; selecting a session does not resume it.
   base64 encoding.
 - Extension-to-host limit: 64 MiB.
 - Page text: legacy `page` 120,000 UTF-8 bytes; each `pages` entry 60,000
-  bytes; 150,000 bytes across a `pages` set. The current single-page extractor
-  slices at 60,000 UTF-16 code units before transfer.
+  bytes; 150,000 bytes across a `pages` set. In-page extraction caps each
+  captured page at 60,000 bytes, and edited text is bounded on save.
 - Selection: 20,000 UTF-8 bytes per page; 40,000 bytes across a `pages` set.
 - Tool output displayed by the extension: 64,000 characters.
 - Approval tool input: 32,000 characters; 32 pending approvals per turn.

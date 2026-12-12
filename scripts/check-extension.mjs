@@ -37,6 +37,16 @@ for (const permission of ["sidePanel", "nativeMessaging", "scripting", "activeTa
   assert(manifest.permissions.includes(permission), `permissions must include ${permission}`);
 }
 assert(manifest.permissions.length === 5, "the options page must not add permissions");
+assert(!manifest.permissions.includes("tabs"), "the extension must not require the tabs permission");
+assert(
+  JSON.stringify(manifest.optional_permissions) === JSON.stringify(["tabGroups"]),
+  "optional_permissions must contain only tabGroups",
+);
+assert(
+  JSON.stringify(manifest.optional_host_permissions) ===
+    JSON.stringify(["http://*/*", "https://*/*"]),
+  "optional_host_permissions must cover explicit HTTP and HTTPS page reads",
+);
 for (const relative of [
   manifest.background.service_worker,
   manifest.side_panel.default_path,
@@ -88,6 +98,8 @@ for (const id of [
   "jump-latest",
   "approvals",
   "attach",
+  "attach-pages",
+  "attachment-label",
   "attachment-chip",
   "attachment-preview",
   "detach",
@@ -97,6 +109,28 @@ for (const id of [
   "page-save",
   "page-cancel",
   "page-remove",
+  "tabs-dialog",
+  "tabs-note",
+  "tabs-scope",
+  "tabs-search",
+  "tabs-select-all",
+  "tabs-clear",
+  "tabs-count",
+  "tabs-list",
+  "tabs-progress",
+  "tabs-progress-text",
+  "tabs-cancel-read",
+  "tabs-cancel",
+  "tabs-close",
+  "tabs-read",
+  "captured-dialog",
+  "captured-meta",
+  "captured-list",
+  "captured-failures",
+  "captured-cancel",
+  "captured-close",
+  "captured-remove",
+  "captured-save",
   "prompt",
   "send",
   "send-note",
@@ -184,6 +218,25 @@ assert(
 assert(
   !panel.includes("function extractPage"),
   "panel.js must not define an unbounded page extractor",
+);
+assert(
+  panel.includes("chrome.permissions.request"),
+  "panel.js must request optional tab access from the picker click",
+);
+assert(
+  panel.includes("chrome.tabGroups.query"),
+  "panel.js must list tab groups after access is granted",
+);
+assert(
+  panel.includes("chrome.tabs.query"),
+  "panel.js must list tabs only after the picker click",
+);
+for (const marker of ["startPagesPicker", "readSelectedTabs", "openCapturedDialog"]) {
+  assert(panel.includes(marker), `panel.js must implement ${marker}`);
+}
+assert(
+  panel.includes("message.pages"),
+  "panel.js must send the multi-page prompt field",
 );
 assert(
   panel.includes('from "./markdown.js"'),
@@ -308,6 +361,11 @@ for (const marker of [
   ".jump-latest",
   ".compose-dock",
   ".attachment-chip",
+  ".tabs-dialog",
+  ".tab-row",
+  ".tabs-progress",
+  ".captured-card",
+  ".captured-failures",
   ".sheet",
   ".menu",
   ".menu-list",

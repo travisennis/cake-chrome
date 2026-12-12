@@ -29,12 +29,12 @@ cake-chrome-host daemon   (detached, owns Cake)
 cake --output-format stream-json --no-tools --no-skills --no-project-config -
 ```
 
-The extension sends an explicit page attachment and a prompt. The host starts
-one Cake invocation in a dedicated page workspace, translates Cake's stream-json
-records into protocol-v1 events, and streams them back. Stop sends SIGINT to the
-Cake process group. The daemon keeps a bounded event history in
-`<state>/history.jsonl` (`0600`), so a reconnecting panel can replay what it
-missed, including after a daemon restart.
+The extension sends an explicit page attachment or an explicitly selected set of
+tabs and a prompt. The host starts one Cake invocation in a dedicated page
+workspace, translates Cake's stream-json records into protocol-v1 events, and
+streams them back. Stop sends SIGINT to the Cake process group. The daemon
+keeps a bounded event history in `<state>/history.jsonl` (`0600`), so a
+reconnecting panel can replay what it missed, including after a daemon restart.
 
 The extension has no provider keys and makes no model calls. It cannot choose
 an arbitrary directory, model, profile, or sandbox. Page mode runs in the
@@ -49,11 +49,20 @@ calls a model; the read-only history banner offers the
 `cd ... && cake --resume <uuid>` command for continuing in a terminal. Page-only
 sessions live in the host's private page workspace. **New session** in the panel
 header clears the current view without changing the workspace or the attached
-page. The transcript follows streaming output only while you are near the
+pages. The transcript follows streaming output only while you are near the
 bottom; scroll up to read and it stays put, with **Jump to latest** to return.
 Pending approvals sit in a tray above the composer and stay visible while the
 transcript scrolls. Assistant code blocks and resume commands have copy
 buttons.
+
+**Attach pages…** is the explicit multi-page path. It requests optional HTTP(S)
+host access and `tabGroups` from the click, lists open tabs grouped by window
+and tab group, and reads only the selected tabs after **Read N pages**. The
+picker disables restricted and discarded tabs with a reason, collapses exact
+duplicate URLs, filters by title or URL, and caps a set at 10 pages. A
+captured-page review shows the text and combined budget before **Use pages**;
+over-budget sets cannot be sent. **Attach page** remains the fast activeTab
+path, and a one-page capture keeps sending the single `page` field.
 
 Host errors are reduced to a short message with **Open Settings**, **Retry**,
 **Stop**, or a copyable operator command when one applies. The daemon text stays
@@ -300,7 +309,9 @@ For the desktop-Chrome flow:
    [GUI environment](#gui-environment).
 5. Click the Cake toolbar icon on a page. The action click grants one-tab
    access and opens the side panel; choose **Attach page** in the composer,
-   review or edit the text, and choose **Use page**.
+   review or edit the text, and choose **Use page**. To compare several tabs,
+   choose **Attach pages…**, grant the optional access, select up to 10 tabs,
+   and review the capture before **Use pages**.
 6. Ask a question. Use **Stop** to interrupt; close and reopen the panel to test
    reconnect. **Menu → History** lists saved sessions for the selected
    workspace; **View** hydrates one through read-only `cake replay` and shows

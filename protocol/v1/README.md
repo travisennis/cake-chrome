@@ -34,11 +34,11 @@ sequence is ahead or has fallen out of the retained history.
 ```
 
 `page` and `pages` are optional and mutually exclusive. The extension sends
-either only after the user explicitly attaches a page or pages and can edit the
-preview. `page` is the single-page compatibility field. `pages` carries 1–10
-explicit attachments. The host rejects both fields, an empty `pages` array, a
-`pages` entry with neither text nor a selection, and any over-limit set with
-`invalid_message`. `prompt` is required.
+either only after the user explicitly attaches a page or pages and can preview
+the attachment before sending. `page` is the single-page compatibility field.
+`pages` carries 1–10 explicit attachments. The host rejects both fields, an
+empty `pages` array, a `pages` entry with neither text nor a selection, and any
+over-limit set with `invalid_message`. `prompt` is required.
 
 Limits are UTF-8 bytes. URL 4,096; title 1,024; single `page` text 120,000 and
 selection 20,000; each `pages` entry text 60,000 and selection 20,000; aggregate

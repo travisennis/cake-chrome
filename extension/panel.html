@@ -109,7 +109,7 @@
         <section class="composer" aria-label="Ask Cake">
           <div id="attachment-chip" class="attachment-chip" hidden>
             <button id="attachment-preview" class="attachment-main" type="button" title="Preview and edit the attached page">
-              <span class="attachment-label">Page</span>
+              <span id="attachment-label" class="attachment-label">Page</span>
               <span id="attachment-title" class="attachment-title"></span>
             </button>
             <button id="detach" class="icon-button" type="button" title="Remove the attached page" aria-label="Remove attached page">×</button>
@@ -125,6 +125,9 @@
               <button id="attach" class="quiet" type="button" title="Read the active tab after an explicit click">
                 Attach page
               </button>
+              <button id="attach-pages" class="quiet" type="button" title="Choose open tabs to attach">
+                Attach pages…
+              </button>
               <span id="usage" class="muted"></span>
             </div>
             <div class="button-row">
@@ -133,7 +136,7 @@
             </div>
           </div>
           <p id="send-note" class="muted send-note" hidden></p>
-          <p class="muted hint">Cmd/Ctrl+Enter sends. Attaching a page is explicit and editable.</p>
+          <p class="muted hint">Cmd/Ctrl+Enter sends. Attaching is explicit and previewed before sending.</p>
         </section>
       </div>
     </main>
@@ -159,6 +162,60 @@
         <span class="sheet-spacer"></span>
         <button id="page-cancel" class="quiet" type="button">Cancel</button>
         <button id="page-save" class="primary" type="button">Use page</button>
+      </div>
+    </dialog>
+
+    <dialog id="tabs-dialog" class="sheet tabs-dialog" aria-labelledby="tabs-heading">
+      <div class="sheet-head">
+        <div>
+          <h2 id="tabs-heading">Attach pages</h2>
+          <p id="tabs-note" class="muted">Choose tabs to read. Nothing is read until you confirm.</p>
+        </div>
+        <button id="tabs-close" class="icon-button" type="button" title="Close the tab picker" aria-label="Close">×</button>
+      </div>
+      <div class="tabs-toolbar">
+        <label class="visually-hidden" for="tabs-scope">Tab scope</label>
+        <select id="tabs-scope" aria-label="Tab scope">
+          <option value="window">This window</option>
+          <option value="all">All windows</option>
+        </select>
+        <label class="visually-hidden" for="tabs-search">Search tabs</label>
+        <input id="tabs-search" type="search" placeholder="Filter by title or URL" autocomplete="off" />
+      </div>
+      <div class="tabs-actions">
+        <button id="tabs-select-all" class="quiet" type="button">Select all</button>
+        <button id="tabs-clear" class="quiet" type="button">Clear</button>
+        <span id="tabs-count" class="muted"></span>
+      </div>
+      <div id="tabs-list" class="tabs-list" role="group" aria-label="Open tabs"></div>
+      <div id="tabs-progress" class="tabs-progress" hidden>
+        <span id="tabs-progress-text" class="muted"></span>
+        <button id="tabs-cancel-read" class="quiet" type="button">Cancel reading</button>
+      </div>
+      <div class="sheet-actions">
+        <button id="tabs-cancel" class="quiet" type="button">Cancel</button>
+        <span class="sheet-spacer"></span>
+        <button id="tabs-read" class="primary" type="button" disabled>Read pages</button>
+      </div>
+    </dialog>
+
+    <dialog id="captured-dialog" class="sheet captured-dialog" aria-labelledby="captured-heading">
+      <div class="sheet-head">
+        <div>
+          <h2 id="captured-heading">Captured pages</h2>
+          <p id="captured-meta" class="muted"></p>
+        </div>
+        <button id="captured-close" class="icon-button" type="button" title="Close without keeping changes" aria-label="Close">×</button>
+      </div>
+      <div class="sheet-body">
+        <div id="captured-list" class="captured-list"></div>
+        <p id="captured-failures" class="captured-failures" hidden></p>
+      </div>
+      <div class="sheet-actions">
+        <button id="captured-remove" class="danger" type="button" hidden>Remove pages</button>
+        <span class="sheet-spacer"></span>
+        <button id="captured-cancel" class="quiet" type="button">Cancel</button>
+        <button id="captured-save" class="primary" type="button">Use pages</button>
       </div>
     </dialog>
 

@@ -12,6 +12,13 @@
     "activeTab",
     "storage"
   ],
+  "optional_host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "optional_permissions": [
+    "tabGroups"
+  ],
   "background": {
     "service_worker": "background.js",
     "type": "module"

@@ -1,8 +1,20 @@
 import {renderMarkdown} from "./markdown.js";
 import {
+  MAX_PAGES,
+  MAX_SELECTION_TOTAL,
+  MAX_TEXT_TOTAL,
+  PAGES_CAPABILITY,
   PAGE_TEXT_BYTES,
   SELECTION_BYTES,
+  TAB_GROUP_NONE,
+  capturedPage,
+  dedupeTabs,
   extractPage,
+  filterTabs,
+  pageBudget,
+  selectEligibleTabs,
+  tabEligibility,
+  tabSections,
   truncateUtf8,
   wirePage,
 } from "./attachments.js";
@@ -22,6 +34,17 @@ const MAX_PAGE_TEXT = PAGE_TEXT_BYTES;
 const MAX_SELECTION = SELECTION_BYTES;
 const MAX_SESSIONS = 100;
 const SETUP_COMMANDS = "cake-chrome-host install\ncake-chrome-host doctor";
+const GROUP_COLORS = {
+  grey: "#8a8f98",
+  blue: "#4c8dff",
+  red: "#e5484d",
+  yellow: "#f5b301",
+  green: "#30a46c",
+  pink: "#e93d82",
+  purple: "#8e4ec6",
+  cyan: "#00a2c7",
+  orange: "#f76b15",
+};
 
 const ui = {
   status: document.getElementById("status"),
@@ -61,8 +84,10 @@ const ui = {
   refreshSessions: document.getElementById("refresh-sessions"),
   loadSession: document.getElementById("load-session"),
   attach: document.getElementById("attach"),
+  attachPages: document.getElementById("attach-pages"),
   detach: document.getElementById("detach"),
   attachmentChip: document.getElementById("attachment-chip"),
+  attachmentLabel: document.getElementById("attachment-label"),
   attachmentTitle: document.getElementById("attachment-title"),
   attachmentPreview: document.getElementById("attachment-preview"),
   pageDialog: document.getElementById("page-dialog"),
@@ -74,6 +99,28 @@ const ui = {
   pageCancel: document.getElementById("page-cancel"),
   pageClose: document.getElementById("page-close"),
   pageRemove: document.getElementById("page-remove"),
+  tabsDialog: document.getElementById("tabs-dialog"),
+  tabsNote: document.getElementById("tabs-note"),
+  tabsScope: document.getElementById("tabs-scope"),
+  tabsSearch: document.getElementById("tabs-search"),
+  tabsSelectAll: document.getElementById("tabs-select-all"),
+  tabsClear: document.getElementById("tabs-clear"),
+  tabsCount: document.getElementById("tabs-count"),
+  tabsList: document.getElementById("tabs-list"),
+  tabsProgress: document.getElementById("tabs-progress"),
+  tabsProgressText: document.getElementById("tabs-progress-text"),
+  tabsCancelRead: document.getElementById("tabs-cancel-read"),
+  tabsCancel: document.getElementById("tabs-cancel"),
+  tabsClose: document.getElementById("tabs-close"),
+  tabsRead: document.getElementById("tabs-read"),
+  capturedDialog: document.getElementById("captured-dialog"),
+  capturedMeta: document.getElementById("captured-meta"),
+  capturedList: document.getElementById("captured-list"),
+  capturedFailures: document.getElementById("captured-failures"),
+  capturedCancel: document.getElementById("captured-cancel"),
+  capturedClose: document.getElementById("captured-close"),
+  capturedRemove: document.getElementById("captured-remove"),
+  capturedSave: document.getElementById("captured-save"),
   approvals: document.getElementById("approvals"),
   transcript: document.getElementById("transcript"),
   jumpLatest: document.getElementById("jump-latest"),
@@ -109,8 +156,18 @@ let replayRequest = null;
 let replaySession = "";
 let replayResumeCommand = "";
 let attachedPage = null;
+let attachedPages = [];
 let pageDraft = null;
 let pageDraftIsNew = false;
+let hasPagesCapability = false;
+let pickerTabs = [];
+let pickerGroups = [];
+let pickerWindowOrder = [];
+let pickerCurrentWindowId = null;
+let pickerSelected = new Set();
+let pickerBusy = false;
+let pickerCancelled = false;
+let capturedBatch = [];
 let assistantNode = null;
 let assistantItem = null;
 let assistantByItem = new Map();
@@ -242,6 +299,10 @@ function runErrorAction() {
   if (action === "retry") {
     const retry = ui.errorAction.dataset.retry || "connect";
     clearError();
+    if (retry === "pages") {
+      startPagesPicker();
+      return;
+    }
     if (retry === "sessions") {
       if (ui.historyDialog.open) {
         requestSessions();
@@ -313,7 +374,14 @@ function updateMenuControls() {
 
 function updateAttachControls() {
   const reading = ui.attach.dataset.reading === "true";
-  ui.attach.disabled = reading || busy || replaying || viewMode === "history" || !hadHello;
+  const unavailable = busy || replaying || viewMode === "history" || !hadHello || pickerBusy;
+  ui.attach.disabled = reading || unavailable;
+  ui.attachPages.disabled = unavailable;
+  ui.attachPages.title = !hadHello
+    ? "Connect to the local host first"
+    : hasPagesCapability
+      ? "Choose open tabs to attach"
+      : "Update cake-chrome-host to enable multi-page attachments";
 }
 
 function setReplaying(next) {
@@ -743,6 +811,7 @@ function connect() {
     client = null;
   }
   hadHello = false;
+  hasPagesCapability = false;
   setStatus("Connecting…", "connecting");
   ui.setupRetry.disabled = true;
   updateMenuControls();
@@ -773,6 +842,7 @@ function post(message) {
 function hostUnavailable(error) {
   client = null;
   hadHello = false;
+  hasPagesCapability = false;
   workspacesRefreshPending = false;
   setBusy(false);
   replayRequest = null;
@@ -791,6 +861,7 @@ function handleDisconnect(error) {
   const wasReplaying = replaying;
   client = null;
   hadHello = false;
+  hasPagesCapability = false;
   workspacesRefreshPending = false;
   disableApprovals("Host disconnected. Reconnect to answer.");
   replayRequest = null;
@@ -836,6 +907,8 @@ function handleNativeMessage(message) {
   switch (message.type) {
     case "hello":
       hadHello = true;
+      hasPagesCapability =
+        Array.isArray(message.capabilities) && message.capabilities.includes(PAGES_CAPABILITY);
       attachedOnce = true;
       workspacesRefreshPending = false;
       if (!viewStartInitialized) {
@@ -1746,23 +1819,55 @@ function openPageDialog() {
 function updatePageDraftMeta() {
   const bounded = truncateUtf8(ui.pageText.value, MAX_PAGE_TEXT);
   const unchanged = pageDraft && ui.pageText.value === pageDraft.text;
-  const truncated = unchanged && pageDraft.textTruncated
-    ? ` · truncated from ${formatNumber(pageDraft.textLength)} characters`
-    : "";
-  ui.pageCount.textContent = `${formatNumber(bounded.text.length)} / ${formatNumber(MAX_PAGE_TEXT)} characters${truncated}`;
+  let truncated = "";
+  if (unchanged && pageDraft.textTruncated) {
+    truncated = ` · truncated from ${formatNumber(pageDraft.textLength)} characters`;
+  } else if (!unchanged && bounded.truncated) {
+    truncated = " · edit exceeds 60,000 bytes and will be trimmed on save";
+  }
+  const count = `${formatNumber(bounded.text.length)} / ${formatNumber(MAX_PAGE_TEXT)} characters`;
+  ui.pageCount.textContent = `${count}${truncated}`;
   if (pageDraft?.selection) {
     const selectionLength = pageDraft.selectionLength || pageDraft.selection.length;
     const selectionTruncated = pageDraft.selectionTruncated
       ? ` (truncated from ${formatNumber(selectionLength)} characters)`
       : "";
     ui.selectionNote.hidden = false;
-    ui.selectionNote.textContent = `Selection included: ${formatNumber(pageDraft.selection.length)} characters${selectionTruncated}.`;
+    const kept = formatNumber(pageDraft.selection.length);
+    ui.selectionNote.textContent = `Selection included: ${kept} characters${selectionTruncated}.`;
   } else {
     ui.selectionNote.hidden = true;
   }
 }
 
+function pageLabel(page) {
+  return String(page?.title || page?.url || "Untitled page");
+}
+
+function pageDomain(url) {
+  try {
+    return new URL(String(url || "")).hostname;
+  } catch {
+    return "";
+  }
+}
+
+function groupColor(color) {
+  return GROUP_COLORS[String(color || "").toLowerCase()] || "var(--muted)";
+}
+
+function activePages() {
+  if (attachedPages.length) {
+    return attachedPages;
+  }
+  return attachedPage ? [attachedPage] : [];
+}
+
 function previewAttachedPage() {
+  if (attachedPages.length) {
+    openCapturedDialog(attachedPages, {existing: true});
+    return;
+  }
   if (!attachedPage) {
     return;
   }
@@ -1790,6 +1895,7 @@ function savePageDraft() {
     selectionBytes: pageDraft.selectionBytes,
     selectionTruncated: pageDraft.selectionTruncated,
   };
+  attachedPages = [];
   pageDraft = null;
   pageDraftIsNew = false;
   ui.pageDialog.close();
@@ -1801,12 +1907,13 @@ function cancelPageDraft() {
   pageDraft = null;
   pageDraftIsNew = false;
   ui.pageDialog.close();
-  const target = attachedPage ? ui.attachmentPreview : ui.attach;
+  const target = activePages().length ? ui.attachmentPreview : ui.attach;
   target.focus({preventScroll: true});
 }
 
 function removeAttachedPage() {
   attachedPage = null;
+  attachedPages = [];
   pageDraft = null;
   pageDraftIsNew = false;
   ui.pageDialog.close();
@@ -1815,32 +1922,569 @@ function removeAttachedPage() {
 }
 
 function renderPage() {
-  if (!attachedPage) {
+  const pages = activePages();
+  if (!pages.length) {
     ui.attachmentChip.hidden = true;
+    ui.attachmentLabel.textContent = "Page";
     ui.attachmentTitle.textContent = "";
     ui.attachmentTitle.title = "";
+    ui.attachmentPreview.title = "Preview and edit the attached page";
     ui.attach.textContent = "Attach page";
     ui.attach.title = "Read the active tab after an explicit click";
     updateAttachControls();
     return;
   }
-  const title = attachedPage.title || "Untitled page";
   ui.attachmentChip.hidden = false;
-  ui.attachmentTitle.textContent = title;
-  ui.attachmentTitle.title = `${title}\n${attachedPage.url}\n${formatNumber(attachedPage.text.length)} characters`;
-  ui.attach.textContent = "Replace page";
-  ui.attach.title = "Read the active tab and replace the attached page";
+  if (pages.length === 1) {
+    const page = pages[0];
+    const title = pageLabel(page);
+    ui.attachmentLabel.textContent = "Page";
+    ui.attachmentTitle.textContent = title;
+    ui.attachmentTitle.title = `${title}\n${page.url}\n${formatNumber(page.text.length)} characters`;
+    ui.attachmentPreview.title = "Preview and edit the attached page";
+    ui.attach.textContent = "Replace page";
+    ui.attach.title = "Read the active tab and replace the attached page";
+  } else {
+    const titles = pages.map(pageLabel);
+    ui.attachmentLabel.textContent = "Pages";
+    const summary = `${pages.length} pages · ${titles.slice(0, 2).join(", ")}`;
+    ui.attachmentTitle.textContent = `${summary}${titles.length > 2 ? ", …" : ""}`;
+    ui.attachmentTitle.title = `${pages.length} pages\n${pages
+      .map((page) => `${pageLabel(page)}\n${page.url}`)
+      .join("\n\n")}`;
+    ui.attachmentPreview.title = "Preview the attached pages";
+    ui.attach.textContent = "Replace page";
+    ui.attach.title = "Read the active tab and replace the attached pages";
+  }
   updateAttachControls();
 }
 
 function detachPage() {
   attachedPage = null;
+  attachedPages = [];
   renderPage();
+}
+
+function startPagesPicker() {
+  clearError();
+  if (busy || replaying || viewMode === "history" || !hadHello || pickerBusy) {
+    return;
+  }
+  if (!hasPagesCapability) {
+    showError(
+      "Multi-page attachments need a newer cake-chrome-host. Install it, reconnect, then try again.",
+      {action: "settings", section: "about", command: "cake-chrome-host install"},
+    );
+    return;
+  }
+  let request;
+  try {
+    request = chrome.permissions.request({
+      permissions: ["tabGroups"],
+      origins: ["http://*/*", "https://*/*"],
+    });
+  } catch (error) {
+    showError(`Could not request tab access: ${error.message || error}`, {
+      action: "retry",
+      retry: "pages",
+    });
+    return;
+  }
+  Promise.resolve(request)
+    .then((granted) => {
+      if (!granted) {
+        showError(
+          "Chrome did not grant access to tab titles and groups. Attach page still works.",
+          {action: "retry", retry: "pages"},
+        );
+        return undefined;
+      }
+      if (!hadHello || busy || replaying || viewMode === "history") {
+        return undefined;
+      }
+      return openTabsPicker();
+    })
+    .catch((error) => {
+      showError(`Could not open the tab picker: ${error.message || error}`);
+    });
+}
+
+async function openTabsPicker() {
+  ui.tabsNote.textContent = "Reading open tabs…";
+  ui.tabsList.replaceChildren();
+  ui.tabsCount.textContent = "";
+  ui.tabsRead.disabled = true;
+  ui.tabsProgress.hidden = true;
+  ui.tabsSearch.value = "";
+  if (!ui.tabsDialog.open) {
+    ui.tabsDialog.showModal();
+  }
+  try {
+    const tabs = await chrome.tabs.query({});
+    let groups = [];
+    try {
+      groups = await chrome.tabGroups.query({});
+    } catch {
+      groups = [];
+    }
+    let windows = [];
+    try {
+      windows = await chrome.windows.getAll({populate: false});
+    } catch {
+      windows = [];
+    }
+    let currentWindow = null;
+    try {
+      currentWindow = await chrome.windows.getCurrent();
+    } catch {
+      currentWindow = null;
+    }
+    pickerTabs = dedupeTabs(Array.isArray(tabs) ? tabs : []);
+    pickerGroups = Array.isArray(groups) ? groups : [];
+    pickerWindowOrder = (Array.isArray(windows) ? windows : [])
+      .map((window) => window?.id)
+      .filter(Number.isInteger);
+    pickerCurrentWindowId = Number.isInteger(currentWindow?.id)
+      ? currentWindow.id
+      : inferCurrentWindow();
+    if (pickerCurrentWindowId !== null) {
+      pickerWindowOrder = [
+        pickerCurrentWindowId,
+        ...pickerWindowOrder.filter((windowId) => windowId !== pickerCurrentWindowId),
+      ];
+    }
+    for (const tab of pickerTabs) {
+      if (!pickerWindowOrder.includes(tab.windowId)) {
+        pickerWindowOrder.push(tab.windowId);
+      }
+    }
+    pickerSelected = new Set();
+    ui.tabsScope.value = pickerCurrentWindowId === null ? "all" : "window";
+    const active = pickerTabs.find(
+      (tab) => tab.windowId === pickerCurrentWindowId && tab.active && tabEligibility(tab).eligible,
+    );
+    if (active) {
+      pickerSelected.add(active.id);
+    }
+    if (!ui.tabsDialog.open) {
+      return;
+    }
+    renderTabsPicker();
+    ui.tabsNote.textContent = pickerTabs.length
+      ? "Select up to 10 tabs. Only the selected pages are read."
+      : "No open tabs were found.";
+    ui.tabsSearch.focus();
+  } catch (error) {
+    ui.tabsDialog.close();
+    showError(`Could not list open tabs: ${error.message || error}`);
+  }
+}
+
+function inferCurrentWindow() {
+  const active = pickerTabs.find((tab) => tab.active);
+  return active ? active.windowId : (pickerTabs[0]?.windowId ?? null);
+}
+
+function visiblePickerTabs() {
+  return filterTabs(pickerTabs, {
+    scope: ui.tabsScope.value,
+    windowId: pickerCurrentWindowId,
+    search: ui.tabsSearch.value,
+  });
+}
+
+function renderTabsPicker() {
+  const visible = visiblePickerTabs();
+  const sections = tabSections(visible, pickerGroups, pickerWindowOrder);
+  ui.tabsList.replaceChildren();
+  if (!visible.length) {
+    const empty = document.createElement("p");
+    empty.className = "tabs-empty";
+    empty.textContent = pickerTabs.length
+      ? "No tabs match this filter."
+      : "No open tabs were found.";
+    ui.tabsList.append(empty);
+    updatePickerControls();
+    return;
+  }
+  for (const section of sections) {
+    const windowNode = document.createElement("section");
+    windowNode.className = "tab-window";
+    const windowHead = document.createElement("h3");
+    windowHead.className = "tab-window-head";
+    windowHead.textContent = pickerWindowLabel(section.windowId);
+    windowNode.append(windowHead);
+    for (const group of section.groups) {
+      const groupNode = document.createElement("section");
+      groupNode.className = "tab-group";
+      const groupHead = document.createElement("div");
+      groupHead.className = "tab-group-head";
+      const dot = document.createElement("span");
+      dot.className = "group-dot";
+      dot.style.setProperty("--group-color", groupColor(group.color));
+      const groupTitle = document.createElement("span");
+      groupTitle.className = "tab-group-title";
+      groupTitle.textContent = group.title;
+      groupHead.append(dot, groupTitle);
+      if (group.groupId !== TAB_GROUP_NONE) {
+        const selectGroup = document.createElement("button");
+        selectGroup.type = "button";
+        selectGroup.className = "tab-group-select";
+        selectGroup.textContent = "Select group";
+        selectGroup.dataset.windowId = String(section.windowId);
+        selectGroup.dataset.groupId = String(group.groupId);
+        selectGroup.disabled = pickerBusy || !group.tabs.some((tab) => tabEligibility(tab).eligible);
+        groupHead.append(selectGroup);
+      }
+      groupNode.append(groupHead);
+      for (const tab of group.tabs) {
+        groupNode.append(tabRow(tab, group));
+      }
+      windowNode.append(groupNode);
+    }
+    ui.tabsList.append(windowNode);
+  }
+  updatePickerControls();
+}
+
+function pickerWindowLabel(windowId) {
+  if (windowId === pickerCurrentWindowId) {
+    return "This window";
+  }
+  const index = pickerWindowOrder.indexOf(windowId);
+  return index >= 0 ? `Window ${index + 1}` : "Window";
+}
+
+function tabRow(tab, group = null) {
+  const eligibility = tabEligibility(tab);
+  const row = document.createElement("label");
+  row.className = "tab-row";
+  row.dataset.eligible = String(eligibility.eligible);
+  const checkbox = document.createElement("input");
+  checkbox.type = "checkbox";
+  checkbox.checked = pickerSelected.has(tab.id);
+  checkbox.disabled = pickerBusy || !eligibility.eligible;
+  checkbox.dataset.tabId = String(tab.id);
+  checkbox.setAttribute("aria-label", pageLabel({title: tab.title, url: tab.url}));
+  const main = document.createElement("span");
+  main.className = "tab-main";
+  const title = document.createElement("span");
+  title.className = "tab-title";
+  title.textContent = pageLabel({title: tab.title, url: tab.url});
+  const detail = document.createElement("span");
+  detail.className = eligibility.eligible ? "tab-url" : "tab-reason";
+  detail.textContent = eligibility.eligible
+    ? pageDomain(tab.url) || String(tab.url || "")
+    : eligibility.reason;
+  main.append(title, detail);
+  const badges = document.createElement("span");
+  badges.className = "tab-badges";
+  if (group && group.groupId !== TAB_GROUP_NONE) {
+    badges.append(tabBadge(group.title));
+  }
+  if (tab.active) {
+    badges.append(tabBadge("Active"));
+  }
+  if (tab.pinned) {
+    badges.append(tabBadge("Pinned"));
+  }
+  if (tab.status === "loading") {
+    badges.append(tabBadge("Loading"));
+  }
+  row.append(checkbox, main, badges);
+  return row;
+}
+
+function tabBadge(label) {
+  const badge = document.createElement("span");
+  badge.className = "tab-badge";
+  badge.textContent = label;
+  return badge;
+}
+
+function updatePickerControls() {
+  const count = pickerSelected.size;
+  const visible = visiblePickerTabs();
+  const selectable = visible.filter((tab) => tabEligibility(tab).eligible);
+  ui.tabsCount.textContent = `${count} / ${MAX_PAGES} selected`;
+  ui.tabsRead.textContent = count === 0 ? "Read pages" : count === 1 ? "Read 1 page" : `Read ${count} pages`;
+  ui.tabsRead.disabled = pickerBusy || count === 0 || count > MAX_PAGES;
+  ui.tabsRead.title = count === 0 ? "Select at least one tab" : "Read the selected pages";
+  ui.tabsSelectAll.disabled = pickerBusy || !selectable.some((tab) => !pickerSelected.has(tab.id));
+  ui.tabsClear.disabled = pickerBusy || count === 0;
+  ui.tabsScope.disabled = pickerBusy;
+  ui.tabsSearch.disabled = pickerBusy;
+  ui.tabsCancel.disabled = pickerBusy;
+  ui.tabsClose.disabled = pickerBusy;
+  ui.tabsCancelRead.disabled = !pickerBusy;
+}
+
+function selectPickerTabs(tabs) {
+  const result = selectEligibleTabs(pickerSelected, tabs, MAX_PAGES);
+  pickerSelected = result.selected;
+  if (result.rejected.length) {
+    const noun = result.rejected.length === 1 ? "tab was" : "tabs were";
+    ui.tabsNote.textContent = `Only ${MAX_PAGES} pages can be attached; ${result.rejected.length} ${noun} not selected.`;
+  } else {
+    ui.tabsNote.textContent = "Select up to 10 tabs. Only the selected pages are read.";
+  }
+  renderTabsPicker();
+}
+
+function togglePickerTab(checkbox) {
+  const tabId = Number(checkbox.dataset.tabId);
+  const tab = pickerTabs.find((candidate) => candidate.id === tabId);
+  if (!tab) {
+    return;
+  }
+  if (checkbox.checked) {
+    if (!tabEligibility(tab).eligible) {
+      checkbox.checked = false;
+      return;
+    }
+    if (pickerSelected.size >= MAX_PAGES) {
+      checkbox.checked = false;
+      ui.tabsNote.textContent = `Only ${MAX_PAGES} pages can be attached. Deselect a tab first.`;
+      return;
+    }
+    pickerSelected.add(tab.id);
+  } else {
+    pickerSelected.delete(tab.id);
+  }
+  updatePickerControls();
+}
+
+function cancelPickerRead() {
+  if (!pickerBusy) {
+    return;
+  }
+  pickerCancelled = true;
+  ui.tabsProgressText.textContent = "Cancelling…";
+}
+
+async function readSelectedTabs() {
+  if (pickerBusy) {
+    return;
+  }
+  const selected = pickerTabs.filter((tab) => pickerSelected.has(tab.id));
+  if (!selected.length || selected.length > MAX_PAGES) {
+    return;
+  }
+  pickerBusy = true;
+  pickerCancelled = false;
+  ui.tabsProgress.hidden = false;
+  ui.tabsProgressText.textContent = `Reading 0 of ${selected.length} pages…`;
+  renderTabsPicker();
+  const results = new Array(selected.length);
+  const failures = [];
+  let completed = 0;
+  const queue = selected.map((tab, index) => ({tab, index}));
+  const worker = async () => {
+    while (!pickerCancelled) {
+      const item = queue.shift();
+      if (!item) {
+        return;
+      }
+      try {
+        const injections = await chrome.scripting.executeScript({
+          target: {tabId: item.tab.id},
+          func: extractPage,
+          args: [MAX_PAGE_TEXT, MAX_SELECTION],
+        });
+        const result = injections?.[0]?.result;
+        if (!result) {
+          throw new Error("The page returned no readable text or selection.");
+        }
+        const page = capturedPage(item.tab, result, Date.now());
+        if (!page.text && !page.selection) {
+          throw new Error("The page has no readable text or selection.");
+        }
+        results[item.index] = page;
+      } catch (error) {
+        failures.push({tab: item.tab, error: String(error?.message || error)});
+      }
+      completed += 1;
+      ui.tabsProgressText.textContent = pickerCancelled
+        ? "Cancelling…"
+        : `Reading ${Math.min(completed, selected.length)} of ${selected.length} pages…`;
+    }
+  };
+  await Promise.all(Array.from({length: Math.min(3, selected.length)}, () => worker()));
+  pickerBusy = false;
+  if (pickerCancelled) {
+    ui.tabsProgress.hidden = true;
+    ui.tabsNote.textContent = "Reading cancelled. No pages were kept.";
+    renderTabsPicker();
+    return;
+  }
+  const pages = results.filter(Boolean);
+  ui.tabsProgress.hidden = true;
+  if (!pages.length) {
+    ui.tabsNote.textContent = failures.length
+      ? `No pages could be read: ${failures[0].error}`
+      : "No pages could be read.";
+    renderTabsPicker();
+    showError(`Could not read the selected pages: ${failures[0]?.error || "unknown error"}`);
+    return;
+  }
+  ui.tabsDialog.close();
+  openCapturedDialog(pages, {failures});
+}
+
+function openCapturedDialog(pages, {existing = false, failures = []} = {}) {
+  if (!pages.length) {
+    return;
+  }
+  capturedBatch = pages.map((page) => ({...page}));
+  const budget = pageBudget(pages);
+  const truncated = pages.filter((page) => page.textTruncated).length;
+  let meta = `${pages.length} page${pages.length === 1 ? "" : "s"} · ${formatNumber(budget.textBytes)} / ${formatNumber(MAX_TEXT_TOTAL)} text bytes`;
+  meta += ` · ${formatNumber(budget.selectionBytes)} / ${formatNumber(MAX_SELECTION_TOTAL)} selection bytes`;
+  if (truncated) {
+    meta += ` · ${truncated} truncated to fit`;
+  }
+  if (budget.over) {
+    meta += " · over budget";
+  }
+  if (failures.length) {
+    meta += ` · ${failures.length} tab${failures.length === 1 ? "" : "s"} could not be read`;
+  }
+  ui.capturedMeta.textContent = meta;
+  ui.capturedList.replaceChildren();
+  for (const page of pages) {
+    ui.capturedList.append(capturedCard(page));
+  }
+  if (failures.length) {
+    ui.capturedFailures.hidden = false;
+    ui.capturedFailures.textContent = `Not read: ${failures
+      .map(({tab, error}) => `${pageLabel(tab)} (${error})`)
+      .join(" · ")}`;
+  } else {
+    ui.capturedFailures.hidden = true;
+    ui.capturedFailures.textContent = "";
+  }
+  ui.capturedRemove.hidden = !existing;
+  ui.capturedSave.textContent = pages.length === 1 ? "Use page" : `Use ${pages.length} pages`;
+  ui.capturedSave.disabled = budget.over;
+  ui.capturedSave.title = budget.over
+    ? "Reduce the set before using pages"
+    : "Use these captured pages";
+  if (!ui.capturedDialog.open) {
+    ui.capturedDialog.showModal();
+  }
+  const focusTarget = ui.capturedSave.disabled ? ui.capturedCancel : ui.capturedSave;
+  focusTarget.focus();
+}
+
+function capturedCard(page) {
+  const card = document.createElement("article");
+  card.className = "captured-card";
+  const head = document.createElement("div");
+  head.className = "captured-head";
+  const title = document.createElement("span");
+  title.className = "captured-title";
+  title.textContent = pageLabel(page);
+  const domain = document.createElement("span");
+  domain.className = "captured-domain";
+  domain.textContent = pageDomain(page.url);
+  head.append(title, domain);
+  const url = document.createElement("p");
+  url.className = "captured-url";
+  url.textContent = page.url;
+  url.title = page.url;
+  const stats = document.createElement("p");
+  stats.className = "captured-stats";
+  const textBytes = Number.isFinite(page.textBytes) ? ` · ${formatNumber(page.textBytes)} bytes` : "";
+  const textTruncated = page.textTruncated
+    ? ` · text truncated from ${formatNumber(page.textLength)} chars`
+    : "";
+  const selection = page.selection
+    ? ` · ${formatNumber(page.selection.length)} selection chars${
+      page.selectionTruncated
+        ? ` (truncated from ${formatNumber(page.selectionLength)})`
+        : ""
+    }`
+    : "";
+  stats.textContent = `${formatNumber(page.text.length)} text chars${textBytes}${textTruncated}${selection}`;
+  card.append(head, url, stats);
+  const textDetails = document.createElement("details");
+  const textSummary = document.createElement("summary");
+  textSummary.textContent = "Preview text";
+  const textPreview = document.createElement("pre");
+  textPreview.textContent = page.text || "(No page text)";
+  textDetails.append(textSummary, textPreview);
+  card.append(textDetails);
+  if (page.selection) {
+    const selectionDetails = document.createElement("details");
+    const selectionSummary = document.createElement("summary");
+    selectionSummary.textContent = "Preview selection";
+    const selectionPreview = document.createElement("pre");
+    selectionPreview.textContent = page.selection;
+    selectionDetails.append(selectionSummary, selectionPreview);
+    card.append(selectionDetails);
+  }
+  return card;
+}
+
+function commitCapturedPages(pages) {
+  if (pages.length === 1) {
+    attachedPage = {...pages[0]};
+    attachedPages = [];
+  } else {
+    attachedPage = null;
+    attachedPages = pages.map((page) => ({...page}));
+  }
+  renderPage();
+  announce(pages.length === 1 ? "Page attached." : `${pages.length} pages attached.`);
+}
+
+function saveCapturedPages() {
+  if (!capturedBatch.length) {
+    return;
+  }
+  if (pageBudget(capturedBatch).over) {
+    showError("This page set is over the attachment budget. Reduce the set before sending.");
+    return;
+  }
+  const pages = capturedBatch;
+  capturedBatch = [];
+  ui.capturedDialog.close();
+  commitCapturedPages(pages);
+  ui.attachmentPreview.focus({preventScroll: true});
+}
+
+function cancelCapturedPages() {
+  capturedBatch = [];
+  ui.capturedDialog.close();
+  ui.attachPages.focus({preventScroll: true});
+}
+
+function removeCapturedPages() {
+  capturedBatch = [];
+  attachedPage = null;
+  attachedPages = [];
+  ui.capturedDialog.close();
+  renderPage();
+  ui.attach.focus({preventScroll: true});
+}
+
+function closeTabsDialog() {
+  if (pickerBusy) {
+    cancelPickerRead();
+    return;
+  }
+  ui.tabsDialog.close();
 }
 
 function sendPrompt() {
   const prompt = ui.prompt.value.trim();
   if (!prompt || busy || replaying || viewMode === "history" || !hadHello) {
+    return;
+  }
+  const pages = activePages();
+  const budget = pageBudget(pages);
+  if (budget.over) {
+    showError("This page set is over the attachment budget. Remove pages before sending.");
     return;
   }
   const requestId = crypto.randomUUID();
@@ -1851,9 +2495,11 @@ function sendPrompt() {
   setViewMode("live");
   addMessage("user", "You", prompt);
   scrollToBottom({force: true});
-  const page = attachedPage ? wirePage(attachedPage) : null;
-  if (page) {
-    addSystem(`Attached page: ${page.title || page.url}`);
+  const pagePayloads = pages.map(wirePage);
+  if (pagePayloads.length === 1) {
+    addSystem(`Attached page: ${pagePayloads[0].title || pagePayloads[0].url}`);
+  } else if (pagePayloads.length > 1) {
+    addSystem(`Attached pages: ${pagePayloads.map((page) => page.title || page.url).join(", ")}`);
   }
   const message = {
     v: PROTOCOL_VERSION,
@@ -1864,8 +2510,10 @@ function sendPrompt() {
   if (selectedWorkspace) {
     message.workspace = selectedWorkspace;
   }
-  if (page) {
-    message.page = page;
+  if (pagePayloads.length === 1) {
+    message.page = pagePayloads[0];
+  } else if (pagePayloads.length > 1) {
+    message.pages = pagePayloads;
   }
   currentRequest = requestId;
   currentTurn = null;
@@ -1954,12 +2602,68 @@ ui.sessions.addEventListener("change", updateSessionControls);
 ui.loadSession.addEventListener("click", loadSelectedSession);
 ui.historyClose.addEventListener("click", () => ui.historyDialog.close());
 ui.attach.addEventListener("click", attachCurrentPage);
+ui.attachPages.addEventListener("click", startPagesPicker);
 ui.attachmentPreview.addEventListener("click", previewAttachedPage);
 ui.detach.addEventListener("click", detachPage);
 ui.pageSave.addEventListener("click", savePageDraft);
 ui.pageCancel.addEventListener("click", cancelPageDraft);
 ui.pageClose.addEventListener("click", cancelPageDraft);
 ui.pageRemove.addEventListener("click", removeAttachedPage);
+ui.tabsClose.addEventListener("click", closeTabsDialog);
+ui.tabsCancel.addEventListener("click", closeTabsDialog);
+ui.tabsScope.addEventListener("change", renderTabsPicker);
+ui.tabsSearch.addEventListener("input", renderTabsPicker);
+ui.tabsSelectAll.addEventListener("click", () => selectPickerTabs(visiblePickerTabs()));
+ui.tabsClear.addEventListener("click", () => {
+  pickerSelected = new Set();
+  ui.tabsNote.textContent = "Select up to 10 tabs. Only the selected pages are read.";
+  renderTabsPicker();
+});
+ui.tabsList.addEventListener("change", (event) => {
+  const checkbox = event.target;
+  if (checkbox?.dataset?.tabId !== undefined) {
+    togglePickerTab(checkbox);
+  }
+});
+ui.tabsList.addEventListener("click", (event) => {
+  const button = event.target?.closest?.("button[data-group-id]");
+  if (!button) {
+    return;
+  }
+  const windowId = Number(button.dataset.windowId);
+  const groupId = Number(button.dataset.groupId);
+  selectPickerTabs(
+    visiblePickerTabs().filter(
+      (tab) => tab.windowId === windowId && tab.groupId === groupId,
+    ),
+  );
+});
+ui.tabsRead.addEventListener("click", readSelectedTabs);
+ui.tabsCancelRead.addEventListener("click", cancelPickerRead);
+ui.tabsDialog.addEventListener("cancel", (event) => {
+  if (!pickerBusy) {
+    return;
+  }
+  event.preventDefault();
+  cancelPickerRead();
+});
+ui.tabsDialog.addEventListener("close", () => {
+  if (pickerBusy) {
+    return;
+  }
+  pickerTabs = [];
+  pickerGroups = [];
+  pickerWindowOrder = [];
+  pickerCurrentWindowId = null;
+  pickerSelected = new Set();
+});
+ui.capturedSave.addEventListener("click", saveCapturedPages);
+ui.capturedCancel.addEventListener("click", cancelCapturedPages);
+ui.capturedClose.addEventListener("click", cancelCapturedPages);
+ui.capturedRemove.addEventListener("click", removeCapturedPages);
+ui.capturedDialog.addEventListener("close", () => {
+  capturedBatch = [];
+});
 ui.pageDialog.addEventListener("close", () => {
   pageDraft = null;
   pageDraftIsNew = false;
@@ -1968,7 +2672,7 @@ ui.pageDialog.addEventListener("close", () => {
     if (active && active !== document.body && !ui.pageDialog.contains(active)) {
       return;
     }
-    const target = attachedPage ? ui.attachmentPreview : ui.attach;
+    const target = activePages().length ? ui.attachmentPreview : ui.attach;
     if (target.hidden) {
       return;
     }
@@ -2005,7 +2709,7 @@ ui.pageText.addEventListener("input", updatePageDraftMeta);
 
 document.addEventListener("keydown", (event) => {
   if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-    if (ui.pageDialog.open || ui.historyDialog.open) {
+    if (ui.pageDialog.open || ui.tabsDialog.open || ui.capturedDialog.open || ui.historyDialog.open) {
       return;
     }
     event.preventDefault();
