@@ -1307,17 +1307,49 @@ button.primary {
   padding: 0.75rem 0.85rem;
 }
 
-#page-text {
+.page-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  margin-bottom: 0.7rem;
+}
+
+.page-field label {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.page-field input,
+.page-field textarea {
   width: 100%;
-  height: 16rem;
-  resize: vertical;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--bg);
-  padding: 0.55rem;
+  padding: 0.45rem 0.55rem;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11px;
   line-height: 1.4;
+}
+
+.page-field input {
+  height: 2rem;
+}
+
+.page-field textarea {
+  resize: vertical;
+}
+
+#page-text {
+  height: 13rem;
+}
+
+#page-selection {
+  height: 6rem;
+}
+
+.page-field .sheet-meta {
+  margin-top: 0;
 }
 
 .sheet-meta {

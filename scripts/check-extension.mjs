@@ -104,8 +104,13 @@ for (const id of [
   "attachment-preview",
   "detach",
   "page-dialog",
+  "page-meta",
+  "page-url",
+  "page-title",
   "page-text",
+  "page-selection",
   "page-count",
+  "selection-count",
   "page-save",
   "page-cancel",
   "page-remove",
@@ -198,7 +203,7 @@ for (const relative of ["background.js", "panel.js", "markdown.js", "native-clie
   assert(result.status === 0, `${relative} does not parse:\n${result.stderr}`);
 }
 
-for (const relative of ["smoke-chrome.mjs", "markdown.test.mjs", "native-client.test.mjs", "view-state.test.mjs", "attachments.test.mjs"]) {
+for (const relative of ["smoke-chrome.mjs", "markdown.test.mjs", "native-client.test.mjs", "view-state.test.mjs", "attachments.test.mjs", "panel.test.mjs"]) {
   const result = spawnSync(process.execPath, ["--check", join(root, "scripts", relative)], {
     encoding: "utf8",
   });
@@ -234,6 +239,17 @@ assert(
 for (const marker of ["startPagesPicker", "readSelectedTabs", "openCapturedDialog"]) {
   assert(panel.includes(marker), `panel.js must implement ${marker}`);
 }
+assert(
+  panel.includes("applyPageEdits"),
+  "panel.js must build attachments from the current editor fields",
+);
+for (const field of ["ui.pageUrl.value", "ui.pageTitle.value", "ui.pageText.value", "ui.pageSelection.value"]) {
+  assert(panel.includes(field), `panel.js must read ${field} when saving`);
+}
+assert(
+  panel.includes("!edited.text && !edited.selection"),
+  "panel.js must refuse an empty page attachment",
+);
 assert(
   panel.includes("message.pages"),
   "panel.js must send the multi-page prompt field",
@@ -366,6 +382,7 @@ for (const marker of [
   ".tabs-progress",
   ".captured-card",
   ".captured-failures",
+  ".page-field",
   ".sheet",
   ".menu",
   ".menu-list",

@@ -145,16 +145,33 @@
       <div class="sheet-head">
         <div>
           <h2 id="page-heading">Page attachment</h2>
-          <p id="page-meta" class="muted"></p>
+          <p id="page-meta" class="muted">Every field below is sent as shown. Clear a field to remove it.</p>
         </div>
         <button id="page-close" class="icon-button" type="button" title="Close without keeping changes" aria-label="Close">×</button>
       </div>
       <div class="sheet-body">
-        <label class="visually-hidden" for="page-text">Attached page text</label>
-        <textarea id="page-text" spellcheck="false"></textarea>
-        <div class="sheet-meta">
-          <span id="page-count" class="muted"></span>
-          <span id="selection-note" class="muted" hidden></span>
+        <div class="page-field">
+          <label for="page-url">Page URL</label>
+          <input id="page-url" type="text" spellcheck="false" autocomplete="off" />
+        </div>
+        <div class="page-field">
+          <label for="page-title">Page title</label>
+          <input id="page-title" type="text" autocomplete="off" />
+        </div>
+        <div class="page-field">
+          <label for="page-text">Page text</label>
+          <textarea id="page-text" spellcheck="false"></textarea>
+          <div class="sheet-meta">
+            <span id="page-count" class="muted"></span>
+          </div>
+        </div>
+        <div class="page-field">
+          <label for="page-selection">Selected text</label>
+          <textarea id="page-selection" spellcheck="false"></textarea>
+          <div class="sheet-meta">
+            <span id="selection-count" class="muted"></span>
+            <span id="selection-note" class="muted" hidden></span>
+          </div>
         </div>
       </div>
       <div class="sheet-actions">

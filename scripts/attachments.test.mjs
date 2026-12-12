@@ -7,6 +7,7 @@ import {
   MAX_TEXT_TOTAL,
   PAGE_TEXT_BYTES,
   SELECTION_BYTES,
+  applyPageEdits,
   capturedPage,
   dedupeTabs,
   extractPage,
@@ -170,6 +171,111 @@ test("wirePage keeps only the fields sent to the host", () => {
     wirePage({url: "https://example.com/", title: "Example", text: "Body", selection: ""}),
     {url: "https://example.com/", title: "Example", text: "Body"},
   );
+});
+
+test("applyPageEdits makes cleared fields authoritative", () => {
+  const original = {
+    url: "https://example.com/secret",
+    title: "Secret title",
+    text: "body with secret",
+    selection: "selected secret",
+    textLength: 16,
+    textBytes: 16,
+    textTruncated: false,
+    selectionLength: 15,
+    selectionBytes: 15,
+    selectionTruncated: false,
+  };
+  const edited = applyPageEdits(original, {
+    url: "",
+    title: "",
+    text: "Redacted body",
+    selection: "",
+  });
+  assert.equal(edited.url, "");
+  assert.equal(edited.title, "");
+  assert.equal(edited.text, "Redacted body");
+  assert.equal(edited.selection, "");
+  assert.equal(edited.textLength, 13);
+  assert.equal(edited.textBytes, 13);
+  assert.equal(edited.textTruncated, false);
+  assert.equal(edited.selectionLength, 0);
+  assert.equal(edited.selectionBytes, 0);
+  assert.equal(edited.selectionTruncated, false);
+  const native = JSON.stringify(wirePage(edited));
+  assert.deepEqual(JSON.parse(native), {url: "", title: "", text: "Redacted body"});
+  for (const leaked of ["example.com", "Secret title", "body with secret", "selected secret"]) {
+    assert.equal(native.includes(leaked), false, `native payload retained ${leaked}`);
+  }
+});
+
+test("applyPageEdits preserves captured metadata for unchanged fields", () => {
+  const original = {
+    url: "https://example.com/",
+    title: "Example",
+    text: "éé",
+    selection: "sel",
+    textLength: 10,
+    textBytes: 4,
+    textTruncated: true,
+    selectionLength: 8,
+    selectionBytes: 3,
+    selectionTruncated: true,
+  };
+  const edited = applyPageEdits(original, {
+    url: original.url,
+    title: original.title,
+    text: original.text,
+    selection: original.selection,
+  });
+  assert.equal(edited.textLength, 10);
+  assert.equal(edited.textBytes, 4);
+  assert.equal(edited.textTruncated, true);
+  assert.equal(edited.selectionLength, 8);
+  assert.equal(edited.selectionBytes, 3);
+  assert.equal(edited.selectionTruncated, true);
+});
+
+test("applyPageEdits bounds edited fields and recomputes their metadata", () => {
+  const edited = applyPageEdits(
+    {},
+    {
+      url: "é".repeat(3),
+      title: "abc",
+      text: "é".repeat(3),
+      selection: "😀x",
+    },
+    {maxUrlBytes: 4, maxTitleBytes: 2, maxTextBytes: 4, maxSelectionBytes: 4},
+  );
+  assert.equal(edited.url, "éé");
+  assert.equal(edited.title, "ab");
+  assert.equal(edited.text, "éé");
+  assert.equal(edited.textLength, 3);
+  assert.equal(edited.textBytes, 4);
+  assert.equal(edited.textTruncated, true);
+  assert.equal(edited.selection, "😀");
+  assert.equal(edited.selectionLength, 3);
+  assert.equal(edited.selectionBytes, 4);
+  assert.equal(edited.selectionTruncated, true);
+});
+
+test("applyPageEdits supports a selection-only page and an all-empty edit", () => {
+  const original = {text: "secret text", selection: "secret selection"};
+  const selectionOnly = applyPageEdits(original, {
+    url: "",
+    title: "",
+    text: "",
+    selection: "kept selection",
+  });
+  assert.equal(selectionOnly.text, "");
+  assert.deepEqual(wirePage(selectionOnly), {
+    url: "",
+    title: "",
+    text: "",
+    selection: "kept selection",
+  });
+  const empty = applyPageEdits(original, {url: "", title: "", text: "", selection: ""});
+  assert.deepEqual(wirePage(empty), {url: "", title: "", text: ""});
 });
 
 test("tab eligibility rejects restricted and discarded tabs", () => {

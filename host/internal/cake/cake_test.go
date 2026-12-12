@@ -124,6 +124,56 @@ func TestPromptSinglePageKeepsExistingBlock(t *testing.T) {
 	}
 }
 
+func TestPromptOmitsClearedPageFields(t *testing.T) {
+	page := protocol.Page{URL: "", Title: "", Text: "Redacted body"}
+	prompt := Prompt([]protocol.Page{page}, "Summarize.", false)
+	start := strings.Index(prompt, "PAGE JSON\n")
+	end := strings.Index(prompt, "\nEND PAGE JSON")
+	if start < 0 || end < 0 || end < start {
+		t.Fatalf("prompt lacks a complete PAGE JSON block:\n%s", prompt)
+	}
+	var payload struct {
+		URL       string  `json:"url"`
+		Title     string  `json:"title"`
+		Text      string  `json:"text"`
+		Selection *string `json:"selection"`
+	}
+	if err := json.Unmarshal([]byte(prompt[start+len("PAGE JSON\n"):end]), &payload); err != nil {
+		t.Fatalf("PAGE JSON is invalid: %v\n%s", err, prompt)
+	}
+	if payload.URL != "" || payload.Title != "" || payload.Text != "Redacted body" {
+		t.Fatalf("cleared page fields were not authoritative: %+v", payload)
+	}
+	if payload.Selection != nil {
+		t.Fatalf("cleared selection was encoded: %q", *payload.Selection)
+	}
+	for _, removed := range []string{"example.com", "Secret title", "selected secret"} {
+		if strings.Contains(prompt, removed) {
+			t.Fatalf("prompt retained removed %q:\n%s", removed, prompt)
+		}
+	}
+}
+
+func TestPromptKeepsSelectionOnlyPage(t *testing.T) {
+	prompt := Prompt([]protocol.Page{{Selection: "kept selection"}}, "Summarize.", false)
+	if !strings.Contains(prompt, "PAGE JSON") || !strings.Contains(prompt, "kept selection") {
+		t.Fatalf("prompt dropped the selection-only page:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, `"text":""`) {
+		t.Fatalf("selection-only page retained text:\n%s", prompt)
+	}
+}
+
+func TestPromptSkipsCompletelyEmptyPage(t *testing.T) {
+	prompt := Prompt([]protocol.Page{{}}, "Hello", false)
+	if strings.Contains(prompt, "PAGE JSON") {
+		t.Fatalf("empty page produced a page block:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "Hello") {
+		t.Fatalf("prompt lacks the request:\n%s", prompt)
+	}
+}
+
 func TestArgumentsKeepPageModeRestricted(t *testing.T) {
 	args := arguments(false)
 	for _, flag := range []string{"--no-tools", "--no-skills", "--no-project-config"} {

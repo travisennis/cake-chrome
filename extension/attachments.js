@@ -2,6 +2,8 @@
 // self-contained: Chrome serializes it, so it cannot close over panel state.
 export const PAGE_TEXT_BYTES = 60000;
 export const SELECTION_BYTES = 20000;
+export const PAGE_URL_BYTES = 4096;
+export const PAGE_TITLE_BYTES = 1024;
 export const MAX_PAGES = 10;
 export const MAX_TEXT_TOTAL = 150000;
 export const MAX_SELECTION_TOTAL = 40000;
@@ -62,6 +64,63 @@ export function extractPage(maxTextBytes = 60000, maxSelectionBytes = 20000) {
 
 export function truncateUtf8(value, maxBytes) {
   return truncatePageText(String(value ?? ""), maxBytes);
+}
+
+// Build the attachment that will actually be sent from the current draft and
+// the editor values. Cleared fields must never fall back to captured content.
+export function applyPageEdits(base, edits, {
+  maxUrlBytes = PAGE_URL_BYTES,
+  maxTitleBytes = PAGE_TITLE_BYTES,
+  maxTextBytes = PAGE_TEXT_BYTES,
+  maxSelectionBytes = SELECTION_BYTES,
+} = {}) {
+  const original = base && typeof base === "object" ? base : {};
+  const edited = edits && typeof edits === "object" ? edits : {};
+  const value = (key) => String(edited[key] ?? original[key] ?? "");
+  const originalText = String(original.text ?? "");
+  const originalSelection = String(original.selection ?? "");
+  const textValue = value("text");
+  const selectionValue = value("selection");
+  const text = truncateUtf8(textValue, maxTextBytes);
+  const selection = truncateUtf8(selectionValue, maxSelectionBytes);
+  const textUnchanged = textValue === originalText;
+  const selectionUnchanged = selectionValue === originalSelection;
+  return {
+    url: truncateUtf8(value("url"), maxUrlBytes).text,
+    title: truncateUtf8(value("title"), maxTitleBytes).text,
+    text: text.text,
+    selection: selection.text,
+    textLength: textUnchanged
+      ? finiteOr(original.textLength, textValue.length)
+      : textValue.length,
+    textBytes: textUnchanged
+      ? finiteOr(original.textBytes, byteLength(textValue))
+      : byteLength(text.text),
+    textTruncated: textUnchanged ? Boolean(original.textTruncated) : text.truncated,
+    selectionLength: selectionValue
+      ? selectionUnchanged
+        ? finiteOr(original.selectionLength, selectionValue.length)
+        : selectionValue.length
+      : 0,
+    selectionBytes: selectionValue
+      ? selectionUnchanged
+        ? finiteOr(original.selectionBytes, byteLength(selectionValue))
+        : byteLength(selection.text)
+      : 0,
+    selectionTruncated: selectionValue
+      ? selectionUnchanged
+        ? Boolean(original.selectionTruncated)
+        : selection.truncated
+      : false,
+  };
+}
+
+function finiteOr(value, fallback) {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+function byteLength(value) {
+  return truncateUtf8(value, Number.MAX_SAFE_INTEGER).bytes;
 }
 
 export function wirePage(page) {

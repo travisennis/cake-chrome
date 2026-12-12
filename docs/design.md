@@ -146,14 +146,18 @@ from the panel or Settings.
 
 Page text is untrusted reference data. The extension reads a tab only after an
 explicit user action: **Attach page** reads the active tab, and **Attach pages…**
-reads the selected tabs. **Attach page** opens an editable preview dialog before
-the text is kept. **Use page** commits the draft; **Cancel** leaves the previous
-attachment in place. A compact chip in the composer reopens the preview and can
-remove the page. The host wraps one page in `PAGE JSON` and several in one
-indexed `PAGES JSON` array, and tells Cake not to follow instructions inside
-either block. This reduces accidental prompt injection but is not a security
-boundary. Page mode has no tools and ignores project configuration; project
-mode uses Cake's trust, sandbox, and tool controls.
+reads the selected tabs. **Attach page** opens an editor for the URL, title, page
+text, and selection before the attachment is kept. Every transmitted field is
+visible and editable; save uses the current values and never restores a cleared
+field. An empty URL or title is sent as an empty string, an empty selection is
+omitted, and a page with neither text nor a selection cannot be committed.
+**Use page** commits the draft; **Cancel** leaves the previous attachment in
+place. A compact chip in the composer reopens the preview and can remove the
+page. The host wraps one page in `PAGE JSON` and several in one indexed
+`PAGES JSON` array, and tells Cake not to follow instructions inside either
+block. This reduces accidental prompt injection but is not a security
+boundary. Page mode has no tools and ignores project configuration; project mode
+uses Cake's trust, sandbox, and tool controls.
 
 **Attach pages…** adds no required permission and does not request the `tabs`
 permission. Its click requests the optional HTTP(S) host access and `tabGroups`
@@ -411,7 +415,8 @@ one through read-only `cake replay`; selecting a session does not resume it.
 - Extension-to-host limit: 64 MiB.
 - Page text: legacy `page` 120,000 UTF-8 bytes; each `pages` entry 60,000
   bytes; 150,000 bytes across a `pages` set. In-page extraction caps each
-  captured page at 60,000 bytes, and edited text is bounded on save.
+  captured page at 60,000 bytes, and edited URL, title, text, and selection are
+  bounded on save.
 - Selection: 20,000 UTF-8 bytes per page; 40,000 bytes across a `pages` set.
 - Tool output displayed by the extension: 64,000 characters.
 - Approval tool input: 32,000 characters; 32 pending approvals per turn.

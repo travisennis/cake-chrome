@@ -5,8 +5,11 @@ import {
   MAX_TEXT_TOTAL,
   PAGES_CAPABILITY,
   PAGE_TEXT_BYTES,
+  PAGE_TITLE_BYTES,
+  PAGE_URL_BYTES,
   SELECTION_BYTES,
   TAB_GROUP_NONE,
+  applyPageEdits,
   capturedPage,
   dedupeTabs,
   extractPage,
@@ -32,6 +35,10 @@ import {
 
 const MAX_PAGE_TEXT = PAGE_TEXT_BYTES;
 const MAX_SELECTION = SELECTION_BYTES;
+const MAX_PAGE_URL = PAGE_URL_BYTES;
+const MAX_PAGE_TITLE = PAGE_TITLE_BYTES;
+const PAGE_EDIT_NOTE = "Every field below is sent as shown. Clear a field to remove it.";
+const PAGE_EMPTY_NOTE = "Add page text or selected text, or remove the page.";
 const MAX_SESSIONS = 100;
 const SETUP_COMMANDS = "cake-chrome-host install\ncake-chrome-host doctor";
 const GROUP_COLORS = {
@@ -92,8 +99,12 @@ const ui = {
   attachmentPreview: document.getElementById("attachment-preview"),
   pageDialog: document.getElementById("page-dialog"),
   pageMeta: document.getElementById("page-meta"),
+  pageUrl: document.getElementById("page-url"),
+  pageTitle: document.getElementById("page-title"),
   pageText: document.getElementById("page-text"),
+  pageSelection: document.getElementById("page-selection"),
   pageCount: document.getElementById("page-count"),
+  selectionCount: document.getElementById("selection-count"),
   selectionNote: document.getElementById("selection-note"),
   pageSave: document.getElementById("page-save"),
   pageCancel: document.getElementById("page-cancel"),
@@ -1804,9 +1815,10 @@ function openPageDialog() {
   if (!pageDraft) {
     return;
   }
-  const title = pageDraft.title || "Untitled page";
-  ui.pageMeta.textContent = pageDraft.url ? `${title} — ${pageDraft.url}` : title;
+  ui.pageUrl.value = pageDraft.url;
+  ui.pageTitle.value = pageDraft.title;
   ui.pageText.value = pageDraft.text;
+  ui.pageSelection.value = pageDraft.selection;
   ui.pageRemove.hidden = !attachedPage;
   ui.pageSave.textContent = pageDraftIsNew ? "Use page" : "Save page";
   updatePageDraftMeta();
@@ -1817,27 +1829,33 @@ function openPageDialog() {
 }
 
 function updatePageDraftMeta() {
-  const bounded = truncateUtf8(ui.pageText.value, MAX_PAGE_TEXT);
-  const unchanged = pageDraft && ui.pageText.value === pageDraft.text;
-  let truncated = "";
-  if (unchanged && pageDraft.textTruncated) {
-    truncated = ` · truncated from ${formatNumber(pageDraft.textLength)} characters`;
-  } else if (!unchanged && bounded.truncated) {
-    truncated = " · edit exceeds 60,000 bytes and will be trimmed on save";
+  const text = truncateUtf8(ui.pageText.value, MAX_PAGE_TEXT);
+  const selection = truncateUtf8(ui.pageSelection.value, MAX_SELECTION);
+  const textUnchanged = pageDraft && ui.pageText.value === pageDraft.text;
+  const selectionUnchanged = pageDraft && ui.pageSelection.value === pageDraft.selection;
+  let textTruncated = "";
+  if (textUnchanged && pageDraft.textTruncated) {
+    textTruncated = ` · truncated from ${formatNumber(pageDraft.textLength)} characters`;
+  } else if (!textUnchanged && text.truncated) {
+    textTruncated = " · edit exceeds 60,000 bytes and will be trimmed on save";
   }
-  const count = `${formatNumber(bounded.text.length)} / ${formatNumber(MAX_PAGE_TEXT)} characters`;
-  ui.pageCount.textContent = `${count}${truncated}`;
-  if (pageDraft?.selection) {
-    const selectionLength = pageDraft.selectionLength || pageDraft.selection.length;
-    const selectionTruncated = pageDraft.selectionTruncated
-      ? ` (truncated from ${formatNumber(selectionLength)} characters)`
-      : "";
-    ui.selectionNote.hidden = false;
-    const kept = formatNumber(pageDraft.selection.length);
-    ui.selectionNote.textContent = `Selection included: ${kept} characters${selectionTruncated}.`;
-  } else {
-    ui.selectionNote.hidden = true;
+  const count = `${formatNumber(text.text.length)} / ${formatNumber(MAX_PAGE_TEXT)} characters`;
+  ui.pageCount.textContent = `${count}${textTruncated}`;
+
+  let selectionTruncated = "";
+  if (selectionUnchanged && pageDraft.selectionTruncated) {
+    selectionTruncated = `truncated from ${formatNumber(pageDraft.selectionLength)} characters`;
+  } else if (!selectionUnchanged && selection.truncated) {
+    selectionTruncated = "edit exceeds 20,000 bytes and will be trimmed on save";
   }
+  ui.selectionCount.textContent = `${formatNumber(selection.text.length)} / ${formatNumber(MAX_SELECTION)} characters`;
+  ui.selectionNote.hidden = !selectionTruncated;
+  ui.selectionNote.textContent = selectionTruncated;
+
+  const hasContent = Boolean(text.text || selection.text);
+  ui.pageMeta.textContent = hasContent ? PAGE_EDIT_NOTE : PAGE_EMPTY_NOTE;
+  ui.pageSave.disabled = !hasContent;
+  ui.pageSave.title = hasContent ? "" : PAGE_EMPTY_NOTE;
 }
 
 function pageLabel(page) {
@@ -1880,21 +1898,27 @@ function savePageDraft() {
   if (!pageDraft) {
     return;
   }
-  const edited = ui.pageText.value;
-  const bounded = truncateUtf8(edited, MAX_PAGE_TEXT);
-  const unchanged = edited === pageDraft.text;
-  attachedPage = {
-    url: pageDraft.url,
-    title: pageDraft.title,
-    text: bounded.text,
-    selection: pageDraft.selection,
-    textLength: unchanged ? pageDraft.textLength : edited.length,
-    textBytes: unchanged ? pageDraft.textBytes : bounded.bytes,
-    textTruncated: unchanged ? pageDraft.textTruncated : bounded.truncated,
-    selectionLength: pageDraft.selectionLength,
-    selectionBytes: pageDraft.selectionBytes,
-    selectionTruncated: pageDraft.selectionTruncated,
-  };
+  const edited = applyPageEdits(
+    pageDraft,
+    {
+      url: ui.pageUrl.value,
+      title: ui.pageTitle.value,
+      text: ui.pageText.value,
+      selection: ui.pageSelection.value,
+    },
+    {
+      maxUrlBytes: MAX_PAGE_URL,
+      maxTitleBytes: MAX_PAGE_TITLE,
+      maxTextBytes: MAX_PAGE_TEXT,
+      maxSelectionBytes: MAX_SELECTION,
+    },
+  );
+  if (!edited.text && !edited.selection) {
+    updatePageDraftMeta();
+    ui.pageText.focus();
+    return;
+  }
+  attachedPage = edited;
   attachedPages = [];
   pageDraft = null;
   pageDraftIsNew = false;
@@ -2497,9 +2521,9 @@ function sendPrompt() {
   scrollToBottom({force: true});
   const pagePayloads = pages.map(wirePage);
   if (pagePayloads.length === 1) {
-    addSystem(`Attached page: ${pagePayloads[0].title || pagePayloads[0].url}`);
+    addSystem(`Attached page: ${pageLabel(pagePayloads[0])}`);
   } else if (pagePayloads.length > 1) {
-    addSystem(`Attached pages: ${pagePayloads.map((page) => page.title || page.url).join(", ")}`);
+    addSystem(`Attached pages: ${pagePayloads.map((page) => pageLabel(page)).join(", ")}`);
   }
   const message = {
     v: PROTOCOL_VERSION,
@@ -2705,7 +2729,9 @@ ui.transcript.addEventListener("scroll", () => {
 window.addEventListener("resize", updateJumpLatest);
 
 ui.prompt.addEventListener("input", updateSend);
-ui.pageText.addEventListener("input", updatePageDraftMeta);
+for (const field of [ui.pageUrl, ui.pageTitle, ui.pageText, ui.pageSelection]) {
+  field.addEventListener("input", updatePageDraftMeta);
+}
 
 document.addEventListener("keydown", (event) => {
   if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
@@ -2738,7 +2764,10 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 async function init() {
   await Promise.all([loadViewStartSeq(), loadWorkspaceSelection()]);
+  ui.pageUrl.maxLength = MAX_PAGE_URL;
+  ui.pageTitle.maxLength = MAX_PAGE_TITLE;
   ui.pageText.maxLength = MAX_PAGE_TEXT;
+  ui.pageSelection.maxLength = MAX_SELECTION;
   clearTranscript(emptyStateText());
   resetSessions();
   renderPage();

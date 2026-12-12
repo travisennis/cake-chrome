@@ -25,7 +25,7 @@ test-race:
 
 extension-check:
     node scripts/check-extension.mjs
-    node --test scripts/markdown.test.mjs scripts/native-client.test.mjs scripts/view-state.test.mjs scripts/attachments.test.mjs
+    node --test scripts/markdown.test.mjs scripts/native-client.test.mjs scripts/view-state.test.mjs scripts/attachments.test.mjs scripts/panel.test.mjs
 
 check: fmt-check vet test extension-check
 

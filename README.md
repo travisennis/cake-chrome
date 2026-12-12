@@ -309,9 +309,9 @@ For the desktop-Chrome flow:
    [GUI environment](#gui-environment).
 5. Click the Cake toolbar icon on a page. The action click grants one-tab
    access and opens the side panel; choose **Attach page** in the composer,
-   review or edit the text, and choose **Use page**. To compare several tabs,
-   choose **Attach pages…**, grant the optional access, select up to 10 tabs,
-   and review the capture before **Use pages**.
+   review or edit the URL, title, text, and selection, and choose **Use page**.
+   To compare several tabs, choose **Attach pages…**, grant the optional access,
+   select up to 10 tabs, and review the capture before **Use pages**.
 6. Ask a question. Use **Stop** to interrupt; close and reopen the panel to test
    reconnect. **Menu → History** lists saved sessions for the selected
    workspace; **View** hydrates one through read-only `cake replay` and shows
