@@ -301,6 +301,8 @@ for (const marker of [
   ".attachment-chip",
   ".sheet",
   ".menu",
+  ".menu-list",
+  ".menu-list::before",
   ".approval",
   ".markdown",
   ".md-code-head",
@@ -316,6 +318,18 @@ for (const marker of [
 assert(
   css.includes("body.view-history .compose-dock"),
   "panel.css must hide the compose dock in history view",
+);
+assert(
+  /\.topbar\s*\{[^}]*position:\s*relative;[^}]*z-index:\s*20;/s.test(css),
+  "panel.css must stack the topbar above the transcript so the menu is clickable",
+);
+assert(
+  css.includes("isolation: isolate"),
+  "panel.css must isolate the menu popup surface",
+);
+assert(
+  css.includes("min-height: 2.25rem"),
+  "panel.css must keep full-size menu hit targets",
 );
 assert(
   css.includes("overflow-y: auto"),

@@ -109,14 +109,15 @@ button.primary {
 }
 
 .topbar {
+  position: relative;
+  z-index: 20;
   flex: none;
   display: flex;
   flex-direction: column;
   gap: 0.45rem;
   padding: 0.6rem 0.75rem;
   border-bottom: 1px solid var(--line);
-  background: color-mix(in srgb, var(--bg) 88%, transparent);
-  backdrop-filter: blur(10px);
+  background: var(--bg);
 }
 
 .topbar-primary,
@@ -223,15 +224,22 @@ button.primary {
 }
 
 .menu-button {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.25rem;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--panel);
-  padding: 0.42rem 0.65rem;
+  padding: 0.48rem 0.75rem;
   color: var(--ink);
   font-size: 12px;
   list-style: none;
   cursor: pointer;
+}
+
+.menu-button:hover {
+  border-color: var(--accent);
+  background: var(--tool);
 }
 
 .menu-button::-webkit-details-marker {
@@ -244,18 +252,30 @@ button.primary {
 
 .menu-list {
   position: absolute;
-  top: calc(100% + 0.3rem);
+  top: calc(100% + 0.125rem);
   right: 0;
   z-index: 10;
   display: none;
-  min-width: 10rem;
+  width: max-content;
+  min-width: min(11.5rem, calc(100vw - 1.5rem));
+  max-width: calc(100vw - 1.5rem);
   flex-direction: column;
   gap: 0.1rem;
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--panel);
   box-shadow: var(--shadow);
+  isolation: isolate;
   padding: 0.3rem;
+}
+
+.menu-list::before {
+  position: absolute;
+  top: -0.25rem;
+  right: 0;
+  left: 0;
+  height: 0.25rem;
+  content: "";
 }
 
 .menu[open] .menu-list {
@@ -263,9 +283,12 @@ button.primary {
 }
 
 .menu-list button {
+  width: 100%;
+  min-height: 2.25rem;
   border: 0;
+  border-radius: 6px;
   background: transparent;
-  padding: 0.4rem 0.5rem;
+  padding: 0.5rem 0.65rem;
   text-align: left;
 }
 

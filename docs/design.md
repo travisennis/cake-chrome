@@ -104,7 +104,9 @@ of the bottom; scrolling up leaves the position alone and reveals **Jump to
 latest**. Approval cards live outside the transcript scroller in a capped tray,
 so a pending card cannot be scrolled away while the transcript is read. Setup
 and occasional operator work live in `options.html`, a tab opened from the
-panel menu. Settings has read-only Workspaces, on-demand Environment checks, and
+panel menu. The header menu renders above the transcript on an opaque surface;
+its items keep full-width hit targets and sit directly against the Menu control.
+Settings has read-only Workspaces, on-demand Environment checks, and
 About/setup commands. It never renders turn history or messages, and it cannot
 change the allowlist, the panel's workspace selection, the model, or any
 provider value.

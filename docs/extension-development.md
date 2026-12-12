@@ -141,7 +141,9 @@ Use the browser WebSocket from `http://127.0.0.1:9333/json/version`.
 3. Wait for a page target whose URL ends in `/panel.html`; that is the side
    panel. Evaluate its DOM to click **Attach page**, open the preview dialog,
    click **Use page**, fill the prompt, click **Ask Cake**, and click **Stop**.
-   The menu opens History and the Settings sections for smoke coverage.
+   The menu is hit-tested at every item, and real pointer clicks produce the
+   Workspaces and About Settings target URLs; History and Environment are
+   covered separately.
 4. To load a changed extension without restarting Chrome, call
    `Extensions.loadUnpacked` with the absolute `dist/extension` path. If Chrome
    disables the extension after files were replaced, restart from a fresh

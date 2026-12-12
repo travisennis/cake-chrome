@@ -1086,6 +1086,112 @@ async function runSmoke() {
   note("Panel shell: transcript app surface, disabled-Send explanation, no setup cards");
 
   await cdp.send("Emulation.setDeviceMetricsOverride", {
+    width: 360,
+    height: 760,
+    deviceScaleFactor: 1,
+    mobile: false,
+  }, sessionId);
+  const menu = await evaluate(panelExpression(`
+    const menu = document.getElementById('menu');
+    menu.open = true;
+    const button = document.getElementById('menu-button').getBoundingClientRect();
+    const list = menu.querySelector('.menu-list');
+    const listRect = list.getBoundingClientRect();
+    const style = getComputedStyle(list);
+    const items = ['menu-history', 'menu-environment', 'menu-workspaces', 'menu-about'].map((id) => {
+      const item = document.getElementById(id);
+      const rect = item.getBoundingClientRect();
+      const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      return {
+        id,
+        x: rect.left + rect.width / 2,
+        y: rect.top + rect.height / 2,
+        viewport: innerWidth + 'x' + innerHeight,
+        width: rect.width,
+        height: rect.height,
+        hit: hit?.id || hit?.className || hit?.tagName || '',
+        hitInside: Boolean(hit && item.contains(hit)),
+      };
+    });
+    menu.open = false;
+    return {
+      items,
+      gap: listRect.top - button.bottom,
+      background: style.backgroundColor,
+      opacity: style.opacity,
+      opaque: style.backgroundColor.startsWith('rgb('),
+      topbarZ: getComputedStyle(document.querySelector('.topbar')).zIndex,
+      menuZ: style.zIndex,
+    };
+  `));
+  if (
+    menu.items.some((item) => !item.hitInside || item.width < 120 || item.height < 32) ||
+    menu.gap < 0 ||
+    menu.gap > 4 ||
+    !menu.opaque ||
+    menu.opacity !== "1" ||
+    menu.topbarZ === "auto" ||
+    Number(menu.topbarZ) < 10
+  ) {
+    throw new Error(`menu is not opaque or fully clickable: ${JSON.stringify(menu)}`);
+  }
+  note("Menu: opaque popup above the transcript, full hit targets, no dead gap");
+
+  const clickMenu = async (id) => {
+    const point = await evaluate(panelExpression(`
+      const menu = document.getElementById('menu');
+      menu.open = true;
+      const item = document.getElementById(${JSON.stringify(id)});
+      const rect = item.getBoundingClientRect();
+      return {x: rect.left + rect.width / 2, y: rect.top + rect.height / 2};
+    `));
+    await cdp.send("Input.dispatchMouseEvent", {type: "mouseMoved", x: point.x, y: point.y}, sessionId);
+    await cdp.send("Input.dispatchMouseEvent", {
+      type: "mousePressed",
+      x: point.x,
+      y: point.y,
+      button: "left",
+      buttons: 1,
+      clickCount: 1,
+    }, sessionId);
+    await cdp.send("Input.dispatchMouseEvent", {
+      type: "mouseReleased",
+      x: point.x,
+      y: point.y,
+      button: "left",
+      buttons: 0,
+      clickCount: 1,
+    }, sessionId);
+  };
+  const menuTabStub = await evaluate(panelExpression(`
+    window.__cakeMenuOriginalTabsCreate = chrome.tabs.create;
+    window.__cakeMenuUrls = [];
+    chrome.tabs.create = (options) => {
+      window.__cakeMenuUrls.push(String(options?.url || ''));
+      return Promise.resolve({});
+    };
+    return chrome.tabs.create !== window.__cakeMenuOriginalTabsCreate;
+  `));
+  if (!menuTabStub) {
+    throw new Error("could not stub chrome.tabs.create for menu coverage");
+  }
+  await clickMenu("menu-workspaces");
+  await waitFor("menu workspaces target", async () => {
+    return await evaluate("window.__cakeMenuUrls.some((url) => url.endsWith('/options.html#workspaces'))");
+  }, 5_000);
+  await clickMenu("menu-about");
+  await waitFor("menu about target", async () => {
+    return await evaluate("window.__cakeMenuUrls.some((url) => url.endsWith('/options.html#about'))");
+  }, 5_000);
+  await evaluate(panelExpression(`
+    chrome.tabs.create = window.__cakeMenuOriginalTabsCreate;
+    delete window.__cakeMenuOriginalTabsCreate;
+    delete window.__cakeMenuUrls;
+    return true;
+  `));
+  note("Menu: Workspaces and About pointer clicks targeted the right Settings sections");
+
+  await cdp.send("Emulation.setDeviceMetricsOverride", {
     width: 320,
     height: 760,
     deviceScaleFactor: 1,
@@ -1711,6 +1817,7 @@ async function runSmoke() {
     stopped: true,
     approvalCard,
     approvalVisible: true,
+    menu: "opaque, fully hit-tested, Workspaces/About clicked",
     layout: `${layout.width}px dark reduced-motion`,
     errorMapping: mappedError.text,
     optionsEnvironment: diagnostics.summary,
