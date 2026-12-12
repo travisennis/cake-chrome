@@ -17,7 +17,11 @@
     },
     "attached_page": {
       "type": "object",
-      "required": ["url", "title", "text"],
+      "required": ["url", "title"],
+      "anyOf": [
+        {"required": ["text"], "properties": {"text": {"minLength": 1}}},
+        {"required": ["selection"], "properties": {"selection": {"minLength": 1}}}
+      ],
       "properties": {
         "url": {"type": "string", "maxLength": 4096},
         "title": {"type": "string", "maxLength": 1024},

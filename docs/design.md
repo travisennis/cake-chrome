@@ -394,9 +394,10 @@ one through read-only `cake replay`; selecting a session does not resume it.
 - Native host message limit: 1 MiB outbound; chunk raw size is 512 KiB before
   base64 encoding.
 - Extension-to-host limit: 64 MiB.
-- Page text: 120,000 characters at the host boundary; the extension extracts at
-  most 60,000.
-- Selection: 20,000 characters.
+- Page text: legacy `page` 120,000 UTF-8 bytes; each `pages` entry 60,000
+  bytes; 150,000 bytes across a `pages` set. The current single-page extractor
+  slices at 60,000 UTF-16 code units before transfer.
+- Selection: 20,000 UTF-8 bytes per page; 40,000 bytes across a `pages` set.
 - Tool output displayed by the extension: 64,000 characters.
 - Approval tool input: 32,000 characters; 32 pending approvals per turn.
 - Approval timeout: 45 seconds, then deny.

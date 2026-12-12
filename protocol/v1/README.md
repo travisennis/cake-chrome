@@ -37,7 +37,7 @@ sequence is ahead or has fallen out of the retained history.
 either only after the user explicitly attaches a page or pages and can edit the
 preview. `page` is the single-page compatibility field. `pages` carries 1–10
 explicit attachments. The host rejects both fields, an empty `pages` array, a
-page with neither text nor a selection, and any over-limit set with
+`pages` entry with neither text nor a selection, and any over-limit set with
 `invalid_message`. `prompt` is required.
 
 Limits are UTF-8 bytes. URL 4,096; title 1,024; single `page` text 120,000 and
@@ -48,10 +48,10 @@ call id 128; tool input 32,000; reason 4,000. The JSON schema records the
 per-field maxima; the host enforces them as bytes and also enforces the
 aggregate limits.
 
-The host wraps a single `page` in `PAGE JSON`. For `pages`, it emits one
-`PAGES JSON` array with a prompt-only, 1-based `index` added to each page, and
-tells Cake that the block is untrusted reference data. The wire `Page` shape is
-unchanged.
+The host wraps a normalized single page (legacy `page` or a one-entry `pages`
+array) in `PAGE JSON`. For two or more pages, it emits one `PAGES JSON` array
+with a prompt-only, 1-based `index` added to each page, and tells Cake that the
+block is untrusted reference data. The wire `Page` shape is unchanged.
 
 `workspace` is optional and names an absolute path from the host's allowlist.
 When present the host runs a project-mode turn in that directory with Cake's
