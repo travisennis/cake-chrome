@@ -1,4 +1,11 @@
 import {renderMarkdown} from "./markdown.js";
+import {
+  PAGE_TEXT_BYTES,
+  SELECTION_BYTES,
+  extractPage,
+  truncateUtf8,
+  wirePage,
+} from "./attachments.js";
 import {createNativeClient, PROTOCOL_VERSION} from "./native-client.js";
 import {
   errorGuidance,
@@ -11,8 +18,8 @@ import {
   workspaceSwitchView,
 } from "./view-state.js";
 
-const MAX_PAGE_TEXT = 60000;
-const MAX_SELECTION = 20000;
+const MAX_PAGE_TEXT = PAGE_TEXT_BYTES;
+const MAX_SELECTION = SELECTION_BYTES;
 const MAX_SESSIONS = 100;
 const SETUP_COMMANDS = "cake-chrome-host install\ncake-chrome-host doctor";
 
@@ -1691,6 +1698,7 @@ async function attachCurrentPage() {
     const [{result}] = await chrome.scripting.executeScript({
       target: {tabId: tab.id},
       func: extractPage,
+      args: [MAX_PAGE_TEXT, MAX_SELECTION],
     });
     if (!result) {
       throw new Error("The page returned no readable text.");
@@ -1698,8 +1706,14 @@ async function attachCurrentPage() {
     pageDraft = {
       url: String(result.url || ""),
       title: String(result.title || ""),
-      text: String(result.text || "").slice(0, MAX_PAGE_TEXT),
-      selection: String(result.selection || "").slice(0, MAX_SELECTION),
+      text: String(result.text || ""),
+      selection: String(result.selection || ""),
+      textLength: Number(result.textLength) || 0,
+      textBytes: Number(result.textBytes) || 0,
+      textTruncated: Boolean(result.textTruncated),
+      selectionLength: Number(result.selectionLength) || 0,
+      selectionBytes: Number(result.selectionBytes) || 0,
+      selectionTruncated: Boolean(result.selectionTruncated),
     };
     pageDraftIsNew = true;
     openPageDialog();
@@ -1711,17 +1725,6 @@ async function attachCurrentPage() {
     delete ui.attach.dataset.reading;
     updateAttachControls();
   }
-}
-
-function extractPage() {
-  const body = document.body;
-  const text = (body?.innerText || document.documentElement?.innerText || "").trim();
-  return {
-    url: location.href,
-    title: document.title,
-    text,
-    selection: String(window.getSelection?.() || "").trim(),
-  };
 }
 
 function openPageDialog() {
@@ -1741,11 +1744,19 @@ function openPageDialog() {
 }
 
 function updatePageDraftMeta() {
-  const text = ui.pageText.value.slice(0, MAX_PAGE_TEXT);
-  ui.pageCount.textContent = `${formatNumber(text.length)} / ${formatNumber(MAX_PAGE_TEXT)} characters`;
+  const bounded = truncateUtf8(ui.pageText.value, MAX_PAGE_TEXT);
+  const unchanged = pageDraft && ui.pageText.value === pageDraft.text;
+  const truncated = unchanged && pageDraft.textTruncated
+    ? ` · truncated from ${formatNumber(pageDraft.textLength)} characters`
+    : "";
+  ui.pageCount.textContent = `${formatNumber(bounded.text.length)} / ${formatNumber(MAX_PAGE_TEXT)} characters${truncated}`;
   if (pageDraft?.selection) {
+    const selectionLength = pageDraft.selectionLength || pageDraft.selection.length;
+    const selectionTruncated = pageDraft.selectionTruncated
+      ? ` (truncated from ${formatNumber(selectionLength)} characters)`
+      : "";
     ui.selectionNote.hidden = false;
-    ui.selectionNote.textContent = `Selection included: ${formatNumber(pageDraft.selection.length)} characters.`;
+    ui.selectionNote.textContent = `Selection included: ${formatNumber(pageDraft.selection.length)} characters${selectionTruncated}.`;
   } else {
     ui.selectionNote.hidden = true;
   }
@@ -1764,11 +1775,20 @@ function savePageDraft() {
   if (!pageDraft) {
     return;
   }
+  const edited = ui.pageText.value;
+  const bounded = truncateUtf8(edited, MAX_PAGE_TEXT);
+  const unchanged = edited === pageDraft.text;
   attachedPage = {
     url: pageDraft.url,
     title: pageDraft.title,
-    text: ui.pageText.value.slice(0, MAX_PAGE_TEXT),
+    text: bounded.text,
     selection: pageDraft.selection,
+    textLength: unchanged ? pageDraft.textLength : edited.length,
+    textBytes: unchanged ? pageDraft.textBytes : bounded.bytes,
+    textTruncated: unchanged ? pageDraft.textTruncated : bounded.truncated,
+    selectionLength: pageDraft.selectionLength,
+    selectionBytes: pageDraft.selectionBytes,
+    selectionTruncated: pageDraft.selectionTruncated,
   };
   pageDraft = null;
   pageDraftIsNew = false;
@@ -1831,8 +1851,9 @@ function sendPrompt() {
   setViewMode("live");
   addMessage("user", "You", prompt);
   scrollToBottom({force: true});
-  if (attachedPage) {
-    addSystem(`Attached page: ${attachedPage.title || attachedPage.url}`);
+  const page = attachedPage ? wirePage(attachedPage) : null;
+  if (page) {
+    addSystem(`Attached page: ${page.title || page.url}`);
   }
   const message = {
     v: PROTOCOL_VERSION,
@@ -1843,8 +1864,8 @@ function sendPrompt() {
   if (selectedWorkspace) {
     message.workspace = selectedWorkspace;
   }
-  if (attachedPage) {
-    message.page = attachedPage;
+  if (page) {
+    message.page = page;
   }
   currentRequest = requestId;
   currentTurn = null;

@@ -45,6 +45,7 @@ for (const relative of [
   "panel.css",
   "markdown.js",
   "native-client.js",
+  "attachments.js",
   "view-state.js",
   "options.js",
   "options.css",
@@ -156,14 +157,14 @@ assert(
   "options.html must document doctor",
 );
 
-for (const relative of ["background.js", "panel.js", "markdown.js", "native-client.js", "view-state.js", "options.js"]) {
+for (const relative of ["background.js", "panel.js", "markdown.js", "native-client.js", "attachments.js", "view-state.js", "options.js"]) {
   const result = spawnSync(process.execPath, ["--check", join(extension, relative)], {
     encoding: "utf8",
   });
   assert(result.status === 0, `${relative} does not parse:\n${result.stderr}`);
 }
 
-for (const relative of ["smoke-chrome.mjs", "markdown.test.mjs", "native-client.test.mjs", "view-state.test.mjs"]) {
+for (const relative of ["smoke-chrome.mjs", "markdown.test.mjs", "native-client.test.mjs", "view-state.test.mjs", "attachments.test.mjs"]) {
   const result = spawnSync(process.execPath, ["--check", join(root, "scripts", relative)], {
     encoding: "utf8",
   });
@@ -175,6 +176,14 @@ const panel = readFileSync(join(extension, "panel.js"), "utf8");
 assert(
   panel.includes('from "./native-client.js"'),
   "panel.js must use the shared native client",
+);
+assert(
+  panel.includes('from "./attachments.js"'),
+  "panel.js must use the bounded attachment helpers",
+);
+assert(
+  !panel.includes("function extractPage"),
+  "panel.js must not define an unbounded page extractor",
 );
 assert(
   panel.includes('from "./markdown.js"'),
