@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Cake settings</title>
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <header class="options-header">
+      <div class="brand">
+        <span class="mark" aria-hidden="true">C</span>
+        <div>
+          <h1>Cake settings</h1>
+          <p id="connection-status" class="status" data-state="connecting">Connecting…</p>
+        </div>
+      </div>
+      <button id="reconnect" class="quiet" type="button">Reconnect</button>
+    </header>
+
+    <nav class="options-nav" aria-label="Settings sections">
+      <a href="#workspaces">Workspaces</a>
+      <a href="#environment">Environment</a>
+      <a href="#about">About &amp; setup</a>
+    </nav>
+
+    <main>
+      <div id="error" class="error" role="alert" hidden></div>
+
+      <section id="workspaces" class="settings-card" aria-labelledby="workspaces-heading">
+        <div class="section-heading">
+          <div>
+            <h2 id="workspaces-heading">Workspaces</h2>
+            <p class="muted">
+              The host owns this allowlist. Settings can read it but cannot add, remove, or edit projects.
+              Refresh also updates an open panel's selector.
+            </p>
+          </div>
+          <button id="refresh-workspaces" class="quiet" type="button">Refresh</button>
+        </div>
+
+        <p id="current-workspace" class="current-workspace"></p>
+        <p id="workspaces-note" class="muted">Connect to load the host allowlist.</p>
+        <ul id="workspace-list" class="workspace-list" hidden></ul>
+
+        <div class="command-block">
+          <div class="command-head">
+            <span>Manage from a terminal</span>
+            <button class="copy-button" type="button" data-copy="cake-chrome-host workspace list&#10;cake-chrome-host workspace add &lt;path&gt; --name &lt;name&gt;&#10;cake-chrome-host workspace remove &lt;path&gt;">Copy</button>
+          </div>
+          <pre><code>cake-chrome-host workspace list
+cake-chrome-host workspace add &lt;path&gt; --name &lt;name&gt;
+cake-chrome-host workspace remove &lt;path&gt;</code></pre>
+        </div>
+      </section>
+
+      <section id="environment" class="settings-card" aria-labelledby="environment-heading">
+        <div class="section-heading">
+          <div>
+            <h2 id="environment-heading">Environment</h2>
+            <p class="muted">
+              Check the host, Cake, private environment file, model, and credential. This is read-only and never calls a model.
+            </p>
+          </div>
+        </div>
+
+        <div class="environment-controls">
+          <label for="diagnostics-mode">Check as</label>
+          <select id="diagnostics-mode">
+            <option value="">Page only</option>
+          </select>
+          <button id="diagnostics-check" class="primary" type="button">Check environment</button>
+        </div>
+        <p id="diagnostics-note" class="muted">Choose a mode and run a check.</p>
+        <div id="diagnostics-summary" class="diagnostics-summary" hidden></div>
+        <ul id="diagnostics-list" class="diagnostics-list" hidden></ul>
+      </section>
+
+      <section id="about" class="settings-card" aria-labelledby="about-heading">
+        <div class="section-heading">
+          <div>
+            <h2 id="about-heading">About &amp; setup</h2>
+            <p class="muted">Host and protocol details for this browser session.</p>
+          </div>
+        </div>
+
+        <dl class="about-list">
+          <div>
+            <dt>Host</dt>
+            <dd id="host-version">Offline</dd>
+          </div>
+          <div>
+            <dt>Protocol</dt>
+            <dd id="protocol-version">1</dd>
+          </div>
+          <div>
+            <dt>Extension</dt>
+            <dd id="extension-version"></dd>
+          </div>
+        </dl>
+
+        <div class="command-block">
+          <div class="command-head">
+            <span>Install and diagnose</span>
+            <button class="copy-button" type="button" data-copy="cake-chrome-host install&#10;cake-chrome-host doctor&#10;cake-chrome-host approval install">Copy</button>
+          </div>
+          <pre><code>cake-chrome-host install
+cake-chrome-host doctor
+cake-chrome-host approval install</code></pre>
+        </div>
+
+        <div class="setup-steps">
+          <h3>Offline host setup</h3>
+          <ol>
+            <li>Build and install the host from the Cake Chrome checkout.</li>
+            <li>Run <code>cake-chrome-host install</code> for this browser, then restart Chrome.</li>
+            <li>Open the Cake toolbar action on the page you want to use.</li>
+            <li>Store provider variables with <code>cake-chrome-host env set NAME</code>; Settings never receives their names or values.</li>
+          </ol>
+        </div>
+      </section>
+    </main>
+
+    <script type="module" src="options.js"></script>
+  </body>
+</html>

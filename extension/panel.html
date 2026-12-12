@@ -18,9 +18,16 @@
           <button id="new-session" class="primary" type="button" title="Clear the panel and start a new session">
             New session
           </button>
-          <button id="reconnect" class="icon-button" type="button" title="Reconnect to the local host">
-            Reconnect
-          </button>
+          <details id="menu" class="menu">
+            <summary id="menu-button" class="menu-button" aria-label="Settings and actions">Menu</summary>
+            <div class="menu-list" role="menu">
+              <button id="menu-history" type="button" role="menuitem">History</button>
+              <button id="menu-environment" type="button" role="menuitem">Environment</button>
+              <button id="menu-workspaces" type="button" role="menuitem">Workspaces</button>
+              <button id="menu-about" type="button" role="menuitem">About</button>
+              <button id="menu-reconnect" type="button" role="menuitem" hidden>Reconnect</button>
+            </div>
+          </details>
         </div>
       </div>
       <div class="workspace-bar">
@@ -29,15 +36,14 @@
           <option value="">Page only</option>
         </select>
         <span id="workspace-mode" class="mode-badge" data-mode="page">Page only</span>
-        <button id="refresh-workspaces" class="quiet" type="button" title="Reload the host allowlist">
-          Refresh
-        </button>
       </div>
-      <p id="workspace-note" class="muted workspace-note" hidden></p>
     </header>
 
-    <main>
-      <div id="error" class="error" role="alert" hidden></div>
+    <main class="app-shell">
+      <div id="error" class="error" role="alert" hidden>
+        <span id="error-text"></span>
+        <button id="error-action" class="quiet" type="button" hidden></button>
+      </div>
 
       <section id="history-banner" class="history-banner" hidden aria-live="polite">
         <div>
@@ -52,77 +58,89 @@
         </div>
       </section>
 
-      <section class="card diagnostics-card" aria-labelledby="diagnostics-heading">
-        <div class="card-row">
-          <div>
-            <h2 id="diagnostics-heading">Environment</h2>
-            <p id="diagnostics-note" class="muted">Connect to check the GUI environment.</p>
-          </div>
-          <button id="refresh-diagnostics" class="quiet" type="button" title="Check the host, Cake, private env file, model, and credential">
-            Check
-          </button>
-        </div>
-        <div id="diagnostics-summary" class="diagnostics-summary" hidden></div>
-        <ul id="diagnostics-list" class="diagnostics-list" hidden></ul>
-      </section>
-
-      <section class="card sessions-card" aria-labelledby="sessions-heading">
-        <div class="card-row">
-          <div>
-            <h2 id="sessions-heading">Sessions</h2>
-            <p id="sessions-note" class="muted">Connect to list sessions.</p>
-          </div>
-          <button id="refresh-sessions" class="quiet" type="button" title="Reload sessions for the selected workspace">
-            Refresh
-          </button>
-        </div>
-        <div class="session-controls">
-          <select id="sessions" aria-label="Sessions for the selected workspace" disabled>
-            <option value="">No sessions loaded</option>
-          </select>
-          <button id="load-session" type="button" disabled title="View this saved session read-only">View</button>
-        </div>
-      </section>
-
-      <section class="card page-card" aria-labelledby="page-heading">
-        <div class="card-row">
-          <div>
-            <h2 id="page-heading">Page context</h2>
-            <p id="page-meta" class="muted">No page attached.</p>
-          </div>
-          <div class="button-row">
-            <button id="attach" type="button">Attach current page</button>
-            <button id="detach" class="quiet" type="button" hidden>Remove</button>
-          </div>
-        </div>
-        <details id="page-preview" hidden>
-          <summary>Preview and edit attached text <span id="page-count" class="muted"></span></summary>
-          <textarea id="page-text" spellcheck="false"></textarea>
-          <p id="selection-note" class="muted" hidden></p>
-        </details>
-      </section>
-
-      <section id="approvals" class="approvals" aria-label="Tool approvals" hidden></section>
-
       <section id="transcript" class="transcript" aria-live="polite" aria-label="Conversation"></section>
 
-      <section class="composer" aria-label="Ask Cake">
-        <label class="visually-hidden" for="prompt">Question for Cake</label>
-        <textarea
-          id="prompt"
-          rows="4"
-          placeholder="Ask about this page, or ask anything."
-        ></textarea>
-        <div class="composer-row">
-          <span id="usage" class="muted"></span>
-          <div class="button-row">
-            <button id="stop" class="danger" type="button" hidden>Stop</button>
-            <button id="send" type="button" disabled>Ask Cake</button>
+      <div class="compose-dock">
+        <section id="approvals" class="approvals" aria-label="Tool approvals" hidden></section>
+
+        <section class="composer" aria-label="Ask Cake">
+          <div id="attachment-chip" class="attachment-chip" hidden>
+            <button id="attachment-preview" class="attachment-main" type="button" title="Preview and edit the attached page">
+              <span class="attachment-label">Page</span>
+              <span id="attachment-title" class="attachment-title"></span>
+            </button>
+            <button id="detach" class="icon-button" type="button" title="Remove the attached page" aria-label="Remove attached page">×</button>
           </div>
-        </div>
-        <p class="muted hint">Cmd/Ctrl+Enter sends. Attaching a page is explicit and previewed.</p>
-      </section>
+          <label class="visually-hidden" for="prompt">Question for Cake</label>
+          <textarea
+            id="prompt"
+            rows="4"
+            placeholder="Ask about this page, or ask anything."
+          ></textarea>
+          <div class="composer-row">
+            <div class="composer-tools">
+              <button id="attach" class="quiet" type="button" title="Read the active tab after an explicit click">
+                Attach page
+              </button>
+              <span id="usage" class="muted"></span>
+            </div>
+            <div class="button-row">
+              <button id="stop" class="danger" type="button" hidden>Stop</button>
+              <button id="send" type="button" disabled>Ask Cake</button>
+            </div>
+          </div>
+          <p class="muted hint">Cmd/Ctrl+Enter sends. Attaching a page is explicit and editable.</p>
+        </section>
+      </div>
     </main>
+
+    <dialog id="page-dialog" class="sheet" aria-labelledby="page-heading">
+      <div class="sheet-head">
+        <div>
+          <h2 id="page-heading">Page attachment</h2>
+          <p id="page-meta" class="muted"></p>
+        </div>
+        <button id="page-close" class="icon-button" type="button" title="Close without keeping changes" aria-label="Close">×</button>
+      </div>
+      <div class="sheet-body">
+        <label class="visually-hidden" for="page-text">Attached page text</label>
+        <textarea id="page-text" spellcheck="false"></textarea>
+        <div class="sheet-meta">
+          <span id="page-count" class="muted"></span>
+          <span id="selection-note" class="muted" hidden></span>
+        </div>
+      </div>
+      <div class="sheet-actions">
+        <button id="page-remove" class="danger" type="button" hidden>Remove page</button>
+        <span class="sheet-spacer"></span>
+        <button id="page-cancel" class="quiet" type="button">Cancel</button>
+        <button id="page-save" class="primary" type="button">Use page</button>
+      </div>
+    </dialog>
+
+    <dialog id="history-dialog" class="sheet history-dialog" aria-labelledby="history-heading">
+      <div class="sheet-head">
+        <div>
+          <h2 id="history-heading">History</h2>
+          <p class="muted">Saved sessions for the selected workspace. Viewing is read-only.</p>
+        </div>
+        <button id="history-close" class="icon-button" type="button" title="Close history" aria-label="Close">×</button>
+      </div>
+      <div class="sheet-body">
+        <p id="sessions-note" class="muted">Connect to list sessions.</p>
+        <label class="visually-hidden" for="sessions">Sessions for the selected workspace</label>
+        <select id="sessions" aria-label="Sessions for the selected workspace" disabled>
+          <option value="">No sessions loaded</option>
+        </select>
+      </div>
+      <div class="sheet-actions">
+        <button id="refresh-sessions" class="quiet" type="button" title="Reload sessions for the selected workspace">
+          Refresh
+        </button>
+        <span class="sheet-spacer"></span>
+        <button id="load-session" class="primary" type="button" disabled title="View this saved session read-only">View</button>
+      </div>
+    </dialog>
 
     <script type="module" src="panel.js"></script>
   </body>

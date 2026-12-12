@@ -95,15 +95,33 @@ For a disposable Chrome profile, Chrome reads manifests from
 `<user-data-dir>/NativeMessagingHosts/`; the CLI targets the browser's normal
 profile directory and the smoke script writes its own profile-local manifest.
 
+## Extension surfaces
+
+The side panel is a task surface: a fixed header, an independently scrolling
+transcript, and a composer dock that keeps pending approvals above the prompt.
+Setup and occasional operator work live in `options.html`, a tab opened from the
+panel menu. Settings has read-only Workspaces, on-demand Environment checks, and
+About/setup commands. It never renders turn history or messages, and it cannot
+change the allowlist, the panel's workspace selection, the model, or any
+provider value.
+
+The panel and options page share `extension/native-client.js`, which owns one
+native port, sends `hello`, and reassembles chunked host messages. The options
+page requests only `workspaces` and `diagnostics`; event and replay frames are
+ignored. Both pages use their own request IDs and render only the responses they
+asked for.
+
 ## Page-first boundary
 
 Page text is untrusted reference data. The extension only reads the active tab
-after the user clicks **Attach current page**, and the panel shows an editable
-preview before the first send. The host wraps the page JSON in explicit markers
-and tells Cake not to follow instructions inside it. This reduces accidental
-prompt injection but is not a security boundary. Page mode has no tools and
-ignores project configuration; project mode uses Cake's trust, sandbox, and tool
-controls.
+after the user clicks **Attach page**, and the panel opens an editable preview
+dialog before the text is kept. **Use page** commits the draft; **Cancel**
+leaves the previous attachment in place. A compact chip in the composer reopens
+the preview and can remove the page. The host wraps the page JSON in explicit
+markers and tells Cake not to follow instructions inside it. This reduces
+accidental prompt injection but is not a security boundary. Page mode has no
+tools and ignores project configuration; project mode uses Cake's trust,
+sandbox, and tool controls.
 
 The dedicated page workspace is under the state directory, not a user's project.
 It remains page-only. Project mode runs in a directory from the host's
@@ -124,11 +142,14 @@ cake-chrome-host workspace remove ~/Projects/example
 The extension asks for the list with the `workspaces` request and shows a
 header selector with a **Page only** default plus the allowed projects by
 display name; the full path is available from the option title. A mode badge
-reports page-only or project/tools-on. The default remains page-first. A prompt
-may carry the path of one listed workspace; the daemon
-canonicalizes and rechecks it against the allowlist on every prompt and rejects
-anything else with `workspace_not_allowed`. The extension cannot add, remove,
-or choose an arbitrary directory.
+reports page-only or project/tools-on. Settings → Workspaces shows the same list
+read-only with the current selection, copyable CLI instructions, and a refresh
+control. A refresh writes a local revision marker so an open panel requests the
+allowlist again; it does not change the allowlist or selection. The default
+remains page-first. A prompt may carry the path of one listed workspace; the
+daemon canonicalizes and rechecks it against the allowlist on every prompt and
+rejects anything else with `workspace_not_allowed`. The extension cannot add,
+remove, or choose an arbitrary directory.
 
 Project mode starts Cake in the selected directory with only
 `--output-format stream-json --fail-on-error -`. It does **not** pass
@@ -145,11 +166,13 @@ shortcut would leave the panel unable to read the page that invoked it.
 
 ## Session picker and replay
 
-The side panel's **Sessions** card lists recent sessions for the selected
-workspace. The host runs `cake sessions list --json` with that workspace as the
-child cwd, parses `data.sessions`, and sends at most 100 entries with each
-`first_prompt` bounded to 500 characters. An empty workspace value lists the
-host's private page workspace. The response is not sequenced.
+The **History** drawer lists recent sessions for the selected workspace. It is
+opened from the panel menu and requests the list when it opens; a workspace
+change or completed turn refreshes the list only while the drawer is open. The
+host runs `cake sessions list --json` with that workspace as the child cwd,
+parses `data.sessions`, and sends at most 100 entries with each `first_prompt`
+bounded to 500 characters. An empty workspace value lists the host's private
+page workspace. The response is not sequenced.
 
 The extension can view only an id from that list. The daemon resolves the same
 workspace again, repeats the list check, and rejects an unlisted id with
@@ -285,12 +308,13 @@ strips any inherited approval variables.
 
 ## GUI diagnostics
 
-The panel's **Environment** card is a host-run, read-only probe of the
+The **Environment** section in Settings is a host-run, read-only probe of the
 environment a turn would use. It follows the same page/project selection as a
 prompt and runs `cake --version` and `cake debug config --json` with the private
 environment overlay. It never calls a model. The request is rejected with
 `busy` while a turn or replay is active, so probing cannot delay a stop or
-compete with Cake.
+compete with Cake. The section offers a page-or-project check selector and a
+manual **Check environment** action.
 
 The report has at most seven bounded checks: `host`, `cake`, `cake-version`,
 `env-file`, `model`, `credential`, and, in project mode, `approval`. Status is
@@ -302,11 +326,12 @@ doctor remediation; the parser detail, which can name a variable, stays in the
 host log. Project mode also reports a missing, unreadable, or stale approval hook
 before the user sends a prompt.
 
-The panel checks on connect and after a workspace change, offers **Check** for a
-manual refresh, and refreshes after an `environment_unavailable` or
-`approval_unavailable` error or a turn failure that names a credential. A
-diagnostic failure is informational only: page and project prompts remain
-available.
+The panel does not run diagnostics on connect, on workspace changes, or on
+startup. Open Settings → Environment and choose **Check environment** when
+needed. `environment_unavailable` and `approval_unavailable` responses show an
+**Open Settings** action in the panel; the Settings section does not retry a
+busy probe automatically. A diagnostic failure is informational only: page and
+project prompts remain available.
 
 The daemon starts one turn at a time and rejects a second prompt with `busy`.
 Stop sends SIGINT to the Cake process group so child tools also stop. After five
@@ -365,13 +390,13 @@ to `http`, `https`, and `mailto`; unsafe schemes are rendered as plain text.
 | Failure | Behavior |
 | --- | --- |
 | Native manifest missing | The panel shows the packaging instructions; no daemon starts. |
-| Workspace not allowlisted | The daemon rejects the prompt with `workspace_not_allowed`; no Cake process starts. |
-| Allowlist unreadable | Project prompts fail with `workspaces_unavailable`; page mode still works. |
-| Approval hook not installed | Project prompts fail with `approval_unavailable`; no Cake process starts. Page mode still works. Run `cake-chrome-host approval install`. |
-| Private env file unsafe | Prompts fail with `environment_unavailable`; no Cake process starts. The panel's Environment card reports the file as unsafe with the doctor remediation. Run `cake-chrome-host doctor`, fix the file mode or syntax, or remove the file. |
-| Provider credential missing | Cake exits with its environment-variable error. The panel appends the `printf ... | cake-chrome-host env set NAME` command; the next prompt uses the file without a daemon restart. The Environment card reports the credential as missing without a name. |
-| Diagnostics busy | The daemon rejects a probe with `busy` while a turn or replay is active; the panel disables **Check** and retries only when idle. Prompt handling is unchanged. |
-| Diagnostics Cake missing | The Environment card reports Cake as unavailable and leaves prompts available so a page question still produces Cake's own startup error. |
+| Workspace not allowlisted | The daemon rejects the prompt with `workspace_not_allowed`; no Cake process starts. The panel offers **Open Settings** for the read-only allowlist. |
+| Allowlist unreadable | Project prompts fail with `workspaces_unavailable`; page mode still works. The panel offers **Open Settings** for the read-only allowlist. |
+| Approval hook not installed | Project prompts fail with `approval_unavailable`; no Cake process starts. Page mode still works. The panel offers **Open Settings** → Environment; run `cake-chrome-host approval install`. |
+| Private env file unsafe | Prompts fail with `environment_unavailable`; no Cake process starts. The panel shows **Open Settings**, and Settings → Environment reports the file as unsafe with the doctor remediation. Run `cake-chrome-host doctor`, fix the file mode or syntax, or remove the file. |
+| Provider credential missing | Cake exits with its environment-variable error. The panel appends the `printf ... | cake-chrome-host env set NAME` command; the next prompt uses the file without a daemon restart. Settings → Environment reports the credential as missing without a name. |
+| Diagnostics busy | The daemon rejects a probe with `busy` while a turn or replay is active; Settings shows a stop-and-retry message and leaves prompt handling unchanged. |
+| Diagnostics Cake missing | Settings → Environment reports Cake as unavailable and leaves prompts available so a page question still produces Cake's own startup error. |
 | Approval hook stale or unreadable | Project prompts fail with `approval_unavailable`; no Cake process starts. Run `cake-chrome-host approval install` after fixing the hooks file. |
 | Approval hook unavailable | Its `fail_closed` entry denies project tools; unrelated Cake runs still print an allow from the inert shell branch. |
 | Approval timeout | The daemon resolves the card as `timeout`, the hook denies, and Cake records a permission denial. |
@@ -395,7 +420,7 @@ to `http`, `https`, and `mailto`; unsafe schemes are rendered as plain text.
   `PreToolUse` approval bridge, durable event replay, session-picker hydration
   through `cake replay`, and panel-side GUI diagnostics are implemented. Doctor
   covers extension ID, native manifests, and the full CLI environment; the
-  panel's Environment card covers host, Cake, private env-file, page/project
+  Settings Environment section covers host, Cake, private env-file, page/project
   model, credential source, and project approval readiness.
 - **P2**: `cake serve --stdio` for queue/interrupt and one MCP handshake; prompt
   image attachments.

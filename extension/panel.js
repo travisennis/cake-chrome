@@ -1,39 +1,48 @@
 import {renderMarkdown} from "./markdown.js";
+import {createNativeClient, PROTOCOL_VERSION} from "./native-client.js";
 
-const HOST = "com.travisennis.cake_chrome";
-const PROTOCOL_VERSION = 1;
 const MAX_PAGE_TEXT = 60000;
 const MAX_SELECTION = 20000;
 const MAX_SESSIONS = 100;
 
 const ui = {
   status: document.getElementById("status"),
-  reconnect: document.getElementById("reconnect"),
+  menu: document.getElementById("menu"),
+  menuHistory: document.getElementById("menu-history"),
+  menuEnvironment: document.getElementById("menu-environment"),
+  menuWorkspaces: document.getElementById("menu-workspaces"),
+  menuAbout: document.getElementById("menu-about"),
+  menuReconnect: document.getElementById("menu-reconnect"),
   error: document.getElementById("error"),
+  errorText: document.getElementById("error-text"),
+  errorAction: document.getElementById("error-action"),
   workspace: document.getElementById("workspace"),
   workspaceMode: document.getElementById("workspace-mode"),
-  workspaceNote: document.getElementById("workspace-note"),
-  refreshWorkspaces: document.getElementById("refresh-workspaces"),
   newSession: document.getElementById("new-session"),
   historyBanner: document.getElementById("history-banner"),
   historySession: document.getElementById("history-session"),
   historyCopy: document.getElementById("history-copy"),
   historyNew: document.getElementById("history-new"),
-  diagnosticsNote: document.getElementById("diagnostics-note"),
-  refreshDiagnostics: document.getElementById("refresh-diagnostics"),
-  diagnosticsSummary: document.getElementById("diagnostics-summary"),
-  diagnosticsList: document.getElementById("diagnostics-list"),
+  historyDialog: document.getElementById("history-dialog"),
+  historyClose: document.getElementById("history-close"),
   sessions: document.getElementById("sessions"),
   sessionsNote: document.getElementById("sessions-note"),
   refreshSessions: document.getElementById("refresh-sessions"),
   loadSession: document.getElementById("load-session"),
   attach: document.getElementById("attach"),
   detach: document.getElementById("detach"),
+  attachmentChip: document.getElementById("attachment-chip"),
+  attachmentTitle: document.getElementById("attachment-title"),
+  attachmentPreview: document.getElementById("attachment-preview"),
+  pageDialog: document.getElementById("page-dialog"),
   pageMeta: document.getElementById("page-meta"),
-  pagePreview: document.getElementById("page-preview"),
   pageText: document.getElementById("page-text"),
   pageCount: document.getElementById("page-count"),
   selectionNote: document.getElementById("selection-note"),
+  pageSave: document.getElementById("page-save"),
+  pageCancel: document.getElementById("page-cancel"),
+  pageClose: document.getElementById("page-close"),
+  pageRemove: document.getElementById("page-remove"),
   approvals: document.getElementById("approvals"),
   transcript: document.getElementById("transcript"),
   prompt: document.getElementById("prompt"),
@@ -42,7 +51,7 @@ const ui = {
   usage: document.getElementById("usage"),
 };
 
-let port = null;
+let client = null;
 let lastSeq = 0;
 let viewStartSeq = 0;
 let viewStartInitialized = false;
@@ -54,6 +63,7 @@ let currentRequest = null;
 let currentTurn = null;
 let busy = false;
 let workspaces = [];
+let workspacesRefreshPending = false;
 let selectedWorkspace = "";
 let currentWorkspace = "";
 let sessions = [];
@@ -61,22 +71,18 @@ let sessionsRequest = "";
 let sessionsMode = "";
 let sessionsLoaded = false;
 let sessionsLoading = false;
-let diagnosticsRequest = "";
-let diagnosticsMode = "";
-let diagnosticsChecks = [];
-let diagnosticsLoaded = false;
-let diagnosticsLoading = false;
 let replaying = false;
 let replayRequest = null;
 let replaySession = "";
 let replayResumeCommand = "";
 let attachedPage = null;
+let pageDraft = null;
+let pageDraftIsNew = false;
 let assistantNode = null;
 let assistantItem = null;
 let assistantByItem = new Map();
 let toolNodes = new Map();
 let approvalCards = new Map();
-let chunkBuffers = new Map();
 let markdownFrame = 0;
 let markdownPending = new Set();
 let sawAssistantFinal = false;
@@ -86,14 +92,30 @@ function setStatus(label, state) {
   ui.status.dataset.state = state;
 }
 
-function showError(message) {
-  ui.error.textContent = message;
+function showError(message, settingsSection = "") {
+  ui.errorText.textContent = message;
+  ui.errorAction.hidden = !settingsSection;
+  ui.errorAction.textContent = settingsSection ? "Open Settings" : "";
+  ui.errorAction.dataset.section = settingsSection;
   ui.error.hidden = false;
 }
 
 function clearError() {
   ui.error.hidden = true;
-  ui.error.textContent = "";
+  ui.errorText.textContent = "";
+  ui.errorAction.hidden = true;
+  ui.errorAction.textContent = "";
+  delete ui.errorAction.dataset.section;
+}
+
+function settingsSectionForError(code) {
+  if (code === "environment_unavailable" || code === "approval_unavailable") {
+    return "environment";
+  }
+  if (code === "workspace_not_allowed" || code === "workspaces_unavailable") {
+    return "workspaces";
+  }
+  return "";
 }
 
 function setBusy(next) {
@@ -102,24 +124,59 @@ function setBusy(next) {
   ui.stop.disabled = !next;
   updateWorkspaceControls();
   updateSessionControls();
-  updateDiagnosticsControls();
-  updateDiagnosticsNote();
+  updateMenuControls();
+  updateAttachControls();
   updateSend();
+  if (!next) {
+    refreshWorkspacesIfPending();
+  }
+}
+
+function refreshWorkspacesIfPending() {
+  if (workspacesRefreshPending && hadHello && !busy && !replaying) {
+    workspacesRefreshPending = false;
+    requestWorkspaces();
+  }
 }
 
 function updateSend() {
-  ui.send.disabled =
-    busy || replaying || viewMode === "history" || !hadHello || !ui.prompt.value.trim();
+  const empty = !ui.prompt.value.trim();
+  ui.send.disabled = busy || replaying || viewMode === "history" || !hadHello || empty;
+  if (busy) {
+    ui.send.title = "Cake is running. Stop the current turn before asking again.";
+  } else if (replaying) {
+    ui.send.title = "A saved session is loading.";
+  } else if (viewMode === "history") {
+    ui.send.title = "Start a new session before asking Cake.";
+  } else if (!hadHello) {
+    ui.send.title = "Connect to the local Cake host first.";
+  } else if (empty) {
+    ui.send.title = "Type a question first.";
+  } else {
+    ui.send.title = "Ask Cake";
+  }
 }
 
 function updateWorkspaceControls() {
   ui.workspace.disabled = busy || replaying || !hadHello;
-  ui.refreshWorkspaces.disabled = busy || replaying || !hadHello;
   updateNewSession();
+  updateMenuControls();
+  updateAttachControls();
 }
 
 function updateNewSession() {
   ui.newSession.disabled = busy || replaying || !hadHello;
+}
+
+function updateMenuControls() {
+  ui.menuHistory.disabled = !hadHello || replaying;
+  ui.menuReconnect.hidden = hadHello;
+  ui.menuHistory.title = hadHello ? "View saved sessions" : "Connect to view sessions";
+}
+
+function updateAttachControls() {
+  const reading = ui.attach.dataset.reading === "true";
+  ui.attach.disabled = reading || busy || replaying || viewMode === "history" || !hadHello;
 }
 
 function setReplaying(next) {
@@ -128,9 +185,12 @@ function setReplaying(next) {
   updateSend();
   updateSessionControls();
   updateSessionsNote();
-  updateDiagnosticsControls();
-  updateDiagnosticsNote();
+  updateMenuControls();
+  updateAttachControls();
   updateHistoryBanner();
+  if (!next) {
+    refreshWorkspacesIfPending();
+  }
 }
 
 function saveWorkspaceSelection() {
@@ -236,10 +296,11 @@ function renderWorkspaces() {
   renderWorkspaceMode();
   if (previous !== selectedWorkspace) {
     resetSessions();
-    beginNewView({focus: false});
+    beginNewView({focus: false, clearError: false});
   }
-  requestSessions();
-  requestDiagnostics();
+  if (ui.historyDialog.open) {
+    requestSessions();
+  }
 }
 
 function renderWorkspaceMode() {
@@ -249,19 +310,7 @@ function renderWorkspaceMode() {
   ui.workspaceMode.title = selected
     ? selected.path
     : "Page-only mode: no tools or project configuration.";
-  renderWorkspaceNote();
   updateEmptyState();
-}
-
-function renderWorkspaceNote() {
-  if (!workspaces.length) {
-    ui.workspaceNote.hidden = false;
-    ui.workspaceNote.textContent =
-      "No project workspaces. Add one with: cake-chrome-host workspace add <path>";
-    return;
-  }
-  ui.workspaceNote.hidden = true;
-  ui.workspaceNote.textContent = "";
 }
 
 function emptyStateText() {
@@ -304,11 +353,14 @@ function setViewMode(next) {
   updateHistoryBanner();
   updateSend();
   updateNewSession();
+  updateAttachControls();
 }
 
-function beginNewView({focus = true} = {}) {
+function beginNewView({focus = true, clearError: clear = true} = {}) {
   clearApprovals();
-  clearError();
+  if (clear) {
+    clearError();
+  }
   clearTranscript(emptyStateText());
   ui.usage.textContent = "";
   currentTurn = null;
@@ -354,7 +406,7 @@ function updateSessionsNote() {
     return;
   }
   if (busy) {
-    ui.sessionsNote.textContent = "Sessions are available when Cake is idle.";
+    ui.sessionsNote.textContent = "Sessions are listed here; View is available when Cake is idle.";
     return;
   }
   if (!sessionsLoaded) {
@@ -368,211 +420,6 @@ function updateSessionsNote() {
   const where = sessionsMode === "project" ? "this project" : "the page-only workspace";
   const noun = sessions.length === 1 ? "session" : "sessions";
   ui.sessionsNote.textContent = `${formatNumber(sessions.length)} ${noun} in ${where}. View is read-only; continue in terminal to resume.`;
-}
-
-function updateDiagnosticsControls() {
-  ui.refreshDiagnostics.disabled = !hadHello || diagnosticsLoading || busy || replaying;
-}
-
-function modeLabel(mode) {
-  return mode === "project" ? "Project" : "Page-only";
-}
-
-function updateDiagnosticsNote() {
-  if (!hadHello) {
-    ui.diagnosticsNote.textContent = "Connect to check the GUI environment.";
-    return;
-  }
-  if (diagnosticsLoading) {
-    ui.diagnosticsNote.textContent = "Checking the host, Cake, private env file, model, and credential…";
-    return;
-  }
-  if (busy || replaying) {
-    ui.diagnosticsNote.textContent = "Environment checks pause while Cake is running.";
-    return;
-  }
-  if (!diagnosticsLoaded) {
-    ui.diagnosticsNote.textContent = "Check the host, Cake, private env file, model, and credential.";
-    return;
-  }
-  const status = overallDiagnosticStatus(diagnosticsChecks);
-  const label = modeLabel(diagnosticsMode);
-  if (status === "fail") {
-    ui.diagnosticsNote.textContent = `${label} environment needs attention.`;
-  } else if (status === "warn") {
-    ui.diagnosticsNote.textContent = `${label} environment has warnings.`;
-  } else {
-    ui.diagnosticsNote.textContent = `${label} environment ready.`;
-  }
-}
-
-function resetDiagnostics() {
-  diagnosticsRequest = "";
-  diagnosticsMode = "";
-  diagnosticsChecks = [];
-  diagnosticsLoaded = false;
-  diagnosticsLoading = false;
-  ui.diagnosticsSummary.hidden = true;
-  ui.diagnosticsSummary.textContent = "";
-  ui.diagnosticsSummary.dataset.state = "";
-  ui.diagnosticsList.hidden = true;
-  ui.diagnosticsList.replaceChildren();
-  updateDiagnosticsNote();
-  updateDiagnosticsControls();
-}
-
-function requestDiagnostics() {
-  if (!hadHello) {
-    updateDiagnosticsNote();
-    updateDiagnosticsControls();
-    return;
-  }
-  if (busy || replaying) {
-    updateDiagnosticsNote();
-    updateDiagnosticsControls();
-    return;
-  }
-  const requestID = crypto.randomUUID();
-  diagnosticsRequest = requestID;
-  diagnosticsMode = selectedWorkspace ? "project" : "page";
-  diagnosticsChecks = [];
-  diagnosticsLoaded = false;
-  diagnosticsLoading = true;
-  ui.diagnosticsSummary.hidden = true;
-  ui.diagnosticsList.hidden = true;
-  ui.diagnosticsList.replaceChildren();
-  const message = {
-    v: PROTOCOL_VERSION,
-    type: "diagnostics",
-    request_id: requestID,
-  };
-  if (selectedWorkspace) {
-    message.workspace = selectedWorkspace;
-  }
-  if (!post(message)) {
-    diagnosticsRequest = "";
-    diagnosticsLoading = false;
-  }
-  updateDiagnosticsNote();
-  updateDiagnosticsControls();
-}
-
-function setDiagnosticsMessage(message) {
-  diagnosticsRequest = "";
-  diagnosticsLoading = false;
-  diagnosticsLoaded = true;
-  const report = message.diagnostics && typeof message.diagnostics === "object"
-    ? message.diagnostics
-    : {};
-  diagnosticsMode = report.mode === "project" ? "project" : "page";
-  diagnosticsChecks = Array.isArray(report.checks)
-    ? report.checks
-      .filter((check) => check && typeof check.id === "string" && check.id)
-      .slice(0, 16)
-      .map((check) => ({
-        id: check.id,
-        status: ["ok", "warn", "fail"].includes(check.status) ? check.status : "warn",
-        summary: String(check.summary || ""),
-        detail: String(check.detail || ""),
-        action: String(check.action || ""),
-      }))
-    : [];
-  renderDiagnostics();
-  updateDiagnosticsNote();
-  updateDiagnosticsControls();
-}
-
-function overallDiagnosticStatus(checks) {
-  if (checks.some((check) => check.status === "fail")) {
-    return "fail";
-  }
-  if (checks.some((check) => check.status === "warn")) {
-    return "warn";
-  }
-  return "ok";
-}
-
-function diagnosticStatusLabel(status) {
-  if (status === "fail") {
-    return "Needs attention";
-  }
-  if (status === "warn") {
-    return "Warning";
-  }
-  return "OK";
-}
-
-function diagnosticLabel(id) {
-  const labels = {
-    host: "Host",
-    cake: "Cake",
-    "cake-version": "Cake version",
-    "env-file": "Private env file",
-    model: "Model",
-    credential: "Credential",
-    approval: "Approval hook",
-  };
-  return labels[id] || id;
-}
-
-function renderDiagnostics() {
-  ui.diagnosticsList.replaceChildren();
-  if (!diagnosticsLoaded) {
-    ui.diagnosticsSummary.hidden = true;
-    ui.diagnosticsList.hidden = true;
-    return;
-  }
-  const overall = overallDiagnosticStatus(diagnosticsChecks);
-  ui.diagnosticsSummary.hidden = false;
-  ui.diagnosticsSummary.dataset.state = overall;
-  ui.diagnosticsSummary.textContent = `${modeLabel(diagnosticsMode)} environment: ${diagnosticStatusLabel(overall)}`;
-  if (!diagnosticsChecks.length) {
-    ui.diagnosticsList.hidden = true;
-    return;
-  }
-  ui.diagnosticsList.hidden = false;
-  for (const check of diagnosticsChecks) {
-    const item = document.createElement("li");
-    item.className = "diagnostic";
-    item.dataset.status = check.status;
-
-    const head = document.createElement("div");
-    head.className = "diagnostic-head";
-    const label = document.createElement("span");
-    label.className = "diagnostic-label";
-    label.textContent = diagnosticLabel(check.id);
-    const badge = document.createElement("span");
-    badge.className = "diagnostic-status";
-    badge.textContent = diagnosticStatusLabel(check.status);
-    head.append(label, badge);
-    item.append(head);
-
-    if (check.summary) {
-      const summary = document.createElement("p");
-      summary.className = "diagnostic-summary-text";
-      summary.textContent = check.summary;
-      item.append(summary);
-    }
-    if (check.detail) {
-      const detail = document.createElement("p");
-      detail.className = "diagnostic-detail";
-      detail.textContent = check.detail;
-      item.append(detail);
-    }
-    if (check.action) {
-      const action = document.createElement("p");
-      action.className = "diagnostic-action";
-      action.textContent = check.action;
-      item.append(action);
-    }
-    ui.diagnosticsList.append(item);
-  }
-}
-
-function maybeRefreshDiagnostics(text) {
-  if (/environment variable|credential|private environment|api key/i.test(String(text || ""))) {
-    requestDiagnostics();
-  }
 }
 
 function resetSessions() {
@@ -591,8 +438,30 @@ function resetSessions() {
   updateSessionControls();
 }
 
+function openHistory() {
+  if (!hadHello) {
+    showError("The local host is not connected. Reconnect before opening history.");
+    return;
+  }
+  closeMenu();
+  try {
+    if (!ui.historyDialog.open) {
+      ui.historyDialog.showModal();
+    }
+    requestSessions();
+  } catch (error) {
+    showError(`Could not open history: ${error.message || error}`);
+  }
+}
+
+function refreshHistoryIfOpen() {
+  if (ui.historyDialog.open) {
+    requestSessions();
+  }
+}
+
 function requestSessions() {
-  if (!hadHello || busy || replaying) {
+  if (!hadHello || replaying || !ui.historyDialog.open) {
     updateSessionsNote();
     updateSessionControls();
     return;
@@ -632,6 +501,7 @@ function setSessionsMessage(message) {
     }));
   renderSessions();
   updateSessionsNote();
+  updateSessionControls();
 }
 
 function renderSessions() {
@@ -707,7 +577,9 @@ function loadSelectedSession() {
     replaySession = "";
     setReplaying(false);
     setStatus("Connected", "connected");
+    return;
   }
+  ui.historyDialog.close();
 }
 
 function connect() {
@@ -715,80 +587,67 @@ function connect() {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
   }
-  if (port) {
-    try {
-      port.disconnect();
-    } catch {
-      // The old port is already gone.
-    }
-    port = null;
+  if (client) {
+    client.disconnect();
+    client = null;
   }
   hadHello = false;
-  chunkBuffers.clear();
   setStatus("Connecting…", "connecting");
-  let next;
-  try {
-    next = chrome.runtime.connectNative(HOST);
-  } catch (error) {
-    hostUnavailable(error);
-    return;
-  }
-  port = next;
-  port.onMessage.addListener(handleNativeMessage);
-  port.onDisconnect.addListener(handleDisconnect);
-  post({
-    v: PROTOCOL_VERSION,
-    type: "hello",
-    last_seq: attachedOnce ? lastSeq : viewStartSeq,
+  updateMenuControls();
+  client = createNativeClient({
+    onMessage: handleNativeMessage,
+    onDisconnect: handleDisconnect,
+    onError: (message) => showError(message),
   });
+  try {
+    if (!client.connect(attachedOnce ? lastSeq : viewStartSeq)) {
+      client = null;
+      hostUnavailable("could not send the protocol hello");
+    }
+  } catch (error) {
+    client = null;
+    hostUnavailable(error);
+  }
 }
 
 function post(message) {
-  if (!port) {
+  if (!client) {
     showError("The local host is not connected.");
     return false;
   }
-  try {
-    port.postMessage(message);
-    return true;
-  } catch (error) {
-    showError(`Could not send to the local host: ${error.message || error}`);
-    return false;
-  }
+  return client.post(message);
 }
 
 function hostUnavailable(error) {
-  port = null;
+  client = null;
   hadHello = false;
+  workspacesRefreshPending = false;
   setBusy(false);
   replayRequest = null;
   replaySession = "";
   replayResumeCommand = "";
   setReplaying(false);
   resetSessions();
-  resetDiagnostics();
   setStatus("Offline", "offline");
-  const detail = error?.message ? ` (${error.message})` : "";
+  const detail = error?.message ? ` (${error.message})` : error ? ` (${error})` : "";
   updateWorkspaceControls();
   showError(
     `The local Cake host is not available${detail}. Build it with \`just build\` and install the native-messaging manifest; see packaging/README.md.`,
   );
 }
 
-function handleDisconnect() {
-  const error = chrome.runtime.lastError?.message || "";
+function handleDisconnect(error) {
   const wasConnected = hadHello;
   const wasReplaying = replaying;
-  port = null;
+  client = null;
   hadHello = false;
-  chunkBuffers.clear();
+  workspacesRefreshPending = false;
   disableApprovals("Host disconnected. Reconnect to answer.");
   replayRequest = null;
   replaySession = "";
   replayResumeCommand = "";
   setReplaying(false);
   resetSessions();
-  resetDiagnostics();
   updateWorkspaceControls();
   setStatus("Offline", "offline");
   if (busy) {
@@ -822,10 +681,6 @@ function handleNativeMessage(message) {
   if (!message || typeof message !== "object") {
     return;
   }
-  if (message.type === "chunk") {
-    handleChunk(message);
-    return;
-  }
   if (message.v !== PROTOCOL_VERSION) {
     showError(`The host speaks protocol ${message.v}; this extension speaks protocol ${PROTOCOL_VERSION}.`);
     return;
@@ -834,6 +689,7 @@ function handleNativeMessage(message) {
     case "hello":
       hadHello = true;
       attachedOnce = true;
+      workspacesRefreshPending = false;
       if (!viewStartInitialized) {
         const latest = Number(message.latest_seq);
         viewStartSeq = Number.isInteger(latest) && latest >= 0 ? latest : lastSeq;
@@ -844,8 +700,8 @@ function handleNativeMessage(message) {
       clearError();
       setStatus("Connected", "connected");
       updateWorkspaceControls();
-      updateDiagnosticsControls();
-      updateDiagnosticsNote();
+      updateMenuControls();
+      updateAttachControls();
       updateSend();
       requestWorkspaces();
       break;
@@ -857,11 +713,6 @@ function handleNativeMessage(message) {
         setSessionsMessage(message);
       }
       break;
-    case "diagnostics":
-      if (message.request_id === diagnosticsRequest) {
-        setDiagnosticsMessage(message);
-      }
-      break;
     case "approval.pending":
       for (const event of message.events || []) {
         addApprovalRequest(event);
@@ -871,18 +722,11 @@ function handleNativeMessage(message) {
       break;
     case "error":
       const requestID = String(message.request_id || "");
-      const diagnosticsRefresh = requestID && requestID === diagnosticsRequest;
-      if (!(diagnosticsRefresh && message.code === "busy")) {
-        showError(message.message || message.code || "The host rejected the request.");
-      }
+      const code = String(message.code || "");
+      const text = String(message.message || code || "The host rejected the request.");
+      showError(text, settingsSectionForError(code));
       if (requestID && requestID === sessionsRequest) {
         resetSessions();
-      }
-      if (diagnosticsRefresh) {
-        diagnosticsRequest = "";
-        diagnosticsLoading = false;
-        updateDiagnosticsNote();
-        updateDiagnosticsControls();
       }
       if (replayRequest && requestID === replayRequest) {
         replayRequest = null;
@@ -891,14 +735,11 @@ function handleNativeMessage(message) {
         setReplaying(false);
         setStatus("Connected", "connected");
       }
-      if (
-        (message.code === "busy" || message.code === "no_active_turn") &&
-        (!currentTurn || requestID === currentRequest)
-      ) {
+      if ((code === "busy" || code === "no_active_turn") && (!currentTurn || requestID === currentRequest)) {
         setBusy(false);
       }
-      if (String(message.code || "").startsWith("approval_") && message.request_id) {
-        settleApproval(message.request_id, "deny", message.message || message.code);
+      if (code.startsWith("approval_") && message.request_id) {
+        settleApproval(message.request_id, "deny", text);
       }
       if (
         [
@@ -909,21 +750,18 @@ function handleNativeMessage(message) {
           "environment_unavailable",
           "approval_unavailable",
           "invalid_message",
-        ].includes(message.code) &&
+        ].includes(code) &&
         !currentTurn
       ) {
         currentRequest = null;
         setBusy(false);
         setStatus("Connected", "connected");
       }
-      if (message.code === "workspace_not_allowed") {
+      if (code === "workspace_not_allowed") {
         requestWorkspaces();
       }
-      if (message.code === "workspaces_unavailable") {
+      if (code === "workspaces_unavailable") {
         setWorkspaces([]);
-      }
-      if (message.code === "environment_unavailable" || message.code === "approval_unavailable") {
-        requestDiagnostics();
       }
       break;
     case "reset":
@@ -947,7 +785,6 @@ function resetStream(message) {
   viewStartSeq = lastSeq;
   viewStartInitialized = true;
   saveViewStartSeq();
-  chunkBuffers.clear();
   clearApprovals();
   clearTranscript();
   replayRequest = null;
@@ -964,55 +801,6 @@ function resetStream(message) {
   toolNodes.clear();
   setBusy(false);
   setStatus("Connected", "connected");
-}
-
-function handleChunk(message) {
-  if (
-    typeof message.chunk_id !== "string" ||
-    !Number.isInteger(message.index) ||
-    !Number.isInteger(message.count) ||
-    typeof message.data !== "string"
-  ) {
-    return;
-  }
-  if (message.index < 0 || message.count < 1 || message.index >= message.count) {
-    return;
-  }
-  let buffer = chunkBuffers.get(message.chunk_id);
-  if (!buffer || buffer.count !== message.count) {
-    buffer = {count: message.count, parts: new Array(message.count), received: 0};
-    chunkBuffers.set(message.chunk_id, buffer);
-  }
-  if (buffer.parts[message.index]) {
-    return;
-  }
-  buffer.parts[message.index] = base64Bytes(message.data);
-  buffer.received += 1;
-  if (buffer.received !== buffer.count) {
-    return;
-  }
-  chunkBuffers.delete(message.chunk_id);
-  const total = buffer.parts.reduce((sum, part) => sum + part.length, 0);
-  const combined = new Uint8Array(total);
-  let offset = 0;
-  for (const part of buffer.parts) {
-    combined.set(part, offset);
-    offset += part.length;
-  }
-  try {
-    handleNativeMessage(JSON.parse(new TextDecoder().decode(combined)));
-  } catch (error) {
-    showError(`Could not read a chunked host message: ${error.message || error}`);
-  }
-}
-
-function base64Bytes(value) {
-  const raw = atob(value);
-  const bytes = new Uint8Array(raw.length);
-  for (let index = 0; index < raw.length; index += 1) {
-    bytes[index] = raw.charCodeAt(index);
-  }
-  return bytes;
 }
 
 function applyEvent(event) {
@@ -1463,9 +1251,7 @@ function completeSessionReplay(event) {
   }
   setReplaying(false);
   setStatus("Connected", "connected");
-  if (!sessionsLoaded) {
-    requestSessions();
-  }
+  refreshHistoryIfOpen();
 }
 
 function failSessionReplay(event) {
@@ -1477,9 +1263,7 @@ function failSessionReplay(event) {
   const message = String(event.error || "cake replay failed.");
   showError(`Could not load the session: ${message}`);
   addSystem(`Could not load the session: ${message}`);
-  if (!sessionsLoaded) {
-    requestSessions();
-  }
+  refreshHistoryIfOpen();
 }
 
 function completeTurn(event) {
@@ -1516,10 +1300,7 @@ function completeTurn(event) {
   assistantItem = null;
   assistantByItem.clear();
   toolNodes.clear();
-  requestSessions();
-  if (event.is_error) {
-    maybeRefreshDiagnostics(event.error || event.subtype || "");
-  }
+  refreshHistoryIfOpen();
 }
 
 function failTurn(event) {
@@ -1535,8 +1316,7 @@ function failTurn(event) {
   assistantItem = null;
   assistantByItem.clear();
   toolNodes.clear();
-  requestSessions();
-  maybeRefreshDiagnostics(message);
+  refreshHistoryIfOpen();
 }
 
 function fallbackResumeCommand(sessionID) {
@@ -1669,7 +1449,6 @@ function clearTranscript(text = "") {
 
 function scrollToBottom() {
   ui.transcript.scrollTop = ui.transcript.scrollHeight;
-  window.scrollTo({top: document.body.scrollHeight});
 }
 
 function formatNumber(value) {
@@ -1682,7 +1461,8 @@ function shortSession(value) {
 
 async function attachCurrentPage() {
   clearError();
-  ui.attach.disabled = true;
+  ui.attach.dataset.reading = "true";
+  updateAttachControls();
   try {
     const [tab] = await chrome.tabs.query({active: true, lastFocusedWindow: true});
     if (!tab?.id) {
@@ -1695,19 +1475,21 @@ async function attachCurrentPage() {
     if (!result) {
       throw new Error("The page returned no readable text.");
     }
-    attachedPage = {
+    pageDraft = {
       url: String(result.url || ""),
       title: String(result.title || ""),
       text: String(result.text || "").slice(0, MAX_PAGE_TEXT),
       selection: String(result.selection || "").slice(0, MAX_SELECTION),
     };
-    renderPage();
+    pageDraftIsNew = true;
+    openPageDialog();
   } catch (error) {
     showError(
       `Could not read this page: ${error.message || error}. Click the Cake toolbar icon on the page to grant access, then try again.`,
     );
   } finally {
-    ui.attach.disabled = false;
+    delete ui.attach.dataset.reading;
+    updateAttachControls();
   }
 }
 
@@ -1722,33 +1504,93 @@ function extractPage() {
   };
 }
 
-function renderPage() {
-  if (!attachedPage) {
-    ui.pageMeta.textContent = "No page attached.";
-    ui.pagePreview.hidden = true;
-    ui.detach.hidden = true;
-    ui.attach.textContent = "Attach current page";
-    ui.selectionNote.hidden = true;
+function openPageDialog() {
+  if (!pageDraft) {
     return;
   }
-  const title = attachedPage.title || "Untitled page";
-  ui.pageMeta.textContent = `${title} — ${attachedPage.url}`;
-  ui.pagePreview.hidden = false;
-  ui.pageText.value = attachedPage.text;
-  ui.pageCount.textContent = `${formatNumber(attachedPage.text.length)} / ${formatNumber(MAX_PAGE_TEXT)} characters`;
-  if (attachedPage.selection) {
+  const title = pageDraft.title || "Untitled page";
+  ui.pageMeta.textContent = pageDraft.url ? `${title} — ${pageDraft.url}` : title;
+  ui.pageText.value = pageDraft.text;
+  ui.pageRemove.hidden = !attachedPage;
+  ui.pageSave.textContent = pageDraftIsNew ? "Use page" : "Save page";
+  updatePageDraftMeta();
+  if (!ui.pageDialog.open) {
+    ui.pageDialog.showModal();
+  }
+  ui.pageText.focus();
+}
+
+function updatePageDraftMeta() {
+  const text = ui.pageText.value.slice(0, MAX_PAGE_TEXT);
+  ui.pageCount.textContent = `${formatNumber(text.length)} / ${formatNumber(MAX_PAGE_TEXT)} characters`;
+  if (pageDraft?.selection) {
     ui.selectionNote.hidden = false;
-    ui.selectionNote.textContent = `Selection included: ${formatNumber(attachedPage.selection.length)} characters.`;
+    ui.selectionNote.textContent = `Selection included: ${formatNumber(pageDraft.selection.length)} characters.`;
   } else {
     ui.selectionNote.hidden = true;
   }
-  ui.detach.hidden = false;
-  ui.attach.textContent = "Refresh page";
+}
+
+function previewAttachedPage() {
+  if (!attachedPage) {
+    return;
+  }
+  pageDraft = {...attachedPage};
+  pageDraftIsNew = false;
+  openPageDialog();
+}
+
+function savePageDraft() {
+  if (!pageDraft) {
+    return;
+  }
+  attachedPage = {
+    url: pageDraft.url,
+    title: pageDraft.title,
+    text: ui.pageText.value.slice(0, MAX_PAGE_TEXT),
+    selection: pageDraft.selection,
+  };
+  pageDraft = null;
+  pageDraftIsNew = false;
+  ui.pageDialog.close();
+  renderPage();
+}
+
+function cancelPageDraft() {
+  pageDraft = null;
+  pageDraftIsNew = false;
+  ui.pageDialog.close();
+}
+
+function removeAttachedPage() {
+  attachedPage = null;
+  pageDraft = null;
+  pageDraftIsNew = false;
+  ui.pageDialog.close();
+  renderPage();
+}
+
+function renderPage() {
+  if (!attachedPage) {
+    ui.attachmentChip.hidden = true;
+    ui.attachmentTitle.textContent = "";
+    ui.attachmentTitle.title = "";
+    ui.attach.textContent = "Attach page";
+    ui.attach.title = "Read the active tab after an explicit click";
+    updateAttachControls();
+    return;
+  }
+  const title = attachedPage.title || "Untitled page";
+  ui.attachmentChip.hidden = false;
+  ui.attachmentTitle.textContent = title;
+  ui.attachmentTitle.title = `${title}\n${attachedPage.url}\n${formatNumber(attachedPage.text.length)} characters`;
+  ui.attach.textContent = "Replace page";
+  ui.attach.title = "Read the active tab and replace the attached page";
+  updateAttachControls();
 }
 
 function detachPage() {
   attachedPage = null;
-  ui.pageText.value = "";
   renderPage();
 }
 
@@ -1812,6 +1654,23 @@ function stopTurn() {
   });
 }
 
+function closeMenu() {
+  ui.menu.open = false;
+}
+
+function openSettings(section = "") {
+  closeMenu();
+  const url = chrome.runtime.getURL(`options.html${section ? `#${section}` : ""}`);
+  try {
+    const opening = chrome.tabs.create({url});
+    if (opening?.catch) {
+      opening.catch(() => window.open(url, "_blank", "noopener"));
+    }
+  } catch {
+    window.open(url, "_blank", "noopener");
+  }
+}
+
 ui.workspace.addEventListener("change", () => {
   if (busy || replaying) {
     ui.workspace.value = selectedWorkspace;
@@ -1822,17 +1681,34 @@ ui.workspace.addEventListener("change", () => {
   renderWorkspaceMode();
   beginNewView();
   resetSessions();
-  requestSessions();
-  requestDiagnostics();
+  if (ui.historyDialog.open) {
+    requestSessions();
+  }
 });
-ui.refreshWorkspaces.addEventListener("click", requestWorkspaces);
-ui.refreshDiagnostics.addEventListener("click", requestDiagnostics);
+ui.menuHistory.addEventListener("click", openHistory);
+ui.menuEnvironment.addEventListener("click", () => openSettings("environment"));
+ui.menuWorkspaces.addEventListener("click", () => openSettings("workspaces"));
+ui.menuAbout.addEventListener("click", () => openSettings("about"));
+ui.menuReconnect.addEventListener("click", () => {
+  closeMenu();
+  connect();
+});
+ui.errorAction.addEventListener("click", () => openSettings(ui.errorAction.dataset.section || ""));
 ui.refreshSessions.addEventListener("click", requestSessions);
 ui.sessions.addEventListener("change", updateSessionControls);
 ui.loadSession.addEventListener("click", loadSelectedSession);
+ui.historyClose.addEventListener("click", () => ui.historyDialog.close());
 ui.attach.addEventListener("click", attachCurrentPage);
+ui.attachmentPreview.addEventListener("click", previewAttachedPage);
 ui.detach.addEventListener("click", detachPage);
-ui.reconnect.addEventListener("click", connect);
+ui.pageSave.addEventListener("click", savePageDraft);
+ui.pageCancel.addEventListener("click", cancelPageDraft);
+ui.pageClose.addEventListener("click", cancelPageDraft);
+ui.pageRemove.addEventListener("click", removeAttachedPage);
+ui.pageDialog.addEventListener("close", () => {
+  pageDraft = null;
+  pageDraftIsNew = false;
+});
 ui.newSession.addEventListener("click", () => beginNewView());
 ui.historyNew.addEventListener("click", () => beginNewView());
 ui.historyCopy.addEventListener("click", () => copyText(replayResumeCommand, ui.historyCopy));
@@ -1840,29 +1716,43 @@ ui.send.addEventListener("click", sendPrompt);
 ui.stop.addEventListener("click", stopTurn);
 
 ui.prompt.addEventListener("input", updateSend);
-ui.pageText.addEventListener("input", () => {
-  if (!attachedPage) {
-    return;
-  }
-  attachedPage.text = ui.pageText.value.slice(0, MAX_PAGE_TEXT);
-  ui.pageCount.textContent = `${formatNumber(attachedPage.text.length)} / ${formatNumber(MAX_PAGE_TEXT)} characters`;
-});
+ui.pageText.addEventListener("input", updatePageDraftMeta);
 
 document.addEventListener("keydown", (event) => {
   if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
     event.preventDefault();
     sendPrompt();
   }
+  if (event.key === "Escape" && ui.menu.open) {
+    closeMenu();
+  }
+});
+document.addEventListener("click", (event) => {
+  if (ui.menu.open && !ui.menu.contains(event.target)) {
+    closeMenu();
+  }
+});
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local" || !changes.workspacesRevision || !hadHello) {
+    return;
+  }
+  if (busy || replaying) {
+    workspacesRefreshPending = true;
+    return;
+  }
+  requestWorkspaces();
 });
 
 async function init() {
   await Promise.all([loadViewStartSeq(), loadWorkspaceSelection()]);
+  ui.pageText.maxLength = MAX_PAGE_TEXT;
   clearTranscript(emptyStateText());
   resetSessions();
-  resetDiagnostics();
+  renderPage();
   renderWorkspaceMode();
   setViewMode("compose");
   updateWorkspaceControls();
+  updateMenuControls();
   updateSend();
   connect();
 }

@@ -41,14 +41,15 @@ an arbitrary directory, model, profile, or sandbox. Page mode runs in the
 host-managed page workspace with no tools; project mode can select only a
 directory from the host's allowlist.
 
-The **Sessions** card lists recent sessions for the selected workspace using
-`cake sessions list --json`. **View** runs the read-only
-`cake --output-format stream-json replay <uuid>` and renders the stored user and
-assistant messages and tool calls. It never resumes the session or calls a
-model; the read-only history banner offers the `cd ... && cake --resume <uuid>`
-command for continuing in a terminal. Page-only sessions live in the host's
-private page workspace. **New session** in the panel header clears the current
-view without changing the workspace or the attached page.
+The **History** drawer lists recent sessions for the selected workspace using
+`cake sessions list --json`; open it from the panel menu. **View** runs the
+read-only `cake --output-format stream-json replay <uuid>` and renders the stored
+user and assistant messages and tool calls. It never resumes the session or
+calls a model; the read-only history banner offers the
+`cd ... && cake --resume <uuid>` command for continuing in a terminal. Page-only
+sessions live in the host's private page workspace. **New session** in the panel
+header clears the current view without changing the workspace or the attached
+page.
 
 Assistant answers are rendered as Markdown by a local, dependency-free
 renderer. It escapes all text, never interprets raw HTML, does not load remote
@@ -56,7 +57,9 @@ images, and only makes `http`, `https`, and `mailto` links clickable.
 
 ## Project mode
 
-Add a project once, then choose it in the side panel's **Workspace** selector:
+Add a project once, then choose it in the side panel's **Workspace** selector.
+The read-only **Workspaces** settings section shows the allowlist and the
+panel's current selection:
 
 ```sh
 cake-chrome-host workspace add ~/Projects/example --name example
@@ -92,15 +95,16 @@ nothing answers within 45 seconds, the call is denied. Stop, turn end, daemon
 shutdown, and hook disconnects also deny outstanding approvals. `approval
 uninstall` removes only the Cake Chrome entry.
 
-## Sessions
+## History
 
-The **Sessions** card follows the header's **Workspace** selection. The host
-lists at most 100 sessions whose recorded working directory is that workspace,
-with each first prompt bounded to 500 characters. Selecting one and clicking
-**View** hydrates it through Cake's read-only replay. History mode hides the
-composer and page controls: the panel does not resume the session, and you must
-start a new session before asking again. The command shown in the history
-banner resumes the selected session in a terminal.
+The **History** drawer follows the header's **Workspace** selection and requests
+sessions only when it opens. The host lists at most 100 sessions whose recorded
+working directory is that workspace, with each first prompt bounded to 500
+characters. Selecting one and clicking **View** hydrates it through Cake's
+read-only replay. History mode hides the composer and page controls: the panel
+does not resume the session, and you must start a new session before asking
+again. The command shown in the history banner resumes the selected session in
+a terminal.
 
 ```sh
 # The panel runs this read-only hydrate; no model call is made.
@@ -131,7 +135,7 @@ Load the extension once:
    and select
    `$(brew --prefix cake-chrome-host)/share/cake-chrome-host/extension`.
 2. Restart Chrome so it reads the native-messaging manifest, then click the
-   Cake toolbar icon on a page and choose **Attach current page**.
+   Cake toolbar icon on a page and choose **Attach page** in the composer.
 
 For a browser other than Chrome, or on Linux, use its browser name:
 
@@ -211,8 +215,9 @@ uninstall under a temporary `HOME`; it starts no browser and makes no model
 calls.
 
 `just smoke` is a separate developer check that drives a real Chrome for
-Testing side panel through a page question, a Stop, and a project-mode approval
-card. It downloads Chrome for Testing into `.smoke/browsers` and uses a
+Testing side panel through the Settings workspace and environment checks, the
+page-attachment preview, a page question, a Stop, history, and a project-mode
+approval card. It downloads Chrome for Testing into `.smoke/browsers` and uses a
 throwaway profile and profile-local native manifest. On macOS it launches
 Chrome through a signed LaunchServices helper app, so it can run inside Cake's
 sandbox; it writes the shell's configured `api_key_env` values into the smoke
@@ -221,7 +226,8 @@ terminal. It still needs the provider environment Cake needs and is
 intentionally not part of `just ci`.
 
 `just smoke-installed` builds and installs the host into `~/bin`, then repeats
-the same page-question, Stop, and approval checks against that installed host.
+the same options, attachment, page-question, Stop, history, and approval checks
+against that installed host.
 It still uses a throwaway Chrome profile and temporary state/config directories,
 links the real Cake settings for the page-mode model, and verifies that the
 native manifest, daemon, and approval hook point at the installed binary. Only
@@ -231,19 +237,23 @@ runs, is in [docs/manual-qa.md](docs/manual-qa.md).
 
 ## Try it
 
-For the repeatable version of the page-question, Stop, and approval check, run:
+For the repeatable version of the options, attachment, page-question, Stop,
+history, and approval check, run:
 
 ```sh
 just smoke
 ```
 
 It builds the extension and host, uses a disposable Chrome for Testing profile,
-serves a fixture page, attaches it, asks a real question, starts a second turn,
-and clicks **Stop**. It then selects a fake project workspace and verifies the
-approval card, **Allow once**, and completion. Success requires the phrase
-`walnut-orbit-42`, a copyable session footer, `Stopped.`, `Allowed once`, a
-read-only history view, workspace persistence across a panel reload, and no
-active Cake child under the smoke daemon. See
+serves a fixture page, opens Settings to check the workspace list and page-mode
+environment, previews and attaches the page, asks a real question, starts a
+second turn, and clicks **Stop**. It then selects a fake project workspace and
+verifies the approval card, **Allow once**, and completion. Success requires the
+environment checks to pass without exposing a credential name or value, the
+attachment dialog and chip, the phrase `walnut-orbit-42`, a copyable session
+footer, `Stopped.`, `Allowed once`, a read-only history view, workspace
+persistence across a panel reload, and no active Cake child under the smoke
+daemon. See
 [docs/extension-development.md](docs/extension-development.md) for prerequisites
 and the manual debugging workflow.
 
@@ -269,16 +279,18 @@ For the desktop-Chrome flow:
    value in it overrides the same name inherited from Chrome. See
    [GUI environment](#gui-environment).
 5. Click the Cake toolbar icon on a page. The action click grants one-tab
-   access and opens the side panel; then choose **Attach current page**.
+   access and opens the side panel; choose **Attach page** in the composer,
+   review or edit the text, and choose **Use page**.
 6. Ask a question. Use **Stop** to interrupt; close and reopen the panel to test
-   reconnect. The **Sessions** card lists saved sessions for the selected
+   reconnect. **Menu → History** lists saved sessions for the selected
    workspace; **View** hydrates one through read-only `cake replay` and shows
    the command to continue it in the terminal. **New session** clears the view
    and keeps the workspace and attached page.
-7. For project mode, run `cake-chrome-host approval install`, add a workspace
-   with the host CLI, and refresh the header's **Workspace** selector. Project
-   mode uses Cake's normal trust, sandbox, and tools; each tool call asks for
-   approval, and page mode remains the default.
+7. For project mode, run `cake-chrome-host approval install` and add a workspace
+   with the host CLI. Open **Menu → Workspaces**, refresh, then choose the
+   project in the panel's **Workspace** selector. Project mode uses Cake's
+   normal trust, sandbox, and tools; each tool call asks for approval, and page
+   mode remains the default.
 
 The native host starts on the first extension connection. `CAKE_BIN` overrides
 Cake discovery for a GUI-launched Chrome. After replacing the host binary, run
@@ -306,13 +318,14 @@ does not need a restart after an update. A value in the file overrides the same
 name inherited from Chrome. The extension never receives the file, its names,
 or its values.
 
-The panel's **Environment** card checks the same GUI path proactively. It runs
-`cake --version` and `cake debug config --json` with the selected page or
+The **Environment** section in Settings checks the same GUI path on demand. It
+runs `cake --version` and `cake debug config --json` with the selected page or
 project mode, never a model, and reports the host, Cake, private env-file, model,
 credential source, and project approval hook. A shell-only or missing credential
 is a warning with the `cake-chrome-host doctor` remediation; credential names and
-values never enter the panel. **Check** refreshes after `env set` or a workspace
-change.
+values never enter the extension. The panel does not run diagnostics on startup;
+open **Menu → Environment** and choose **Check environment** after `env set` or a
+workspace change.
 
 Launching Chrome from a shell that exports the variable, or installing it in
 launchd, still works. Doctor reports both sources: a credential present only in
@@ -323,7 +336,7 @@ it.
 
 | Path | Purpose |
 | --- | --- |
-| `extension/` | MV3 background worker, side panel HTML/CSS/JS. No build step. |
+| `extension/` | MV3 background worker, side panel, shared native client, and read-only options page. No build step. |
 | `host/cmd/cake-chrome-host/` | Host binary entry point. |
 | `host/internal/native/` | Native framing, chunking, daemon autostart. |
 | `host/internal/config/` | State paths, Cake discovery, workspace allowlist, and private environment file. |
@@ -335,7 +348,7 @@ it.
 | `docs/design.md` | Process model, security boundaries, and phase plan. |
 | `docs/extension-development.md` | Repeatable Chrome for Testing and side-panel smoke workflow. |
 | `docs/manual-qa.md` | Desktop Chrome QA matrix, expected results, and recorded runs. |
-| `scripts/smoke-chrome.mjs` | Automated `just smoke` and `just smoke-installed` driver for page question, Stop, and approval checks. |
+| `scripts/smoke-chrome.mjs` | Automated `just smoke` and `just smoke-installed` driver for options, attachment, page question, Stop, history, and approval checks. |
 | `packaging/` | Native-messaging manifest installer documentation and template. |
 
 ## Security

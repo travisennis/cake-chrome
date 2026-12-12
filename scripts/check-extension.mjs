@@ -30,16 +30,23 @@ assert(
 assert(manifest.manifest_version === 3, "manifest_version must be 3");
 assert(manifest.background?.service_worker, "background.service_worker is required");
 assert(manifest.side_panel?.default_path, "side_panel.default_path is required");
+assert(manifest.options_ui?.page === "options.html", "options_ui.page must be options.html");
+assert(manifest.options_ui?.open_in_tab === true, "options_ui.open_in_tab must be true");
 assert(Array.isArray(manifest.permissions), "permissions must be an array");
 for (const permission of ["sidePanel", "nativeMessaging", "scripting", "activeTab", "storage"]) {
   assert(manifest.permissions.includes(permission), `permissions must include ${permission}`);
 }
+assert(manifest.permissions.length === 5, "the options page must not add permissions");
 for (const relative of [
   manifest.background.service_worker,
   manifest.side_panel.default_path,
+  manifest.options_ui.page,
   "panel.js",
   "panel.css",
   "markdown.js",
+  "native-client.js",
+  "options.js",
+  "options.css",
 ]) {
   assert(existsSync(join(extension, relative)), `extension file is missing: ${relative}`);
 }
@@ -48,38 +55,110 @@ const html = readFileSync(join(extension, "panel.html"), "utf8");
 for (const relative of ["panel.js", "panel.css"]) {
   assert(html.includes(relative), `panel.html must reference ${relative}`);
 }
-assert(html.includes('id="workspace"'), "panel.html must include the workspace selector");
-assert(html.includes('id="workspace-mode"'), "panel.html must include the workspace mode badge");
-assert(html.includes('id="refresh-workspaces"'), "panel.html must include the workspace refresh control");
-assert(html.includes('id="new-session"'), "panel.html must include the new-session action");
-assert(html.includes('id="history-banner"'), "panel.html must include the read-only history banner");
-assert(html.includes('id="history-copy"'), "panel.html must include the history copy action");
-assert(html.includes('id="history-new"'), "panel.html must include the history new-session action");
-assert(!html.includes('workspace-card'), "the workspace card belongs in the header, not above the transcript");
-assert(html.includes('id="diagnostics-list"'), "panel.html must include the diagnostics list");
-assert(html.includes('id="refresh-diagnostics"'), "panel.html must include the diagnostics refresh control");
-assert(html.includes('id="sessions"'), "panel.html must include the session selector");
-assert(html.includes('id="refresh-sessions"'), "panel.html must include the session refresh control");
-assert(html.includes('id="load-session"'), "panel.html must include the session view control");
-assert(html.includes('>View</button>'), "the session action must be labelled View");
-assert(html.includes('id="approvals"'), "panel.html must include the approval area");
+for (const id of [
+  "workspace",
+  "workspace-mode",
+  "new-session",
+  "menu",
+  "menu-history",
+  "menu-environment",
+  "menu-workspaces",
+  "menu-about",
+  "menu-reconnect",
+  "error-action",
+  "history-banner",
+  "history-copy",
+  "history-new",
+  "history-dialog",
+  "sessions",
+  "refresh-sessions",
+  "load-session",
+  "transcript",
+  "approvals",
+  "attach",
+  "attachment-chip",
+  "attachment-preview",
+  "detach",
+  "page-dialog",
+  "page-text",
+  "page-count",
+  "page-save",
+  "page-cancel",
+  "page-remove",
+  "prompt",
+  "send",
+  "stop",
+]) {
+  assert(html.includes(`id="${id}"`), `panel.html must include #${id}`);
+}
+assert(html.includes(">View</button>"), "the session action must be labelled View");
+assert(!html.includes("diagnostics-list"), "diagnostics belong in the options page");
+assert(!html.includes('id="refresh-diagnostics"'), "the panel must not run diagnostics");
+assert(!html.includes("page-card"), "page attachment belongs in the composer");
+assert(!html.includes("sessions-card"), "sessions belong in the history drawer");
 
-for (const relative of ["background.js", "panel.js", "markdown.js"]) {
+const optionsHtml = readFileSync(join(extension, "options.html"), "utf8");
+for (const relative of ["options.js", "options.css"]) {
+  assert(optionsHtml.includes(relative), `options.html must reference ${relative}`);
+}
+for (const id of [
+  "workspaces",
+  "environment",
+  "about",
+  "workspace-list",
+  "current-workspace",
+  "refresh-workspaces",
+  "diagnostics-mode",
+  "diagnostics-check",
+  "diagnostics-note",
+  "diagnostics-summary",
+  "diagnostics-list",
+  "host-version",
+  "protocol-version",
+  "extension-version",
+]) {
+  assert(optionsHtml.includes(`id="${id}"`), `options.html must include #${id}`);
+}
+assert(
+  optionsHtml.includes("cake-chrome-host workspace add"),
+  "options.html must document workspace add",
+);
+assert(
+  optionsHtml.includes("cake-chrome-host doctor"),
+  "options.html must document doctor",
+);
+
+for (const relative of ["background.js", "panel.js", "markdown.js", "native-client.js", "options.js"]) {
   const result = spawnSync(process.execPath, ["--check", join(extension, relative)], {
     encoding: "utf8",
   });
   assert(result.status === 0, `${relative} does not parse:\n${result.stderr}`);
 }
 
-const smoke = spawnSync(process.execPath, ["--check", join(root, "scripts", "smoke-chrome.mjs")], {
-  encoding: "utf8",
-});
-assert(smoke.status === 0, `scripts/smoke-chrome.mjs does not parse:\n${smoke.stderr}`);
+for (const relative of ["smoke-chrome.mjs", "markdown.test.mjs", "native-client.test.mjs"]) {
+  const result = spawnSync(process.execPath, ["--check", join(root, "scripts", relative)], {
+    encoding: "utf8",
+  });
+  assert(result.status === 0, `scripts/${relative} does not parse:\n${result.stderr}`);
+  assert(existsSync(join(root, "scripts", relative)), `scripts/${relative} is missing`);
+}
 
 const panel = readFileSync(join(extension, "panel.js"), "utf8");
 assert(
-  panel.includes('const HOST = "com.travisennis.cake_chrome"'),
-  "panel.js must use the com.travisennis.cake_chrome native host",
+  panel.includes('from "./native-client.js"'),
+  "panel.js must use the shared native client",
+);
+assert(
+  panel.includes('from "./markdown.js"'),
+  "panel.js must load the local Markdown renderer",
+);
+assert(
+  !panel.includes("connectNative"),
+  "native messaging belongs in native-client.js",
+);
+assert(
+  !panel.includes('type: "diagnostics"'),
+  "panel.js must not request environment diagnostics",
 );
 assert(
   panel.includes('type: "workspaces"'),
@@ -89,15 +168,7 @@ assert(
   panel.includes('type: "sessions"'),
   "panel.js must request sessions for the selected workspace",
 );
-assert(
-  panel.includes('type: "diagnostics"'),
-  "panel.js must request GUI environment diagnostics",
-);
 assert(panel.includes('type: "replay"'), "panel.js must hydrate sessions through cake replay");
-assert(
-  panel.includes('from "./markdown.js"'),
-  "panel.js must load the local Markdown renderer",
-);
 assert(
   panel.includes("chrome.storage.local.set({workspace: selectedWorkspace})"),
   "panel.js must persist the selected workspace in local storage",
@@ -110,7 +181,15 @@ assert(
   !panel.includes("chrome.storage.session.set({lastSeq})"),
   "panel.js must not persist the transient rendered cursor in session storage",
 );
-for (const marker of ["viewStartSeq", "viewMode", "beginNewView", "addSessionFooter"]) {
+for (const marker of [
+  "viewStartSeq",
+  "viewMode",
+  "beginNewView",
+  "addSessionFooter",
+  "openHistory",
+  "openSettings",
+  "savePageDraft",
+]) {
   assert(panel.includes(marker), `panel.js must implement ${marker}`);
 }
 for (const marker of ['"compose"', '"live"', '"history"']) {
@@ -122,15 +201,80 @@ for (const marker of ['type: "approval"', '"approval.request"', '"approval.resol
 for (const marker of ['"session.replay.started"', '"session.message"', '"session.replay.completed"', '"session.replay.failed"']) {
   assert(panel.includes(marker), `panel.js must handle ${marker}`);
 }
+
+const options = readFileSync(join(extension, "options.js"), "utf8");
+assert(
+  options.includes('from "./native-client.js"'),
+  "options.js must use the shared native client",
+);
+assert(!options.includes("connectNative"), "native messaging belongs in native-client.js");
+assert(!options.includes("chrome.scripting"), "options.js must not read pages");
+assert(!options.includes("chrome.tabs"), "options.js must not open or inspect tabs");
+assert(!options.includes("markdown.js"), "options.js must not render turn history");
+assert(!options.includes("innerHTML"), "options.js must render only text");
+assert(options.includes('type: "workspaces"'), "options.js must request the workspace allowlist");
+assert(options.includes('type: "diagnostics"'), "options.js must request diagnostics on demand");
+for (const forbidden of ['type: "prompt"', 'type: "replay"', 'type: "approval"', 'type: "sessions"']) {
+  assert(!options.includes(forbidden), `options.js must not send ${forbidden}`);
+}
+assert(
+  options.includes('chrome.storage.local.get("workspace")'),
+  "options.js must read the panel workspace selection",
+);
+assert(
+  !options.includes("chrome.storage.local.set({workspace:"),
+  "options.js must not change the panel workspace selection",
+);
+assert(
+  options.includes("diagnosticsCheck.addEventListener"),
+  "options.js must run diagnostics on demand",
+);
+assert(
+  options.includes("workspacesRevision"),
+  "options.js must ask an open panel to refresh after a workspace reload",
+);
+assert(
+  panel.includes("workspacesRevision"),
+  "panel.js must refresh its workspace selector after Settings reloads the allowlist",
+);
+
+const nativeClient = readFileSync(join(extension, "native-client.js"), "utf8");
+assert(
+  nativeClient.includes('const HOST = "com.travisennis.cake_chrome"'),
+  "native-client.js must use the com.travisennis.cake_chrome native host",
+);
+assert(nativeClient.includes("connectNative"), "native-client.js must own the native port");
+assert(nativeClient.includes("chunk_id"), "native-client.js must reassemble chunked messages");
+
 const css = readFileSync(join(extension, "panel.css"), "utf8");
-assert(css.includes(".approval"), "panel.css must style approval cards");
-assert(css.includes(".markdown"), "panel.css must style Markdown answers");
-assert(css.includes(".session-controls"), "panel.css must style the session picker");
-assert(css.includes(".diagnostics-list"), "panel.css must style the diagnostics list");
-assert(css.includes(".mode-badge"), "panel.css must style the workspace mode badge");
-assert(css.includes(".history-banner"), "panel.css must style the read-only history banner");
-assert(css.includes(".session-footer"), "panel.css must style the session footer");
-assert(css.includes("body.view-history"), "panel.css must hide the composer in history view");
+for (const marker of [
+  ".app-shell",
+  ".transcript",
+  ".compose-dock",
+  ".attachment-chip",
+  ".sheet",
+  ".menu",
+  ".approval",
+  ".markdown",
+  ".mode-badge",
+  ".history-banner",
+  ".session-footer",
+]) {
+  assert(css.includes(marker), `panel.css must style ${marker}`);
+}
+assert(
+  css.includes("body.view-history .compose-dock"),
+  "panel.css must hide the compose dock in history view",
+);
+assert(
+  css.includes("overflow-y: auto"),
+  "panel.css must give the transcript its own scroll",
+);
+
+const optionsCss = readFileSync(join(extension, "options.css"), "utf8");
+for (const marker of [".settings-card", ".workspace-list", ".diagnostics-list", ".command-block"]) {
+  assert(optionsCss.includes(marker), `options.css must style ${marker}`);
+}
 
 const background = readFileSync(join(extension, "background.js"), "utf8");
 assert(
@@ -150,7 +294,7 @@ readJSON(join(root, "protocol", "v1", "schema.json"));
 readJSON(join(root, "packaging", "com.travisennis.cake_chrome.json.template"));
 
 console.log(
-  `extension v${manifest.version}: ${manifest.permissions.length} permissions, ID ${extensionID}, protocol fixtures present`,
+  `extension v${manifest.version}: ${manifest.permissions.length} permissions, ID ${extensionID}, options page, protocol fixtures present`,
 );
 
 function extensionIDFromManifest(manifest) {

@@ -31,6 +31,7 @@ const profileDir = join(smokeDir, "profile");
 const stateDir = join(smokeDir, "state");
 const configDir = join(smokeDir, "config");
 const projectDir = join(smokeDir, "project");
+const refreshProjectDir = join(smokeDir, "project-two");
 const wrapperPath = join(smokeDir, "cake-wrapper");
 const browsersDir = join(smokeDir, "browsers");
 const launcherDir = join(smokeDir, "launcher");
@@ -321,6 +322,7 @@ async function prepare() {
   rmSync(stateDir, {recursive: true, force: true, maxRetries: 3, retryDelay: 100});
   rmSync(configDir, {recursive: true, force: true, maxRetries: 3, retryDelay: 100});
   rmSync(projectDir, {recursive: true, force: true, maxRetries: 3, retryDelay: 100});
+  rmSync(refreshProjectDir, {recursive: true, force: true, maxRetries: 3, retryDelay: 100});
   mkdirSync(profileDir, {recursive: true});
   mkdirSync(stateDir, {recursive: true});
   mkdirSync(join(configDir, "cake"), {recursive: true});
@@ -900,22 +902,47 @@ async function runSmoke() {
     return tabs.find((target) => pageUrlMatches(target, pageUrl)) || false;
   }, 15_000);
   note(`Test tab target: ${testTab.targetId}`);
+  await waitFor("extension service worker", async () => {
+    const targets = await cdp.send("Target.getTargets");
+    return (targets.targetInfos || []).some((target) =>
+      target.type === "service_worker" &&
+      target.url === `chrome-extension://${extensionId}/background.js`,
+    );
+  }, 10_000);
   // Extensions.triggerAction uses the tab's window and grants activeTab; make
   // sure this tab is active before invoking the toolbar action.
+  const testTabSession = await cdp.send("Target.attachToTarget", {
+    targetId: testTab.targetId,
+    flatten: true,
+  });
+  if (testTabSession.sessionId) {
+    await cdp.send("Page.bringToFront", {}, testTabSession.sessionId).catch(() => {});
+    await cdp.send("Target.detachFromTarget", {sessionId: testTabSession.sessionId}).catch(() => {});
+  }
   await cdp.send("Target.activateTarget", {targetId: testTab.targetId}).catch(() => {});
 
-  await cdp.send("Extensions.triggerAction", {
-    id: extensionId,
-    targetId: testTab.targetId,
-  });
-
-  const panel = await waitFor("side panel target", async () => {
-    const targets = await cdp.send("Target.getTargets");
-    return (targets.targetInfos || []).find((target) =>
-      target.url === `chrome-extension://${extensionId}/panel.html` ||
-      target.url.endsWith("/panel.html"),
-    ) || false;
-  }, 15_000);
+  let panel = null;
+  for (let attempt = 1; attempt <= 3 && !panel; attempt += 1) {
+    if (attempt > 1) {
+      note(`Side panel retry ${attempt}`);
+      await cdp.send("Target.activateTarget", {targetId: testTab.targetId}).catch(() => {});
+      await delay(300);
+    }
+    await cdp.send("Extensions.triggerAction", {
+      id: extensionId,
+      targetId: testTab.targetId,
+    });
+    panel = await waitFor("side panel target", async () => {
+      const targets = await cdp.send("Target.getTargets");
+      return (targets.targetInfos || []).find((target) =>
+        target.url === `chrome-extension://${extensionId}/panel.html` ||
+        target.url.endsWith("/panel.html"),
+      ) || false;
+    }, 7_000).catch(() => null);
+  }
+  if (!panel) {
+    throw new Error("side panel target did not open after three action clicks");
+  }
   note(`Side panel target: ${panel.targetId}`);
 
   const attached = await cdp.send("Target.attachToTarget", {
@@ -939,7 +966,7 @@ async function runSmoke() {
     return result.result?.value;
   };
 
-  const panelError = async () => String(await evaluate("document.getElementById('error')?.textContent || ''")).trim();
+  const panelError = async () => String(await evaluate("document.getElementById('error-text')?.textContent || ''")).trim();
   const statusText = async () => String(await evaluate("document.getElementById('status')?.textContent || ''")).trim();
   const transcriptText = async () => String(await evaluate("document.getElementById('transcript')?.innerText || ''"));
   const assistantText = async () => String(await evaluate(
@@ -957,35 +984,161 @@ async function runSmoke() {
     return false;
   }, 30_000);
 
-  const diagnostics = await waitFor("environment diagnostics", async () => {
-    const summary = String(await evaluate("document.getElementById('diagnostics-summary')?.textContent || ''")).trim();
-    const rows = await evaluate(
-      "Array.from(document.querySelectorAll('.diagnostic-label')).map((node) => node.textContent)",
+  const shell = await evaluate(panelExpression(`
+    return {
+      app: Boolean(document.querySelector('.app-shell')),
+      transcript: Boolean(document.getElementById('transcript')),
+      diagnostics: Boolean(document.getElementById('diagnostics-list')),
+      sessionsCard: Boolean(document.querySelector('.sessions-card')),
+      pageCard: Boolean(document.querySelector('.page-card')),
+      sessionOptions: document.querySelectorAll('#sessions option').length,
+      transcriptOverflow: getComputedStyle(document.getElementById('transcript')).overflowY,
+    };
+  `));
+  if (!shell.app || !shell.transcript || shell.diagnostics || shell.sessionsCard || shell.pageCard || shell.sessionOptions !== 1 || shell.transcriptOverflow !== "auto") {
+    throw new Error(`panel shell is not simplified or requested history eagerly: ${JSON.stringify(shell)}`);
+  }
+  note("Panel shell: transcript app surface, no setup cards");
+
+  await evaluate(panelExpression(`
+    document.getElementById('menu').open = true;
+    document.getElementById('menu-environment').click();
+    return true;
+  `));
+  const optionsTarget = await waitFor("options page target", async () => {
+    const targets = await cdp.send("Target.getTargets");
+    return (targets.targetInfos || []).find((target) =>
+      target.type === "page" && target.url.includes("/options.html#environment"),
+    ) || false;
+  }, 10_000);
+  const optionsAttached = await cdp.send("Target.attachToTarget", {
+    targetId: optionsTarget.targetId,
+    flatten: true,
+  });
+  if (!optionsAttached.sessionId) {
+    throw new Error("could not attach to the options target");
+  }
+  const evaluateOptions = async (expression) => {
+    const result = await cdp.send(
+      "Runtime.evaluate",
+      {expression, awaitPromise: true, returnByValue: true, userGesture: true},
+      optionsAttached.sessionId,
+    );
+    if (result.exceptionDetails) {
+      throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text || "options evaluation failed");
+    }
+    return result.result?.value;
+  };
+  const optionsError = async () => String(await evaluateOptions("document.getElementById('error')?.textContent || ''")).trim();
+  const workspaceList = await waitFor("options workspaces", async () => {
+    const error = await optionsError();
+    if (error) {
+      throw new Error(`options workspaces failed: ${error}`);
+    }
+    const rows = await evaluateOptions(
+      "Array.from(document.querySelectorAll('#workspace-list .workspace-name')).map((node) => node.textContent)",
+    );
+    if (Array.isArray(rows) && rows.includes("smoke")) {
+      return rows;
+    }
+    return false;
+  }, 15_000);
+  await waitFor("options connection", async () => {
+    const status = String(await evaluateOptions("document.getElementById('connection-status')?.textContent || ''")).trim();
+    return status === "Connected" ? status : false;
+  }, 15_000);
+  const optionsState = await evaluateOptions(panelExpression(`
+    return {
+      messages: document.querySelectorAll('.message').length,
+      diagnosticsHidden: document.getElementById('diagnostics-summary')?.hidden !== false,
+    };
+  `));
+  if (optionsState.messages !== 0 || !optionsState.diagnosticsHidden) {
+    throw new Error(`options page rendered history or ran diagnostics early: ${JSON.stringify(optionsState)}`);
+  }
+  mkdirSync(refreshProjectDir, {recursive: true});
+  execFileSync(hostBin, ["workspace", "add", refreshProjectDir, "--name", "smoke-two"], {
+    env: {...process.env, CAKE_CHROME_STATE_DIR: stateDir},
+    stdio: "pipe",
+  });
+  await evaluateOptions("document.getElementById('refresh-workspaces').click()");
+  await waitFor("options workspace refresh", async () => {
+    const rows = await evaluateOptions(
+      "Array.from(document.querySelectorAll('#workspace-list .workspace-name')).map((node) => node.textContent)",
+    );
+    return Array.isArray(rows) && rows.includes("smoke-two") ? rows : false;
+  }, 10_000);
+  await waitFor("panel workspace refresh", async () => {
+    return await evaluate(panelExpression(`
+      return Array.from(document.querySelectorAll('#workspace option')).some((option) => option.value === ${JSON.stringify(refreshProjectDir)});
+    `));
+  }, 10_000);
+  note("Workspaces: Settings refresh updated the open panel selector");
+  await evaluateOptions("document.getElementById('diagnostics-check').click()");
+  const diagnostics = await waitFor("environment diagnostics in options", async () => {
+    const summary = String(await evaluateOptions("document.getElementById('diagnostics-summary')?.textContent || ''")).trim();
+    const rows = await evaluateOptions(
+      "Array.from(document.querySelectorAll('#diagnostics-list .diagnostic-label')).map((node) => node.textContent)",
     );
     if (summary.startsWith("Page-only environment:") && rows.includes("Credential") && rows.includes("Model")) {
       return {summary, rows};
     }
-    const error = await panelError();
+    const error = await optionsError();
     if (error) {
       throw new Error(`environment diagnostics failed: ${error}`);
     }
     return false;
   }, 20_000);
-  note(`Environment diagnostics: ${diagnostics.summary} (${diagnostics.rows.join(", ")})`);
+  const hostVersion = String(await evaluateOptions("document.getElementById('host-version')?.textContent || ''")).trim();
+  if (!hostVersion.includes("cake-chrome-host")) {
+    throw new Error(`options host version is not connected: ${hostVersion || "(empty)"}`);
+  }
+  note(`Options: ${diagnostics.summary} (${diagnostics.rows.join(", ")}); workspaces ${workspaceList.join(", ")}`);
+  await cdp.send("Target.closeTarget", {targetId: optionsTarget.targetId}).catch(() => {});
+  const testPageSession = await cdp.send("Target.attachToTarget", {
+    targetId: testTab.targetId,
+    flatten: true,
+  });
+  if (testPageSession.sessionId) {
+    await cdp.send("Page.bringToFront", {}, testPageSession.sessionId).catch(() => {});
+    await cdp.send("Target.detachFromTarget", {sessionId: testPageSession.sessionId}).catch(() => {});
+  }
+  await cdp.send("Target.activateTarget", {targetId: testTab.targetId}).catch(() => {});
+  await delay(300);
+  const activeTab = await evaluate(
+    "chrome.tabs.query({active: true, lastFocusedWindow: true}).then(([tab]) => ({id: tab?.id, url: tab?.url, title: tab?.title}))",
+  );
+  note(`Active tab: ${oneLine(activeTab?.url || "(none)")}`);
 
   await evaluate("document.getElementById('attach').click()");
-  const attachedPage = await waitFor("page attachment", async () => {
+  const attachedPage = await waitFor("page attachment dialog", async () => {
     const error = await panelError();
     if (error) {
       throw new Error(`page attachment failed: ${error}`);
     }
-    const meta = String(await evaluate("document.getElementById('page-meta')?.textContent || ''"));
-    const pageText = String(await evaluate("document.getElementById('page-text')?.value || ''"));
-    if (meta.includes("Cake Chrome Smoke") && pageText.includes(phrase)) {
-      return {meta, characters: pageText.length};
+    const state = await evaluate(panelExpression(`
+      return {
+        open: document.getElementById('page-dialog')?.open === true,
+        meta: document.getElementById('page-meta')?.textContent || '',
+        text: document.getElementById('page-text')?.value || '',
+      };
+    `));
+    if (state.open && state.meta.includes("Cake Chrome Smoke") && state.text.includes(phrase)) {
+      return {meta: state.meta, characters: state.text.length};
     }
     return false;
   }, 15_000);
+  await evaluate("document.getElementById('page-save').click()");
+  await waitFor("page attachment chip", async () => {
+    const state = await evaluate(panelExpression(`
+      return {
+        hidden: document.getElementById('attachment-chip')?.hidden !== false,
+        title: document.getElementById('attachment-title')?.textContent || '',
+        dialogOpen: document.getElementById('page-dialog')?.open === true,
+      };
+    `));
+    return !state.hidden && state.title.includes("Cake Chrome Smoke") && !state.dialogOpen ? state : false;
+  }, 5_000);
   note(`Attached: ${attachedPage.meta} (${attachedPage.characters} characters)`);
 
   await waitFor("send button", async () => {
@@ -1042,6 +1195,30 @@ async function runSmoke() {
   }, 10_000);
   note(`Session footer: ${oneLine(footer.text)}`);
 
+  await evaluate("document.getElementById('attachment-preview').click()");
+  await waitFor("page attachment preview", async () => {
+    const state = await evaluate(panelExpression(`
+      return {
+        open: document.getElementById('page-dialog')?.open === true,
+        text: document.getElementById('page-text')?.value || '',
+        removeHidden: document.getElementById('page-remove')?.hidden !== false,
+      };
+    `));
+    return state.open && state.text.includes(phrase) && !state.removeHidden ? state : false;
+  }, 5_000);
+  await evaluate("document.getElementById('page-remove').click()");
+  await waitFor("page attachment removal", async () => {
+    const state = await evaluate(panelExpression(`
+      return {
+        chipHidden: document.getElementById('attachment-chip')?.hidden !== false,
+        dialogOpen: document.getElementById('page-dialog')?.open === true,
+        attachLabel: document.getElementById('attach')?.textContent.trim() || '',
+      };
+    `));
+    return state.chipHidden && !state.dialogOpen && state.attachLabel === "Attach page" ? state : false;
+  }, 5_000);
+  note("Page attachment: chip previewed and removed");
+
   await evaluate("document.getElementById('new-session').click()");
   await waitFor("new session", async () => {
     const state = await evaluate(panelExpression(`
@@ -1092,6 +1269,18 @@ async function runSmoke() {
 
   const approvalCard = await runProjectApprovalSmoke(evaluate, statusText, transcriptText, panelError, project.project);
 
+  await evaluate(panelExpression(`
+    document.getElementById('menu').open = true;
+    document.getElementById('menu-history').click();
+    return true;
+  `));
+  await waitFor("history drawer", async () => {
+    const error = await panelError();
+    if (error) {
+      throw new Error(`history drawer failed: ${error}`);
+    }
+    return await evaluate(panelExpression(`return document.getElementById('history-dialog')?.open === true`));
+  }, 5_000);
   await waitFor("project session option", async () => {
     const options = await evaluate(
       "Array.from(document.querySelectorAll('#sessions option')).map((option) => option.value).filter(Boolean)",
@@ -1109,15 +1298,17 @@ async function runSmoke() {
     const state = await evaluate(panelExpression(`
       return {
         banner: !document.getElementById('history-banner').hidden,
+        drawer: document.getElementById('history-dialog')?.open === true,
         session: document.getElementById('history-session').textContent,
         command: document.getElementById('history-copy').dataset.resumeCommand || '',
-        composer: getComputedStyle(document.querySelector('.composer')).display,
+        composer: getComputedStyle(document.querySelector('.compose-dock')).display,
         sendDisabled: document.getElementById('send').disabled,
         transcript: document.getElementById('transcript').innerText,
       };
     `));
     if (
       state.banner &&
+      !state.drawer &&
       state.transcript.includes("Project approval allowed") &&
       state.composer === "none" &&
       state.sendDisabled &&
@@ -1142,7 +1333,7 @@ async function runSmoke() {
       return {
         banner: document.getElementById('history-banner').hidden,
         messages: document.querySelectorAll('#transcript .message').length,
-        composer: getComputedStyle(document.querySelector('.composer')).display,
+        composer: getComputedStyle(document.querySelector('.compose-dock')).display,
         empty: document.querySelector('#transcript .empty')?.textContent || '',
         focused: document.activeElement?.id === 'prompt',
       };
@@ -1207,6 +1398,9 @@ async function runSmoke() {
     answer: oneLine(answer),
     stopped: true,
     approvalCard,
+    optionsEnvironment: diagnostics.summary,
+    workspaces: workspaceList,
+    pageCharacters: attachedPage.characters,
     extensionId,
     hostMode: installedMode ? "installed" : "dist",
     hostBin: expectedHost,
@@ -1217,7 +1411,7 @@ async function runSmoke() {
   };
   writeFileSync(resultPath, `${JSON.stringify(result, null, 2)}\n`);
   success = true;
-  note(`PASS: ${installedMode ? "installed" : "dist"} host page question, Stop, and project approval completed`);
+  note(`PASS: ${installedMode ? "installed" : "dist"} host options, page attachment, page question, Stop, history, and project approval completed`);
 }
 
 function childPids(pid) {
@@ -1276,6 +1470,7 @@ async function cleanup() {
   if (success) {
     rmSync(profileDir, {recursive: true, force: true, maxRetries: 3, retryDelay: 100});
     rmSync(projectDir, {recursive: true, force: true, maxRetries: 3, retryDelay: 100});
+    rmSync(refreshProjectDir, {recursive: true, force: true, maxRetries: 3, retryDelay: 100});
     rmSync(wrapperPath, {force: true});
     if (daemonPid && isAlive(daemonPid)) {
       note(`Smoke daemon ${daemonPid} is still running; state kept at ${stateDir}`);

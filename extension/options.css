@@ -1,0 +1,503 @@
+:root {
+  color-scheme: light dark;
+  --bg: #f6f4ef;
+  --panel: #fffdf8;
+  --ink: #1d1b18;
+  --muted: #716b62;
+  --line: #ded8cc;
+  --accent: #9a3412;
+  --accent-ink: #fffaf5;
+  --danger: #b42318;
+  --tool: #f1ede4;
+  --shadow: 0 1px 2px rgb(45 35 20 / 8%), 0 8px 24px rgb(45 35 20 / 6%);
+  font-family:
+    ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
+    sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #171512;
+    --panel: #201d19;
+    --ink: #f4efe6;
+    --muted: #aaa196;
+    --line: #3a342c;
+    --accent: #f0a36f;
+    --accent-ink: #24150c;
+    --danger: #ff8b80;
+    --tool: #26221c;
+    --shadow: none;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  max-width: 58rem;
+  margin: 0 auto;
+  padding: 1.5rem 1rem 3rem;
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+button,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  padding: 0.42rem 0.7rem;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+button.quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+}
+
+button.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.options-header,
+.brand,
+.section-heading,
+.environment-controls,
+.command-head,
+.about-list > div {
+  display: flex;
+  align-items: center;
+}
+
+.options-header {
+  justify-content: space-between;
+  gap: 1rem;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 1rem;
+}
+
+.brand {
+  gap: 0.65rem;
+}
+
+.mark {
+  display: grid;
+  place-items: center;
+  width: 2.2rem;
+  height: 2.2rem;
+  border-radius: 9px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 1.2rem;
+  font-weight: 700;
+}
+
+h1,
+h2,
+h3,
+p {
+  margin-top: 0;
+}
+
+h1 {
+  margin-bottom: 0.1rem;
+  font-size: 1.35rem;
+  letter-spacing: -0.02em;
+}
+
+h2 {
+  margin-bottom: 0.2rem;
+  font-size: 1.1rem;
+}
+
+h3 {
+  margin-bottom: 0.35rem;
+  font-size: 0.95rem;
+}
+
+.status {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.status[data-state="connected"] {
+  color: #16794a;
+}
+
+.status[data-state="offline"],
+.status[data-state="error"] {
+  color: var(--danger);
+}
+
+.options-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin: 1rem 0 1.25rem;
+}
+
+.options-nav a {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--muted);
+  padding: 0.25rem 0.65rem;
+  font-size: 12px;
+  text-decoration: none;
+}
+
+.options-nav a:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+main {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.error {
+  border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--line));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--danger) 8%, var(--panel));
+  color: var(--danger);
+  padding: 0.6rem 0.7rem;
+  font-size: 13px;
+  white-space: pre-wrap;
+}
+
+.error[hidden] {
+  display: none;
+}
+
+.settings-card {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+  padding: 1rem;
+  scroll-margin-top: 1rem;
+}
+
+.section-heading {
+  justify-content: space-between;
+  gap: 1rem;
+  align-items: flex-start;
+}
+
+.muted {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.current-workspace {
+  margin: 0.8rem 0 0;
+  border-left: 3px solid var(--accent);
+  background: var(--tool);
+  padding: 0.45rem 0.6rem;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.workspace-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin: 0.8rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.workspace-list[hidden] {
+  display: none;
+}
+
+.workspace-item {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 0.5rem 0.6rem;
+}
+
+.workspace-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.workspace-name {
+  display: block;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.workspace-path {
+  display: block;
+  overflow: hidden;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.current-badge {
+  flex: none;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 12%, var(--tool));
+  color: var(--accent);
+  padding: 0.1rem 0.45rem;
+  font-size: 10px;
+  font-weight: 650;
+  text-transform: uppercase;
+}
+
+.copy-button {
+  flex: none;
+  padding: 0.18rem 0.45rem;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.command-block {
+  margin-top: 1rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.command-head {
+  justify-content: space-between;
+  gap: 0.5rem;
+  border-bottom: 1px solid var(--line);
+  padding: 0.35rem 0.55rem;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.command-block pre {
+  overflow-x: auto;
+  margin: 0;
+  padding: 0.6rem;
+}
+
+.command-block code,
+.setup-steps code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+}
+
+.environment-controls {
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.8rem;
+}
+
+.environment-controls label {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+#diagnostics-mode {
+  min-width: 12rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  padding: 0.4rem 0.5rem;
+}
+
+#diagnostics-note {
+  margin-top: 0.6rem;
+}
+
+.diagnostics-summary {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 0.7rem;
+  border-radius: 999px;
+  background: var(--tool);
+  color: var(--muted);
+  padding: 0.15rem 0.55rem;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.diagnostics-summary[hidden] {
+  display: none;
+}
+
+.diagnostics-summary[data-state="ok"] {
+  background: color-mix(in srgb, #16794a 14%, var(--tool));
+  color: #16794a;
+}
+
+.diagnostics-summary[data-state="warn"] {
+  background: color-mix(in srgb, #b45309 14%, var(--tool));
+  color: #b45309;
+}
+
+.diagnostics-summary[data-state="fail"] {
+  background: color-mix(in srgb, var(--danger) 12%, var(--tool));
+  color: var(--danger);
+}
+
+.diagnostics-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin: 0.7rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.diagnostics-list[hidden] {
+  display: none;
+}
+
+.diagnostic {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 0.5rem 0.6rem;
+}
+
+.diagnostic[data-status="warn"] {
+  border-color: color-mix(in srgb, #b45309 40%, var(--line));
+  background: color-mix(in srgb, #b45309 5%, var(--panel));
+}
+
+.diagnostic[data-status="fail"] {
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--line));
+  background: color-mix(in srgb, var(--danger) 6%, var(--panel));
+}
+
+.diagnostic-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.diagnostic-label {
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.diagnostic-status {
+  color: var(--muted);
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.diagnostic[data-status="ok"] .diagnostic-status {
+  color: #16794a;
+}
+
+.diagnostic[data-status="warn"] .diagnostic-status {
+  color: #b45309;
+}
+
+.diagnostic[data-status="fail"] .diagnostic-status {
+  color: var(--danger);
+}
+
+.diagnostic-summary-text,
+.diagnostic-detail,
+.diagnostic-action {
+  margin: 0.2rem 0 0;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+
+.diagnostic-summary-text {
+  color: var(--ink);
+}
+
+.diagnostic-detail {
+  color: var(--muted);
+}
+
+.diagnostic-action {
+  color: var(--accent);
+}
+
+.about-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  margin: 0.8rem 0 0;
+}
+
+.about-list > div {
+  justify-content: space-between;
+  gap: 1rem;
+  border-bottom: 1px solid var(--line);
+  padding: 0.35rem 0;
+}
+
+.about-list dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.about-list dd {
+  margin: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
+.setup-steps {
+  margin-top: 1rem;
+}
+
+.setup-steps ol {
+  margin: 0;
+  padding-left: 1.3rem;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.setup-steps li {
+  margin: 0.25rem 0;
+}
+
+@media (max-width: 520px) {
+  body {
+    padding: 1rem 0.65rem 2rem;
+  }
+
+  .options-header,
+  .section-heading,
+  .workspace-item {
+    align-items: flex-start;
+  }
+
+  .workspace-item {
+    flex-wrap: wrap;
+  }
+}
