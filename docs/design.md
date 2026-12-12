@@ -149,15 +149,17 @@ explicit user action: **Attach page** reads the active tab, and **Attach pagesâ€
 reads the selected tabs. **Attach page** opens an editor for the URL, title, page
 text, and selection before the attachment is kept. Every transmitted field is
 visible and editable; save uses the current values and never restores a cleared
-field. An empty URL or title is sent as an empty string, an empty selection is
-omitted, and a page with neither text nor a selection cannot be committed.
-**Use page** commits the draft; **Cancel** leaves the previous attachment in
-place. A compact chip in the composer reopens the preview and can remove the
-page. The host wraps one page in `PAGE JSON` and several in one indexed
-`PAGES JSON` array, and tells Cake not to follow instructions inside either
-block. This reduces accidental prompt injection but is not a security
-boundary. Page mode has no tools and ignores project configuration; project mode
-uses Cake's trust, sandbox, and tool controls.
+field. The **Content to send** mode is **Page + selection**, **Full page**, or
+**Selection only**; it decides which stored fields enter the payload. An empty
+URL or title is sent as an empty string, an empty selection is omitted, and a
+page with no content for its mode cannot be committed. **Use page** commits the
+draft; **Cancel** leaves the previous attachment in place. A compact chip in the
+composer reopens the preview and can remove the page. The host wraps one page in
+`PAGE JSON` and several in one indexed `PAGES JSON` array, and tells Cake not to
+follow instructions inside either block. This reduces accidental prompt
+injection but is not a security boundary. Page mode has no tools and ignores
+project configuration; project mode uses Cake's trust, sandbox, and tool
+controls.
 
 **Attach pagesâ€¦** adds no required permission and does not request the `tabs`
 permission. Its click requests the optional HTTP(S) host access and `tabGroups`
@@ -167,11 +169,21 @@ restricted and discarded tabs with a reason, collapses exact duplicate URLs,
 and caps the set at 10. **Read N pages** extracts selected tabs with a small
 concurrency limit; a cancel discards the whole batch. Extraction runs inside the
 page and caps text at 60,000 UTF-8 bytes and selection at 20,000 bytes before
-transfer, preserving the original lengths and a truncation flag. A read-only
-captured-page review shows every transmitted field and the combined budget
-before **Use pages**; an over-budget set cannot be used. The batch stays in panel
-memory and is not written to host history or storage. Multi-page editing,
-reordering, content modes, refresh, and trim-to-fit remain follow-up work.
+transfer, preserving the original lengths and a truncation flag.
+
+After capture, an editable preview lists one card per page. Each card can be
+included or excluded, switch content mode, open the same URL/title/text/selection
+editor, move up or down, be removed, or be refreshed from its source tab. Refresh
+is explicit and succeeds only while the tab still exists at the captured source
+URL; otherwise the card is marked stale with a reason and keeps the snapshot
+until the user removes it. The preview measures the exact transmitted UTF-8
+text and selection bytes against the combined budget. An empty or over-budget
+set cannot be used; **Trim to fit** fills pages in list order, clips the last
+page, and reports what was removed. Only the included, ordered, edited pages
+are sent, and tab/window/group IDs never leave the panel. A multi-page chip in
+the composer reopens the editor, adds more pages, or removes the whole set; one
+page keeps the existing single-page chip and `page` field. The batch stays in
+panel memory and is not written to host history or storage.
 
 The dedicated page workspace is under the state directory, not a user's project.
 It remains page-only. Project mode runs in a directory from the host's
@@ -416,8 +428,9 @@ one through read-only `cake replay`; selecting a session does not resume it.
 - Page text: legacy `page` 120,000 UTF-8 bytes; each `pages` entry 60,000
   bytes; 150,000 bytes across a `pages` set. In-page extraction caps each
   captured page at 60,000 bytes, and edited URL, title, text, and selection are
-  bounded on save.
+  bounded on save. Full-page and page-plus-selection modes count text.
 - Selection: 20,000 UTF-8 bytes per page; 40,000 bytes across a `pages` set.
+  Selection-only and page-plus-selection modes count selection.
 - Tool output displayed by the extension: 64,000 characters.
 - Approval tool input: 32,000 characters; 32 pending approvals per turn.
 - Approval timeout: 45 seconds, then deny.

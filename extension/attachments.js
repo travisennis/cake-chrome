@@ -9,6 +9,9 @@ export const MAX_TEXT_TOTAL = 150000;
 export const MAX_SELECTION_TOTAL = 40000;
 export const PAGES_CAPABILITY = "pages";
 export const TAB_GROUP_NONE = -1;
+export const CONTENT_MODE_BOTH = "both";
+export const CONTENT_MODE_FULL = "full";
+export const CONTENT_MODE_SELECTION = "selection";
 
 export function extractPage(maxTextBytes = 60000, maxSelectionBytes = 20000) {
   const truncate = (value, maxBytes) => {
@@ -85,11 +88,20 @@ export function applyPageEdits(base, edits, {
   const selection = truncateUtf8(selectionValue, maxSelectionBytes);
   const textUnchanged = textValue === originalText;
   const selectionUnchanged = selectionValue === originalSelection;
+  const contentMode = normalizeContentMode(
+    edited.contentMode ?? original.contentMode,
+    {selection: selectionValue},
+  );
   return {
+    ...original,
     url: truncateUtf8(value("url"), maxUrlBytes).text,
     title: truncateUtf8(value("title"), maxTitleBytes).text,
     text: text.text,
     selection: selection.text,
+    contentMode,
+    trimmed: null,
+    textTrimmed: false,
+    selectionTrimmed: false,
     textLength: textUnchanged
       ? finiteOr(original.textLength, textValue.length)
       : textValue.length,
@@ -123,17 +135,73 @@ function byteLength(value) {
   return truncateUtf8(value, Number.MAX_SAFE_INTEGER).bytes;
 }
 
-export function wirePage(page) {
+export function normalizeContentMode(value, page = null) {
+  if (value === CONTENT_MODE_FULL || value === CONTENT_MODE_SELECTION || value === CONTENT_MODE_BOTH) {
+    return value;
+  }
+  return String(page?.selection || "") ? CONTENT_MODE_BOTH : CONTENT_MODE_FULL;
+}
+
+export function pageContent(page, mode = normalizeContentMode(page?.contentMode, page)) {
+  const contentMode = normalizeContentMode(mode, page);
+  return {
+    text: contentMode === CONTENT_MODE_SELECTION ? "" : String(page?.text || ""),
+    selection: contentMode === CONTENT_MODE_FULL ? "" : String(page?.selection || ""),
+  };
+}
+
+export function pageHasContent(page, mode = normalizeContentMode(page?.contentMode, page)) {
+  const content = pageContent(page, mode);
+  return Boolean(content.text || content.selection);
+}
+
+export function includedPages(pages) {
+  return (Array.isArray(pages) ? pages : []).filter((page) => page?.included !== false);
+}
+
+export function wirePage(page, mode = normalizeContentMode(page?.contentMode, page)) {
+  const content = pageContent(page, mode);
   const payload = {
     url: String(page?.url || ""),
     title: String(page?.title || ""),
-    text: String(page?.text || ""),
+    text: content.text,
   };
-  const selection = String(page?.selection || "");
-  if (selection) {
-    payload.selection = selection;
+  if (content.selection) {
+    payload.selection = content.selection;
   }
   return payload;
+}
+
+export function mergeCapturedPages(existing, incoming, max = MAX_PAGES) {
+  const existingList = Array.isArray(existing) ? existing : [];
+  const incomingList = Array.isArray(incoming) ? incoming : [];
+  const pages = [];
+  const keys = new Set();
+  const added = [];
+  const duplicates = [];
+  const rejected = [];
+  const limit = Math.max(0, Number(max) || 0);
+  for (const [index, page] of [...existingList, ...incomingList].entries()) {
+    if (!page || typeof page !== "object") {
+      continue;
+    }
+    const key = String(page.sourceUrl || page.url || page.id || "").trim();
+    const identity = key || `page:${pages.length}`;
+    if (keys.has(identity)) {
+      duplicates.push(page);
+      continue;
+    }
+    if (pages.length >= limit) {
+      rejected.push(page);
+      continue;
+    }
+    keys.add(identity);
+    pages.push(page);
+    if (index >= existingList.length) {
+      added.push(page);
+    }
+  }
+  return {pages, added, duplicates, rejected};
 }
 
 export function tabEligibility(tab) {
@@ -280,15 +348,22 @@ export function selectEligibleTabs(selected, tabs, max = MAX_PAGES) {
 export function capturedPage(tab, result, capturedAt = Date.now()) {
   const text = String(result?.text || "");
   const selection = String(result?.selection || "");
+  const url = String(result?.url || tab?.url || "");
   return {
     id: `${tab?.windowId ?? "window"}:${tab?.id ?? "tab"}`,
     tabId: tab?.id,
     windowId: tab?.windowId,
     groupId: Number.isInteger(tab?.groupId) ? tab.groupId : TAB_GROUP_NONE,
-    url: String(result?.url || tab?.url || ""),
+    url,
+    sourceUrl: url,
     title: String(result?.title || tab?.title || ""),
     text,
     selection,
+    contentMode: normalizeContentMode(result?.contentMode, {selection}),
+    included: result?.included !== false,
+    stale: Boolean(result?.stale),
+    staleReason: String(result?.staleReason || ""),
+    trimmed: null,
     textLength: Number.isFinite(result?.textLength) ? result.textLength : text.length,
     textBytes: Number.isFinite(result?.textBytes) ? result.textBytes : null,
     textTruncated: Boolean(result?.textTruncated),
@@ -301,27 +376,114 @@ export function capturedPage(tab, result, capturedAt = Date.now()) {
 }
 
 export function pageBudget(pages) {
-  const list = Array.isArray(pages) ? pages : [];
-  const textBytes = list.reduce(
-    (total, page) => total + truncateUtf8(page?.text || "", PAGE_TEXT_BYTES).bytes,
-    0,
-  );
-  const selectionBytes = list.reduce(
-    (total, page) => total + truncateUtf8(page?.selection || "", SELECTION_BYTES).bytes,
-    0,
-  );
+  const list = includedPages(pages);
+  const textBytes = list.reduce((total, page) => {
+    return total + truncateUtf8(pageContent(page).text, PAGE_TEXT_BYTES).bytes;
+  }, 0);
+  const selectionBytes = list.reduce((total, page) => {
+    return total + truncateUtf8(pageContent(page).selection, SELECTION_BYTES).bytes;
+  }, 0);
   const overPages = list.length > MAX_PAGES;
-  const overText = textBytes > MAX_TEXT_TOTAL;
-  const overSelection = selectionBytes > MAX_SELECTION_TOTAL;
+  const overPageText = list.some((page) => {
+    return truncateUtf8(pageContent(page).text, PAGE_TEXT_BYTES).bytes > PAGE_TEXT_BYTES;
+  });
+  const overPageSelection = list.some((page) => {
+    return truncateUtf8(pageContent(page).selection, SELECTION_BYTES).bytes > SELECTION_BYTES;
+  });
+  const overText = overPageText || textBytes > MAX_TEXT_TOTAL;
+  const overSelection = overPageSelection || selectionBytes > MAX_SELECTION_TOTAL;
   return {
     pages: list.length,
     textBytes,
     selectionBytes,
     overPages,
+    overPageText,
+    overPageSelection,
     overText,
     overSelection,
     over: overPages || overText || overSelection,
   };
+}
+
+export function trimPagesToBudget(pages, {
+  maxPages = MAX_PAGES,
+  maxTextTotal = MAX_TEXT_TOTAL,
+  maxSelectionTotal = MAX_SELECTION_TOTAL,
+  maxTextBytes = PAGE_TEXT_BYTES,
+  maxSelectionBytes = SELECTION_BYTES,
+} = {}) {
+  const list = Array.isArray(pages) ? pages : [];
+  const pageLimit = Math.max(0, Number(maxPages) || 0);
+  const textLimit = Math.max(0, Number(maxTextTotal) || 0);
+  const selectionLimit = Math.max(0, Number(maxSelectionTotal) || 0);
+  const perTextLimit = Math.max(0, Number(maxTextBytes) || 0);
+  const perSelectionLimit = Math.max(0, Number(maxSelectionBytes) || 0);
+  let textUsed = 0;
+  let selectionUsed = 0;
+  let includedCount = 0;
+  const nextPages = [];
+  const clipped = [];
+  for (const [index, page] of list.entries()) {
+    const source = page && typeof page === "object" ? page : {};
+    if (source.included === false) {
+      nextPages.push({...source});
+      continue;
+    }
+    if (includedCount >= pageLimit) {
+      nextPages.push({...source, included: false});
+      clipped.push({index, title: source.title || source.url || "Untitled page", dropped: true, reason: "page limit"});
+      continue;
+    }
+    const mode = normalizeContentMode(source.contentMode, source);
+    const content = pageContent(source, mode);
+    const text = truncateUtf8(
+      content.text,
+      Math.min(perTextLimit, Math.max(0, textLimit - textUsed)),
+    );
+    const selection = truncateUtf8(
+      content.selection,
+      Math.min(perSelectionLimit, Math.max(0, selectionLimit - selectionUsed)),
+    );
+    const textRemoved = content.text.length - text.text.length;
+    const selectionRemoved = content.selection.length - selection.text.length;
+    const next = {...source, contentMode: mode, included: true};
+    if (mode !== CONTENT_MODE_SELECTION && textRemoved) {
+      next.text = text.text;
+      next.textBytes = byteLength(text.text);
+      next.textTruncated = true;
+      next.textTrimmed = true;
+    }
+    if (mode !== CONTENT_MODE_FULL && selectionRemoved) {
+      next.selection = selection.text;
+      next.selectionBytes = byteLength(selection.text);
+      next.selectionTruncated = true;
+      next.selectionTrimmed = true;
+    }
+    if (textRemoved || selectionRemoved) {
+      next.trimmed = {
+        textChars: textRemoved,
+        selectionChars: selectionRemoved,
+      };
+      clipped.push({
+        index,
+        title: source.title || source.url || "Untitled page",
+        dropped: false,
+        textChars: textRemoved,
+        selectionChars: selectionRemoved,
+      });
+    }
+    if (!pageHasContent(next, mode)) {
+      next.included = false;
+      clipped.push({index, title: source.title || source.url || "Untitled page", dropped: true, reason: "empty after trim"});
+      nextPages.push(next);
+      continue;
+    }
+    includedCount += 1;
+    textUsed += byteLength(pageContent(next, mode).text);
+    selectionUsed += byteLength(pageContent(next, mode).selection);
+    nextPages.push(next);
+  }
+  return {pages: nextPages, clipped, budget: pageBudget(nextPages)};
 }
 
 function truncatePageText(value, maxBytes) {

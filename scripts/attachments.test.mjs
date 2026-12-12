@@ -12,8 +12,12 @@ import {
   dedupeTabs,
   extractPage,
   filterTabs,
+  mergeCapturedPages,
   pageBudget,
+  pageContent,
+  pageHasContent,
   selectEligibleTabs,
+  trimPagesToBudget,
   tabEligibility,
   tabSections,
   truncateUtf8,
@@ -276,6 +280,126 @@ test("applyPageEdits supports a selection-only page and an all-empty edit", () =
   });
   const empty = applyPageEdits(original, {url: "", title: "", text: "", selection: ""});
   assert.deepEqual(wirePage(empty), {url: "", title: "", text: ""});
+});
+
+test("applyPageEdits stores the selected content mode", () => {
+  const edited = applyPageEdits(
+    {text: "body", selection: "selected", contentMode: "both", trimmed: {textChars: 2}},
+    {text: "body", selection: "selected", contentMode: "selection"},
+  );
+  assert.equal(edited.contentMode, "selection");
+  assert.equal(edited.trimmed, null);
+  assert.deepEqual(wirePage(edited), {url: "", title: "", text: "", selection: "selected"});
+});
+
+test("content modes control the transmitted page fields", () => {
+  const page = {
+    url: "https://example.com/",
+    title: "Example",
+    text: "Page body",
+    selection: "Selected text",
+    contentMode: "both",
+  };
+  assert.deepEqual(pageContent(page), {text: "Page body", selection: "Selected text"});
+  assert.deepEqual(wirePage(page, "full"), {
+    url: "https://example.com/",
+    title: "Example",
+    text: "Page body",
+  });
+  assert.deepEqual(wirePage(page, "selection"), {
+    url: "https://example.com/",
+    title: "Example",
+    text: "",
+    selection: "Selected text",
+  });
+  assert.deepEqual(wirePage({...page, contentMode: "full"}), {
+    url: "https://example.com/",
+    title: "Example",
+    text: "Page body",
+  });
+  assert.equal(pageHasContent({text: "body", selection: "", contentMode: "full"}), true);
+  assert.equal(pageHasContent({text: "body", selection: "", contentMode: "selection"}), false);
+  assert.equal(pageHasContent({text: "", selection: "selected", contentMode: "full"}), false);
+});
+
+test("page budget counts only included pages and transmitted fields", () => {
+  const pages = [
+    {text: "a".repeat(10), selection: "b".repeat(10), contentMode: "full"},
+    {text: "c".repeat(10), selection: "d".repeat(10), included: false},
+    {text: "e".repeat(10), selection: "f".repeat(10), contentMode: "selection"},
+  ];
+  const budget = pageBudget(pages);
+  assert.equal(budget.pages, 2);
+  assert.equal(budget.textBytes, 10);
+  assert.equal(budget.selectionBytes, 10);
+  assert.equal(budget.over, false);
+});
+
+test("page budget rejects a page over its per-page limit", () => {
+  const textOver = pageBudget([{text: "x".repeat(PAGE_TEXT_BYTES + 1)}]);
+  assert.equal(textOver.overPageText, true);
+  assert.equal(textOver.over, true);
+  const selectionOver = pageBudget([{text: "body", selection: "s".repeat(SELECTION_BYTES + 1)}]);
+  assert.equal(selectionOver.overPageSelection, true);
+  assert.equal(selectionOver.over, true);
+});
+
+test("mergeCapturedPages preserves order and deduplicates source URLs", () => {
+  const existing = [{id: "a", sourceUrl: "https://example.com/a", url: "https://example.com/a"}];
+  const incoming = [
+    {id: "b", sourceUrl: "https://example.com/b", url: "https://example.com/b"},
+    {id: "a2", sourceUrl: "https://example.com/a", url: "https://example.com/a"},
+  ];
+  const merged = mergeCapturedPages(existing, incoming, 2);
+  assert.deepEqual(merged.pages.map((page) => page.id), ["a", "b"]);
+  assert.deepEqual(merged.duplicates.map((page) => page.id), ["a2"]);
+  assert.deepEqual(merged.rejected, []);
+});
+
+test("trimPagesToBudget clips the last page by transmitted UTF-8 bytes", () => {
+  const pages = [
+    {title: "A", text: "a".repeat(8), selection: "s".repeat(4), contentMode: "both"},
+    {title: "B", text: "é".repeat(4), selection: "t".repeat(4), contentMode: "both"},
+  ];
+  const result = trimPagesToBudget(pages, {
+    maxPages: 2,
+    maxTextTotal: 10,
+    maxSelectionTotal: 6,
+    maxTextBytes: 20,
+    maxSelectionBytes: 20,
+  });
+  assert.deepEqual(
+    result.pages.map((page) => ({text: page.text, selection: page.selection, included: page.included})),
+    [
+      {text: "a".repeat(8), selection: "s".repeat(4), included: true},
+      {text: "é", selection: "t".repeat(2), included: true},
+    ],
+  );
+  assert.equal(result.budget.textBytes, 10);
+  assert.equal(result.budget.selectionBytes, 6);
+  assert.equal(result.budget.over, false);
+  assert.deepEqual(result.clipped.map((entry) => entry.title), ["B"]);
+  assert.equal(result.pages[1].textTrimmed, true);
+  assert.equal(result.pages[1].selectionTrimmed, true);
+});
+
+test("trimPagesToBudget disables pages after the page limit", () => {
+  const result = trimPagesToBudget(
+    [
+      {title: "A", text: "a"},
+      {title: "B", text: "b"},
+      {title: "C", text: "c"},
+    ],
+    {maxPages: 2},
+  );
+  assert.deepEqual(result.pages.map((page) => page.included), [true, true, false]);
+  assert.equal(result.budget.pages, 2);
+  assert.deepEqual(result.clipped.at(-1), {
+    index: 2,
+    title: "C",
+    dropped: true,
+    reason: "page limit",
+  });
 });
 
 test("tab eligibility rejects restricted and discarded tabs", () => {

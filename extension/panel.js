@@ -1,5 +1,8 @@
 import {renderMarkdown} from "./markdown.js";
 import {
+  CONTENT_MODE_BOTH,
+  CONTENT_MODE_FULL,
+  CONTENT_MODE_SELECTION,
   MAX_PAGES,
   MAX_SELECTION_TOTAL,
   MAX_TEXT_TOTAL,
@@ -14,10 +17,16 @@ import {
   dedupeTabs,
   extractPage,
   filterTabs,
+  includedPages,
+  mergeCapturedPages,
+  normalizeContentMode,
   pageBudget,
+  pageContent,
+  pageHasContent,
   selectEligibleTabs,
   tabEligibility,
   tabSections,
+  trimPagesToBudget,
   truncateUtf8,
   wirePage,
 } from "./attachments.js";
@@ -94,11 +103,13 @@ const ui = {
   attachPages: document.getElementById("attach-pages"),
   detach: document.getElementById("detach"),
   attachmentChip: document.getElementById("attachment-chip"),
+  attachmentAdd: document.getElementById("attachment-add"),
   attachmentLabel: document.getElementById("attachment-label"),
   attachmentTitle: document.getElementById("attachment-title"),
   attachmentPreview: document.getElementById("attachment-preview"),
   pageDialog: document.getElementById("page-dialog"),
   pageMeta: document.getElementById("page-meta"),
+  pageMode: document.getElementById("page-mode"),
   pageUrl: document.getElementById("page-url"),
   pageTitle: document.getElementById("page-title"),
   pageText: document.getElementById("page-text"),
@@ -127,7 +138,9 @@ const ui = {
   capturedDialog: document.getElementById("captured-dialog"),
   capturedMeta: document.getElementById("captured-meta"),
   capturedList: document.getElementById("captured-list"),
+  capturedNote: document.getElementById("captured-note"),
   capturedFailures: document.getElementById("captured-failures"),
+  capturedTrim: document.getElementById("captured-trim"),
   capturedCancel: document.getElementById("captured-cancel"),
   capturedClose: document.getElementById("captured-close"),
   capturedRemove: document.getElementById("captured-remove"),
@@ -170,6 +183,7 @@ let attachedPage = null;
 let attachedPages = [];
 let pageDraft = null;
 let pageDraftIsNew = false;
+let pageEditIndex = null;
 let hasPagesCapability = false;
 let pickerTabs = [];
 let pickerGroups = [];
@@ -178,7 +192,12 @@ let pickerCurrentWindowId = null;
 let pickerSelected = new Set();
 let pickerBusy = false;
 let pickerCancelled = false;
+let pickerAppend = false;
 let capturedBatch = [];
+let capturedExisting = false;
+let capturedReadFailures = [];
+let capturedNote = "";
+let capturedBusy = false;
 let assistantNode = null;
 let assistantItem = null;
 let assistantByItem = new Map();
@@ -1787,19 +1806,9 @@ async function attachCurrentPage() {
     if (!result) {
       throw new Error("The page returned no readable text.");
     }
-    pageDraft = {
-      url: String(result.url || ""),
-      title: String(result.title || ""),
-      text: String(result.text || ""),
-      selection: String(result.selection || ""),
-      textLength: Number(result.textLength) || 0,
-      textBytes: Number(result.textBytes) || 0,
-      textTruncated: Boolean(result.textTruncated),
-      selectionLength: Number(result.selectionLength) || 0,
-      selectionBytes: Number(result.selectionBytes) || 0,
-      selectionTruncated: Boolean(result.selectionTruncated),
-    };
+    pageDraft = capturedPage(tab, result, Date.now());
     pageDraftIsNew = true;
+    pageEditIndex = null;
     openPageDialog();
   } catch (error) {
     showError(
@@ -1815,11 +1824,12 @@ function openPageDialog() {
   if (!pageDraft) {
     return;
   }
+  ui.pageMode.value = normalizeContentMode(pageDraft.contentMode, pageDraft);
   ui.pageUrl.value = pageDraft.url;
   ui.pageTitle.value = pageDraft.title;
   ui.pageText.value = pageDraft.text;
   ui.pageSelection.value = pageDraft.selection;
-  ui.pageRemove.hidden = !attachedPage;
+  ui.pageRemove.hidden = !(attachedPage || pageEditIndex !== null);
   ui.pageSave.textContent = pageDraftIsNew ? "Use page" : "Save page";
   updatePageDraftMeta();
   if (!ui.pageDialog.open) {
@@ -1829,31 +1839,45 @@ function openPageDialog() {
 }
 
 function updatePageDraftMeta() {
+  const mode = normalizeContentMode(ui.pageMode.value, pageDraft || {});
   const text = truncateUtf8(ui.pageText.value, MAX_PAGE_TEXT);
   const selection = truncateUtf8(ui.pageSelection.value, MAX_SELECTION);
+  const content = pageContent({text: text.text, selection: selection.text}, mode);
   const textUnchanged = pageDraft && ui.pageText.value === pageDraft.text;
   const selectionUnchanged = pageDraft && ui.pageSelection.value === pageDraft.selection;
   let textTruncated = "";
-  if (textUnchanged && pageDraft.textTruncated) {
-    textTruncated = ` · truncated from ${formatNumber(pageDraft.textLength)} characters`;
-  } else if (!textUnchanged && text.truncated) {
-    textTruncated = " · edit exceeds 60,000 bytes and will be trimmed on save";
+  if (mode !== CONTENT_MODE_SELECTION) {
+    if (textUnchanged && pageDraft.textTruncated) {
+      textTruncated = ` · truncated from ${formatNumber(pageDraft.textLength)} characters`;
+    } else if (!textUnchanged && text.truncated) {
+      textTruncated = " · edit exceeds 60,000 bytes and will be trimmed on save";
+    }
   }
   const count = `${formatNumber(text.text.length)} / ${formatNumber(MAX_PAGE_TEXT)} characters`;
   ui.pageCount.textContent = `${count}${textTruncated}`;
 
   let selectionTruncated = "";
-  if (selectionUnchanged && pageDraft.selectionTruncated) {
-    selectionTruncated = `truncated from ${formatNumber(pageDraft.selectionLength)} characters`;
-  } else if (!selectionUnchanged && selection.truncated) {
-    selectionTruncated = "edit exceeds 20,000 bytes and will be trimmed on save";
+  if (mode !== CONTENT_MODE_FULL) {
+    if (selectionUnchanged && pageDraft.selectionTruncated) {
+      selectionTruncated = `truncated from ${formatNumber(pageDraft.selectionLength)} characters`;
+    } else if (!selectionUnchanged && selection.truncated) {
+      selectionTruncated = "edit exceeds 20,000 bytes and will be trimmed on save";
+    }
   }
   ui.selectionCount.textContent = `${formatNumber(selection.text.length)} / ${formatNumber(MAX_SELECTION)} characters`;
   ui.selectionNote.hidden = !selectionTruncated;
   ui.selectionNote.textContent = selectionTruncated;
 
-  const hasContent = Boolean(text.text || selection.text);
-  ui.pageMeta.textContent = hasContent ? PAGE_EDIT_NOTE : PAGE_EMPTY_NOTE;
+  const hasContent = Boolean(content.text || content.selection);
+  let note = PAGE_EDIT_NOTE;
+  if (!hasContent) {
+    note = PAGE_EMPTY_NOTE;
+  } else if (mode === CONTENT_MODE_SELECTION) {
+    note = "Only selected text is sent. Page text stays editable but is not transmitted.";
+  } else if (mode === CONTENT_MODE_FULL) {
+    note = "Full page text is sent. Selection stays editable but is not transmitted.";
+  }
+  ui.pageMeta.textContent = note;
   ui.pageSave.disabled = !hasContent;
   ui.pageSave.title = hasContent ? "" : PAGE_EMPTY_NOTE;
 }
@@ -1891,6 +1915,7 @@ function previewAttachedPage() {
   }
   pageDraft = {...attachedPage};
   pageDraftIsNew = false;
+  pageEditIndex = null;
   openPageDialog();
 }
 
@@ -1905,6 +1930,7 @@ function savePageDraft() {
       title: ui.pageTitle.value,
       text: ui.pageText.value,
       selection: ui.pageSelection.value,
+      contentMode: ui.pageMode.value,
     },
     {
       maxUrlBytes: MAX_PAGE_URL,
@@ -1913,29 +1939,53 @@ function savePageDraft() {
       maxSelectionBytes: MAX_SELECTION,
     },
   );
-  if (!edited.text && !edited.selection) {
+  if (!pageHasContent(edited)) {
     updatePageDraftMeta();
     ui.pageText.focus();
     return;
   }
-  attachedPage = edited;
-  attachedPages = [];
+  const editingIndex = pageEditIndex;
   pageDraft = null;
   pageDraftIsNew = false;
+  pageEditIndex = null;
   ui.pageDialog.close();
+  if (editingIndex !== null) {
+    capturedBatch[editingIndex] = edited;
+    capturedNote = "";
+    renderCapturedDialog();
+    return;
+  }
+  attachedPage = edited;
+  attachedPages = [];
   renderPage();
   ui.attachmentPreview.focus({preventScroll: true});
 }
 
 function cancelPageDraft() {
+  const editingCaptured = pageEditIndex !== null;
   pageDraft = null;
   pageDraftIsNew = false;
+  pageEditIndex = null;
   ui.pageDialog.close();
+  if (editingCaptured) {
+    renderCapturedDialog();
+    return;
+  }
   const target = activePages().length ? ui.attachmentPreview : ui.attach;
   target.focus({preventScroll: true});
 }
 
 function removeAttachedPage() {
+  if (pageEditIndex !== null) {
+    capturedBatch.splice(pageEditIndex, 1);
+    pageDraft = null;
+    pageDraftIsNew = false;
+    pageEditIndex = null;
+    ui.pageDialog.close();
+    capturedNote = "";
+    renderCapturedDialog();
+    return;
+  }
   attachedPage = null;
   attachedPages = [];
   pageDraft = null;
@@ -1949,16 +1999,20 @@ function renderPage() {
   const pages = activePages();
   if (!pages.length) {
     ui.attachmentChip.hidden = true;
+    ui.attachmentAdd.hidden = true;
     ui.attachmentLabel.textContent = "Page";
     ui.attachmentTitle.textContent = "";
     ui.attachmentTitle.title = "";
     ui.attachmentPreview.title = "Preview and edit the attached page";
     ui.attach.textContent = "Attach page";
     ui.attach.title = "Read the active tab after an explicit click";
+    ui.detach.title = "Remove the attached page";
+    ui.detach.setAttribute("aria-label", "Remove attached page");
     updateAttachControls();
     return;
   }
   ui.attachmentChip.hidden = false;
+  ui.attachmentAdd.hidden = pages.length < 2;
   if (pages.length === 1) {
     const page = pages[0];
     const title = pageLabel(page);
@@ -1968,6 +2022,8 @@ function renderPage() {
     ui.attachmentPreview.title = "Preview and edit the attached page";
     ui.attach.textContent = "Replace page";
     ui.attach.title = "Read the active tab and replace the attached page";
+    ui.detach.title = "Remove the attached page";
+    ui.detach.setAttribute("aria-label", "Remove attached page");
   } else {
     const titles = pages.map(pageLabel);
     ui.attachmentLabel.textContent = "Pages";
@@ -1976,9 +2032,11 @@ function renderPage() {
     ui.attachmentTitle.title = `${pages.length} pages\n${pages
       .map((page) => `${pageLabel(page)}\n${page.url}`)
       .join("\n\n")}`;
-    ui.attachmentPreview.title = "Preview the attached pages";
-    ui.attach.textContent = "Replace page";
+    ui.attachmentPreview.title = "Preview and edit the attached pages";
+    ui.attach.textContent = "Replace pages";
     ui.attach.title = "Read the active tab and replace the attached pages";
+    ui.detach.title = "Remove all attached pages";
+    ui.detach.setAttribute("aria-label", "Remove attached pages");
   }
   updateAttachControls();
 }
@@ -1989,7 +2047,7 @@ function detachPage() {
   renderPage();
 }
 
-function startPagesPicker() {
+function startPagesPicker({append = false} = {}) {
   clearError();
   if (busy || replaying || viewMode === "history" || !hadHello || pickerBusy) {
     return;
@@ -2001,6 +2059,7 @@ function startPagesPicker() {
     );
     return;
   }
+  pickerAppend = Boolean(append);
   let request;
   try {
     request = chrome.permissions.request({
@@ -2008,6 +2067,7 @@ function startPagesPicker() {
       origins: ["http://*/*", "https://*/*"],
     });
   } catch (error) {
+    pickerAppend = false;
     showError(`Could not request tab access: ${error.message || error}`, {
       action: "retry",
       retry: "pages",
@@ -2017,6 +2077,7 @@ function startPagesPicker() {
   Promise.resolve(request)
     .then((granted) => {
       if (!granted) {
+        pickerAppend = false;
         showError(
           "Chrome did not grant access to tab titles and groups. Attach page still works.",
           {action: "retry", retry: "pages"},
@@ -2024,11 +2085,13 @@ function startPagesPicker() {
         return undefined;
       }
       if (!hadHello || busy || replaying || viewMode === "history") {
+        pickerAppend = false;
         return undefined;
       }
       return openTabsPicker();
     })
     .catch((error) => {
+      pickerAppend = false;
       showError(`Could not open the tab picker: ${error.message || error}`);
     });
 }
@@ -2351,18 +2414,127 @@ async function readSelectedTabs() {
     showError(`Could not read the selected pages: ${failures[0]?.error || "unknown error"}`);
     return;
   }
+  const append = pickerAppend;
+  let nextPages = pages;
+  let note = "";
+  if (append && attachedPages.length) {
+    const merged = mergeCapturedPages(attachedPages, pages, MAX_PAGES);
+    nextPages = merged.pages;
+    const changes = [];
+    if (merged.duplicates.length) {
+      changes.push(`${merged.duplicates.length} duplicate${merged.duplicates.length === 1 ? "" : "s"} skipped`);
+    }
+    if (merged.rejected.length) {
+      changes.push(`${merged.rejected.length} over the ${MAX_PAGES}-page limit`);
+    }
+    if (changes.length) {
+      note = `Added pages: ${changes.join(" · ")}.`;
+    }
+  }
   ui.tabsDialog.close();
-  openCapturedDialog(pages, {failures});
+  openCapturedDialog(nextPages, {
+    existing: append && attachedPages.length > 0,
+    failures,
+    note,
+  });
 }
 
-function openCapturedDialog(pages, {existing = false, failures = []} = {}) {
+function normalizeCapturedPage(page) {
+  const contentMode = normalizeContentMode(page?.contentMode, page);
+  return {
+    ...page,
+    contentMode,
+    included: page?.included !== false,
+    stale: Boolean(page?.stale),
+    staleReason: String(page?.staleReason || ""),
+    sourceUrl: String(page?.sourceUrl || page?.url || ""),
+  };
+}
+
+function openCapturedDialog(pages, {existing = false, failures = [], note = ""} = {}) {
   if (!pages.length) {
     return;
   }
-  capturedBatch = pages.map((page) => ({...page}));
+  capturedBatch = pages.map(normalizeCapturedPage);
+  capturedExisting = existing;
+  capturedReadFailures = failures;
+  capturedNote = note;
+  renderCapturedDialog();
+  if (!ui.capturedDialog.open) {
+    ui.capturedDialog.showModal();
+  }
+  const focusTarget = ui.capturedSave.disabled ? ui.capturedCancel : ui.capturedSave;
+  focusTarget.focus();
+  checkCapturedStaleness();
+}
+
+function capturedModeLabel(mode) {
+  if (mode === CONTENT_MODE_SELECTION) {
+    return "Selection only";
+  }
+  if (mode === CONTENT_MODE_FULL) {
+    return "Full page";
+  }
+  return "Page + selection";
+}
+
+function captureTime(value) {
+  const date = new Date(Number(value));
+  if (!Number.isFinite(date.getTime())) {
+    return "";
+  }
+  return date.toLocaleString([], {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+function captureSource(page) {
+  const parts = [];
+  if (Number.isInteger(page?.windowId)) {
+    parts.push(`Window ${page.windowId}`);
+  }
+  if (Number.isInteger(page?.groupId) && page.groupId !== TAB_GROUP_NONE) {
+    parts.push(`Group ${page.groupId}`);
+  }
+  return parts.join(" · ");
+}
+
+function captureStatus(page, mode = normalizeContentMode(page?.contentMode, page)) {
+  const parts = [];
+  if (page.stale) {
+    parts.push(page.staleReason || "Source changed");
+  }
+  if (!pageHasContent(page, mode)) {
+    parts.push("No content for this mode");
+  }
+  if (mode !== CONTENT_MODE_SELECTION && page.textTruncated) {
+    parts.push(`text truncated from ${formatNumber(page.textLength)} chars`);
+  }
+  if (mode !== CONTENT_MODE_FULL && page.selectionTruncated) {
+    parts.push(`selection truncated from ${formatNumber(page.selectionLength)} chars`);
+  }
+  if (page.trimmed) {
+    if (mode !== CONTENT_MODE_SELECTION && page.trimmed.textChars) {
+      parts.push(`${formatNumber(page.trimmed.textChars)} text chars trimmed`);
+    }
+    if (mode !== CONTENT_MODE_FULL && page.trimmed.selectionChars) {
+      parts.push(`${formatNumber(page.trimmed.selectionChars)} selection chars trimmed`);
+    }
+  }
+  return parts.join(" · ");
+}
+
+function renderCapturedDialog() {
+  const pages = capturedBatch;
   const budget = pageBudget(pages);
-  const truncated = pages.filter((page) => page.textTruncated).length;
-  let meta = `${pages.length} page${pages.length === 1 ? "" : "s"} · ${formatNumber(budget.textBytes)} / ${formatNumber(MAX_TEXT_TOTAL)} text bytes`;
+  const selected = includedPages(pages);
+  const invalid = selected.filter((page) => !pageHasContent(page)).length;
+  const truncated = pages.filter((page) => page.textTruncated || page.selectionTruncated).length;
+  let meta = `${pages.length} page${pages.length === 1 ? "" : "s"} · ${selected.length} selected`;
+  meta += ` · ${formatNumber(budget.textBytes)} / ${formatNumber(MAX_TEXT_TOTAL)} text bytes`;
   meta += ` · ${formatNumber(budget.selectionBytes)} / ${formatNumber(MAX_SELECTION_TOTAL)} selection bytes`;
   if (truncated) {
     meta += ` · ${truncated} truncated to fit`;
@@ -2370,70 +2542,153 @@ function openCapturedDialog(pages, {existing = false, failures = []} = {}) {
   if (budget.over) {
     meta += " · over budget";
   }
-  if (failures.length) {
-    meta += ` · ${failures.length} tab${failures.length === 1 ? "" : "s"} could not be read`;
+  if (capturedReadFailures.length) {
+    meta += ` · ${capturedReadFailures.length} tab${capturedReadFailures.length === 1 ? "" : "s"} could not be read`;
   }
   ui.capturedMeta.textContent = meta;
   ui.capturedList.replaceChildren();
-  for (const page of pages) {
-    ui.capturedList.append(capturedCard(page));
+  for (const [index, page] of pages.entries()) {
+    ui.capturedList.append(capturedCard(page, index));
   }
-  if (failures.length) {
+  ui.capturedNote.hidden = !capturedNote;
+  ui.capturedNote.textContent = capturedNote;
+  if (capturedReadFailures.length) {
     ui.capturedFailures.hidden = false;
-    ui.capturedFailures.textContent = `Not read: ${failures
+    ui.capturedFailures.textContent = `Not read: ${capturedReadFailures
       .map(({tab, error}) => `${pageLabel(tab)} (${error})`)
       .join(" · ")}`;
   } else {
     ui.capturedFailures.hidden = true;
     ui.capturedFailures.textContent = "";
   }
-  ui.capturedRemove.hidden = !existing;
-  ui.capturedSave.textContent = pages.length === 1 ? "Use page" : `Use ${pages.length} pages`;
-  ui.capturedSave.disabled = budget.over;
-  ui.capturedSave.title = budget.over
-    ? "Reduce the set before using pages"
-    : "Use these captured pages";
-  if (!ui.capturedDialog.open) {
-    ui.capturedDialog.showModal();
-  }
-  const focusTarget = ui.capturedSave.disabled ? ui.capturedCancel : ui.capturedSave;
-  focusTarget.focus();
+  ui.capturedRemove.hidden = !capturedExisting;
+  ui.capturedTrim.hidden = !budget.over;
+  ui.capturedTrim.disabled = !budget.over || capturedBusy;
+  ui.capturedSave.textContent = selected.length === 1
+    ? "Use page"
+    : selected.length
+      ? `Use ${selected.length} pages`
+      : "Use pages";
+  const blocked = !selected.length || invalid > 0 || budget.over || capturedBusy;
+  ui.capturedSave.disabled = blocked;
+  ui.capturedSave.title = !selected.length
+    ? "Select at least one page"
+    : invalid > 0
+      ? "A selected page has no content for its mode"
+      : budget.over
+        ? "Reduce the set before using pages"
+        : "Use these captured pages";
 }
 
-function capturedCard(page) {
+function capturedCard(page, index) {
+  const mode = normalizeContentMode(page.contentMode, page);
   const card = document.createElement("article");
   card.className = "captured-card";
+  card.dataset.index = String(index);
+  card.dataset.stale = String(page.stale);
+  card.dataset.included = String(page.included !== false);
   const head = document.createElement("div");
   head.className = "captured-head";
+  const heading = document.createElement("div");
+  heading.className = "captured-heading";
+  const include = document.createElement("input");
+  include.type = "checkbox";
+  include.className = "captured-include";
+  include.checked = page.included !== false;
+  include.disabled = capturedBusy;
+  include.dataset.action = "include";
+  include.dataset.index = String(index);
+  include.setAttribute("aria-label", `Include ${pageLabel(page)}`);
+  include.addEventListener("change", () => {
+    capturedBatch[index].included = include.checked;
+    capturedNote = "";
+    renderCapturedDialog();
+  });
   const title = document.createElement("span");
   title.className = "captured-title";
   title.textContent = pageLabel(page);
   const domain = document.createElement("span");
   domain.className = "captured-domain";
   domain.textContent = pageDomain(page.url);
-  head.append(title, domain);
+  heading.append(include, title, domain);
+  const badges = document.createElement("span");
+  badges.className = "captured-badges";
+  const modeBadge = document.createElement("span");
+  modeBadge.className = "captured-badge";
+  modeBadge.textContent = capturedModeLabel(mode);
+  badges.append(modeBadge);
+  const source = captureSource(page);
+  if (source) {
+    const sourceBadge = document.createElement("span");
+    sourceBadge.className = "captured-badge";
+    sourceBadge.textContent = source;
+    badges.append(sourceBadge);
+  }
+  if (page.stale) {
+    const stale = document.createElement("span");
+    stale.className = "captured-badge";
+    stale.dataset.state = "stale";
+    stale.textContent = "Stale";
+    stale.title = page.staleReason || "The source tab changed.";
+    badges.append(stale);
+  }
+  head.append(heading, badges);
+
   const url = document.createElement("p");
   url.className = "captured-url";
   url.textContent = page.url;
   url.title = page.url;
   const stats = document.createElement("p");
   stats.className = "captured-stats";
-  const textBytes = Number.isFinite(page.textBytes) ? ` · ${formatNumber(page.textBytes)} bytes` : "";
-  const textTruncated = page.textTruncated
-    ? ` · text truncated from ${formatNumber(page.textLength)} chars`
+  const content = pageContent(page, mode);
+  const textBytes = truncateUtf8(content.text, MAX_PAGE_TEXT).bytes;
+  const selectionBytes = truncateUtf8(content.selection, MAX_SELECTION).bytes;
+  const selection = content.selection
+    ? ` · ${formatNumber(content.selection.length)} selection chars · ${formatNumber(selectionBytes)} bytes`
     : "";
-  const selection = page.selection
-    ? ` · ${formatNumber(page.selection.length)} selection chars${
-      page.selectionTruncated
-        ? ` (truncated from ${formatNumber(page.selectionLength)})`
-        : ""
-    }`
-    : "";
-  stats.textContent = `${formatNumber(page.text.length)} text chars${textBytes}${textTruncated}${selection}`;
-  card.append(head, url, stats);
+  const captured = captureTime(page.capturedAt);
+  const capturedLabel = captured ? ` · captured ${captured}` : "";
+  stats.textContent = `${formatNumber(content.text.length)} text chars · ${formatNumber(textBytes)} bytes${selection}${capturedLabel}`;
+  const status = captureStatus(page, mode);
+  if (status) {
+    const statusNode = document.createElement("p");
+    statusNode.className = "captured-stats";
+    statusNode.textContent = status;
+    card.append(head, url, stats, statusNode);
+  } else {
+    card.append(head, url, stats);
+  }
+
+  const controls = document.createElement("div");
+  controls.className = "captured-controls";
+  const modeSelect = document.createElement("select");
+  modeSelect.className = "captured-mode";
+  modeSelect.dataset.action = "mode";
+  modeSelect.dataset.index = String(index);
+  modeSelect.setAttribute("aria-label", `Content for ${pageLabel(page)}`);
+  for (const [value, label] of [
+    [CONTENT_MODE_BOTH, "Page + selection"],
+    [CONTENT_MODE_FULL, "Full page"],
+    [CONTENT_MODE_SELECTION, "Selection only"],
+  ]) {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = label;
+    modeSelect.append(option);
+  }
+  modeSelect.value = mode;
+  modeSelect.disabled = capturedBusy;
+  modeSelect.addEventListener("change", () => {
+    capturedBatch[index].contentMode = modeSelect.value;
+    capturedNote = "";
+    renderCapturedDialog();
+  });
+  controls.append(modeSelect);
+  card.append(controls);
+
   const textDetails = document.createElement("details");
   const textSummary = document.createElement("summary");
-  textSummary.textContent = "Preview text";
+  textSummary.textContent = mode === CONTENT_MODE_SELECTION ? "Page text (not sent)" : "Preview text";
   const textPreview = document.createElement("pre");
   textPreview.textContent = page.text || "(No page text)";
   textDetails.append(textSummary, textPreview);
@@ -2441,13 +2696,215 @@ function capturedCard(page) {
   if (page.selection) {
     const selectionDetails = document.createElement("details");
     const selectionSummary = document.createElement("summary");
-    selectionSummary.textContent = "Preview selection";
+    selectionSummary.textContent = mode === CONTENT_MODE_FULL ? "Selection (not sent)" : "Preview selection";
     const selectionPreview = document.createElement("pre");
     selectionPreview.textContent = page.selection;
     selectionDetails.append(selectionSummary, selectionPreview);
     card.append(selectionDetails);
   }
+
+  const actions = document.createElement("div");
+  actions.className = "captured-actions";
+  const edit = document.createElement("button");
+  edit.type = "button";
+  edit.className = "quiet";
+  edit.dataset.action = "edit";
+  edit.dataset.index = String(index);
+  edit.textContent = "Edit";
+  edit.disabled = capturedBusy;
+  edit.addEventListener("click", () => editCapturedPage(index));
+  const refresh = document.createElement("button");
+  refresh.type = "button";
+  refresh.className = "quiet";
+  refresh.dataset.action = "refresh";
+  refresh.dataset.index = String(index);
+  refresh.textContent = "Refresh";
+  refresh.disabled = capturedBusy || !Number.isInteger(page.tabId);
+  refresh.title = Number.isInteger(page.tabId)
+    ? "Read this page again from the source tab"
+    : "This page has no source tab";
+  refresh.addEventListener("click", () => refreshCapturedPage(index));
+  const up = document.createElement("button");
+  up.type = "button";
+  up.className = "quiet";
+  up.dataset.action = "up";
+  up.dataset.index = String(index);
+  up.textContent = "Up";
+  up.disabled = index === 0 || capturedBusy;
+  up.addEventListener("click", () => moveCapturedPage(index, -1));
+  const down = document.createElement("button");
+  down.type = "button";
+  down.className = "quiet";
+  down.dataset.action = "down";
+  down.dataset.index = String(index);
+  down.textContent = "Down";
+  down.disabled = index >= capturedBatch.length - 1 || capturedBusy;
+  down.addEventListener("click", () => moveCapturedPage(index, 1));
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "danger";
+  remove.dataset.action = "remove";
+  remove.dataset.index = String(index);
+  remove.textContent = "Remove";
+  remove.disabled = capturedBusy;
+  remove.addEventListener("click", () => removeCapturedPage(index));
+  actions.append(edit, refresh, up, down, remove);
+  card.append(actions);
   return card;
+}
+
+function moveCapturedPage(index, delta) {
+  const target = index + delta;
+  if (target < 0 || target >= capturedBatch.length) {
+    return;
+  }
+  [capturedBatch[index], capturedBatch[target]] = [capturedBatch[target], capturedBatch[index]];
+  capturedNote = "";
+  renderCapturedDialog();
+}
+
+function removeCapturedPage(index) {
+  capturedBatch.splice(index, 1);
+  capturedNote = "";
+  renderCapturedDialog();
+}
+
+function editCapturedPage(index) {
+  if (!capturedBatch[index]) {
+    return;
+  }
+  pageDraft = {...capturedBatch[index]};
+  pageDraftIsNew = false;
+  pageEditIndex = index;
+  openPageDialog();
+}
+
+function markCapturedStale(index, reason) {
+  const page = capturedBatch[index];
+  if (!page) {
+    return;
+  }
+  page.stale = true;
+  page.staleReason = reason;
+}
+
+async function checkCapturedStaleness() {
+  if (!capturedBatch.some((page) => Number.isInteger(page.tabId))) {
+    return;
+  }
+  let tabs;
+  try {
+    tabs = await chrome.tabs.query({});
+  } catch {
+    return;
+  }
+  if (!ui.capturedDialog.open) {
+    return;
+  }
+  let changed = false;
+  for (const [index, page] of capturedBatch.entries()) {
+    if (!Number.isInteger(page.tabId)) {
+      continue;
+    }
+    const tab = (Array.isArray(tabs) ? tabs : []).find((item) => item.id === page.tabId);
+    if (!tab) {
+      if (!page.stale) {
+        markCapturedStale(index, "Source tab was closed");
+        changed = true;
+      }
+      continue;
+    }
+    const currentURL = String(tab.url || "");
+    if (page.sourceUrl && currentURL && currentURL !== page.sourceUrl) {
+      if (!page.stale) {
+        markCapturedStale(index, "Source tab navigated away");
+        changed = true;
+      }
+    } else if (page.stale && (page.staleReason === "Source tab was closed" || page.staleReason === "Source tab navigated away")) {
+      page.stale = false;
+      page.staleReason = "";
+      changed = true;
+    }
+  }
+  if (changed) {
+    renderCapturedDialog();
+  }
+}
+
+async function refreshCapturedPage(index) {
+  const page = capturedBatch[index];
+  if (!page || capturedBusy) {
+    return;
+  }
+  if (!Number.isInteger(page.tabId)) {
+    markCapturedStale(index, "This page has no source tab");
+    renderCapturedDialog();
+    return;
+  }
+  capturedBusy = true;
+  renderCapturedDialog();
+  try {
+    let tab;
+    try {
+      tab = await chrome.tabs.get(page.tabId);
+    } catch {
+      markCapturedStale(index, "Source tab was closed");
+      return;
+    }
+    const currentURL = String(tab?.url || "");
+    if (page.sourceUrl && currentURL && currentURL !== page.sourceUrl) {
+      markCapturedStale(index, "Source tab navigated away");
+      return;
+    }
+    const injections = await chrome.scripting.executeScript({
+      target: {tabId: page.tabId},
+      func: extractPage,
+      args: [MAX_PAGE_TEXT, MAX_SELECTION],
+    });
+    const result = injections?.[0]?.result;
+    if (!result) {
+      throw new Error("The page returned no readable text or selection.");
+    }
+    const refreshed = capturedPage(tab, result, Date.now());
+    const next = {...refreshed, id: page.id, contentMode: page.contentMode, included: page.included};
+    if (!pageHasContent(next)) {
+      throw new Error("The page has no readable content for this attachment mode.");
+    }
+    capturedBatch[index] = next;
+    capturedNote = `Refreshed ${pageLabel(capturedBatch[index])}.`;
+    announce(capturedNote);
+  } catch (error) {
+    markCapturedStale(index, `Refresh failed: ${String(error?.message || error)}`);
+    showError(`Could not refresh this page: ${String(error?.message || error)}`);
+  } finally {
+    capturedBusy = false;
+    renderCapturedDialog();
+  }
+}
+
+function trimCapturedPages() {
+  const result = trimPagesToBudget(capturedBatch);
+  capturedBatch = result.pages;
+  const clipped = result.clipped;
+  if (!clipped.length) {
+    capturedNote = "The set already fits the attachment budget.";
+  } else {
+    const details = clipped.map((entry) => {
+      if (entry.dropped) {
+        return `${entry.title} removed (${entry.reason})`;
+      }
+      const parts = [];
+      if (entry.textChars) {
+        parts.push(`${formatNumber(entry.textChars)} text chars`);
+      }
+      if (entry.selectionChars) {
+        parts.push(`${formatNumber(entry.selectionChars)} selection chars`);
+      }
+      return `${entry.title} clipped ${parts.join(" and ")}`;
+    });
+    capturedNote = `Trimmed to fit: ${details.join(" · ")}.`;
+  }
+  renderCapturedDialog();
 }
 
 function commitCapturedPages(pages) {
@@ -2463,15 +2920,19 @@ function commitCapturedPages(pages) {
 }
 
 function saveCapturedPages() {
-  if (!capturedBatch.length) {
+  const pages = includedPages(capturedBatch);
+  if (!pages.length) {
+    showError("Select at least one page before using the set.");
     return;
   }
-  if (pageBudget(capturedBatch).over) {
-    showError("This page set is over the attachment budget. Reduce the set before sending.");
+  if (pages.some((page) => !pageHasContent(page))) {
+    showError("A selected page has no content for its mode. Remove it or change its content mode.");
     return;
   }
-  const pages = capturedBatch;
-  capturedBatch = [];
+  if (pageBudget(pages).over) {
+    showError("This page set is over the attachment budget. Trim or remove pages before sending.");
+    return;
+  }
   ui.capturedDialog.close();
   commitCapturedPages(pages);
   ui.attachmentPreview.focus({preventScroll: true});
@@ -2479,12 +2940,18 @@ function saveCapturedPages() {
 
 function cancelCapturedPages() {
   capturedBatch = [];
+  capturedReadFailures = [];
+  capturedNote = "";
+  capturedExisting = false;
   ui.capturedDialog.close();
   ui.attachPages.focus({preventScroll: true});
 }
 
 function removeCapturedPages() {
   capturedBatch = [];
+  capturedReadFailures = [];
+  capturedNote = "";
+  capturedExisting = false;
   attachedPage = null;
   attachedPages = [];
   ui.capturedDialog.close();
@@ -2505,7 +2972,11 @@ function sendPrompt() {
   if (!prompt || busy || replaying || viewMode === "history" || !hadHello) {
     return;
   }
-  const pages = activePages();
+  const pages = includedPages(activePages());
+  if (pages.some((page) => !pageHasContent(page))) {
+    showError("An attached page has no content for its mode. Edit or remove it before sending.");
+    return;
+  }
   const budget = pageBudget(pages);
   if (budget.over) {
     showError("This page set is over the attachment budget. Remove pages before sending.");
@@ -2519,7 +2990,7 @@ function sendPrompt() {
   setViewMode("live");
   addMessage("user", "You", prompt);
   scrollToBottom({force: true});
-  const pagePayloads = pages.map(wirePage);
+  const pagePayloads = pages.map((page) => wirePage(page));
   if (pagePayloads.length === 1) {
     addSystem(`Attached page: ${pageLabel(pagePayloads[0])}`);
   } else if (pagePayloads.length > 1) {
@@ -2626,7 +3097,8 @@ ui.sessions.addEventListener("change", updateSessionControls);
 ui.loadSession.addEventListener("click", loadSelectedSession);
 ui.historyClose.addEventListener("click", () => ui.historyDialog.close());
 ui.attach.addEventListener("click", attachCurrentPage);
-ui.attachPages.addEventListener("click", startPagesPicker);
+ui.attachPages.addEventListener("click", () => startPagesPicker());
+ui.attachmentAdd.addEventListener("click", () => startPagesPicker({append: true}));
 ui.attachmentPreview.addEventListener("click", previewAttachedPage);
 ui.detach.addEventListener("click", detachPage);
 ui.pageSave.addEventListener("click", savePageDraft);
@@ -2682,21 +3154,32 @@ ui.tabsDialog.addEventListener("close", () => {
   pickerSelected = new Set();
 });
 ui.capturedSave.addEventListener("click", saveCapturedPages);
+ui.capturedTrim.addEventListener("click", trimCapturedPages);
 ui.capturedCancel.addEventListener("click", cancelCapturedPages);
 ui.capturedClose.addEventListener("click", cancelCapturedPages);
 ui.capturedRemove.addEventListener("click", removeCapturedPages);
 ui.capturedDialog.addEventListener("close", () => {
   capturedBatch = [];
+  capturedReadFailures = [];
+  capturedNote = "";
+  capturedExisting = false;
+  capturedBusy = false;
+  pickerAppend = false;
 });
 ui.pageDialog.addEventListener("close", () => {
   pageDraft = null;
   pageDraftIsNew = false;
+  pageEditIndex = null;
   requestAnimationFrame(() => {
     const active = document.activeElement;
     if (active && active !== document.body && !ui.pageDialog.contains(active)) {
       return;
     }
-    const target = activePages().length ? ui.attachmentPreview : ui.attach;
+    const target = ui.capturedDialog.open
+      ? ui.capturedSave
+      : activePages().length
+        ? ui.attachmentPreview
+        : ui.attach;
     if (target.hidden) {
       return;
     }
@@ -2729,6 +3212,7 @@ ui.transcript.addEventListener("scroll", () => {
 window.addEventListener("resize", updateJumpLatest);
 
 ui.prompt.addEventListener("input", updateSend);
+ui.pageMode.addEventListener("change", updatePageDraftMeta);
 for (const field of [ui.pageUrl, ui.pageTitle, ui.pageText, ui.pageSelection]) {
   field.addEventListener("input", updatePageDraftMeta);
 }
@@ -2764,6 +3248,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 async function init() {
   await Promise.all([loadViewStartSeq(), loadWorkspaceSelection()]);
+  ui.pageMode.value = CONTENT_MODE_BOTH;
   ui.pageUrl.maxLength = MAX_PAGE_URL;
   ui.pageTitle.maxLength = MAX_PAGE_TITLE;
   ui.pageText.maxLength = MAX_PAGE_TEXT;

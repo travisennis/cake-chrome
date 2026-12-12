@@ -112,6 +112,7 @@
               <span id="attachment-label" class="attachment-label">Page</span>
               <span id="attachment-title" class="attachment-title"></span>
             </button>
+            <button id="attachment-add" class="icon-button" type="button" title="Add more pages" aria-label="Add more pages" hidden>+</button>
             <button id="detach" class="icon-button" type="button" title="Remove the attached page" aria-label="Remove attached page">×</button>
           </div>
           <label class="visually-hidden" for="prompt">Question for Cake</label>
@@ -150,6 +151,14 @@
         <button id="page-close" class="icon-button" type="button" title="Close without keeping changes" aria-label="Close">×</button>
       </div>
       <div class="sheet-body">
+        <div class="page-field">
+          <label for="page-mode">Content to send</label>
+          <select id="page-mode">
+            <option value="both">Page + selection</option>
+            <option value="full">Full page</option>
+            <option value="selection">Selection only</option>
+          </select>
+        </div>
         <div class="page-field">
           <label for="page-url">Page URL</label>
           <input id="page-url" type="text" spellcheck="false" autocomplete="off" />
@@ -226,10 +235,12 @@
       </div>
       <div class="sheet-body">
         <div id="captured-list" class="captured-list"></div>
+        <p id="captured-note" class="captured-note" hidden></p>
         <p id="captured-failures" class="captured-failures" hidden></p>
       </div>
       <div class="sheet-actions">
         <button id="captured-remove" class="danger" type="button" hidden>Remove pages</button>
+        <button id="captured-trim" class="quiet" type="button" hidden>Trim to fit</button>
         <span class="sheet-spacer"></span>
         <button id="captured-cancel" class="quiet" type="button">Cancel</button>
         <button id="captured-save" class="primary" type="button">Use pages</button>

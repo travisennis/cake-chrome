@@ -59,10 +59,13 @@ buttons.
 host access and `tabGroups` from the click, lists open tabs grouped by window
 and tab group, and reads only the selected tabs after **Read N pages**. The
 picker disables restricted and discarded tabs with a reason, collapses exact
-duplicate URLs, filters by title or URL, and caps a set at 10 pages. A
-captured-page review shows the text and combined budget before **Use pages**;
-over-budget sets cannot be sent. **Attach page** remains the fast activeTab
-path, and a one-page capture keeps sending the single `page` field.
+duplicate URLs, filters by title or URL, and caps a set at 10 pages. The
+editable preview shows every page, its content mode, and the combined budget.
+Include or exclude pages, edit URL/title/text/selection, reorder, refresh from
+the source tab, or trim the set to fit before **Use pages**; over-budget sets
+cannot be sent. A multi-page chip reopens the editor, adds pages, or removes the
+set. **Attach page** remains the fast activeTab path, and a one-page capture
+keeps sending the single `page` field.
 
 Host errors are reduced to a short message with **Open Settings**, **Retry**,
 **Stop**, or a copyable operator command when one applies. The daemon text stays
@@ -311,7 +314,8 @@ For the desktop-Chrome flow:
    access and opens the side panel; choose **Attach page** in the composer,
    review or edit the URL, title, text, and selection, and choose **Use page**.
    To compare several tabs, choose **Attach pages…**, grant the optional access,
-   select up to 10 tabs, and review the capture before **Use pages**.
+   select up to 10 tabs, and edit, reorder, or trim the capture before
+   **Use pages**.
 6. Ask a question. Use **Stop** to interrupt; close and reopen the panel to test
    reconnect. **Menu → History** lists saved sessions for the selected
    workspace; **View** hydrates one through read-only `cake replay` and shows

@@ -1191,11 +1191,31 @@ button.primary {
   padding: 0.55rem 0.65rem;
 }
 
+.captured-card[data-stale="true"] {
+  border-color: var(--danger);
+}
+
+.captured-card[data-included="false"] {
+  opacity: 0.62;
+}
+
 .captured-head {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 0.5rem;
+}
+
+.captured-heading {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.captured-include {
+  flex: none;
+  margin: 0;
 }
 
 .captured-title {
@@ -1204,6 +1224,63 @@ button.primary {
   font-weight: 650;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.captured-badges {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.25rem;
+}
+
+.captured-badge {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 9px;
+  letter-spacing: 0.02em;
+  padding: 0.05rem 0.35rem;
+  text-transform: uppercase;
+}
+
+.captured-badge[data-state="stale"] {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.captured-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  margin-top: 0.45rem;
+}
+
+.captured-mode {
+  max-width: 12rem;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 10px;
+  padding: 0.2rem 0.3rem;
+}
+
+.captured-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin-top: 0.45rem;
+}
+
+.captured-actions button {
+  font-size: 10px;
+  padding: 0.2rem 0.4rem;
+}
+
+.captured-actions .danger {
+  margin-left: auto;
 }
 
 .captured-domain {
@@ -1246,15 +1323,23 @@ button.primary {
   overflow-wrap: anywhere;
 }
 
+.captured-note {
+  margin-top: 0.65rem;
+  color: var(--muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.captured-note[hidden],
+.captured-failures[hidden] {
+  display: none;
+}
+
 .captured-failures {
   margin-top: 0.65rem;
   color: var(--danger);
   font-size: 11px;
   overflow-wrap: anywhere;
-}
-
-.captured-failures[hidden] {
-  display: none;
 }
 
 .muted {
@@ -1321,6 +1406,7 @@ button.primary {
 }
 
 .page-field input,
+.page-field select,
 .page-field textarea {
   width: 100%;
   border: 1px solid var(--line);
@@ -1332,7 +1418,8 @@ button.primary {
   line-height: 1.4;
 }
 
-.page-field input {
+.page-field input,
+.page-field select {
   height: 2rem;
 }
 

@@ -101,10 +101,12 @@ for (const id of [
   "attach-pages",
   "attachment-label",
   "attachment-chip",
+  "attachment-add",
   "attachment-preview",
   "detach",
   "page-dialog",
   "page-meta",
+  "page-mode",
   "page-url",
   "page-title",
   "page-text",
@@ -131,7 +133,9 @@ for (const id of [
   "captured-dialog",
   "captured-meta",
   "captured-list",
+  "captured-note",
   "captured-failures",
+  "captured-trim",
   "captured-cancel",
   "captured-close",
   "captured-remove",
@@ -236,19 +240,37 @@ assert(
   panel.includes("chrome.tabs.query"),
   "panel.js must list tabs only after the picker click",
 );
-for (const marker of ["startPagesPicker", "readSelectedTabs", "openCapturedDialog"]) {
+for (const marker of ["startPagesPicker", "readSelectedTabs", "openCapturedDialog", "renderCapturedDialog"]) {
   assert(panel.includes(marker), `panel.js must implement ${marker}`);
 }
 assert(
   panel.includes("applyPageEdits"),
   "panel.js must build attachments from the current editor fields",
 );
+assert(
+  panel.includes("pageHasContent"),
+  "panel.js must block content empty for the selected mode",
+);
+for (const marker of ["CONTENT_MODE_BOTH", "CONTENT_MODE_FULL", "CONTENT_MODE_SELECTION"]) {
+  assert(panel.includes(marker), `panel.js must support ${marker}`);
+}
+for (const marker of ["moveCapturedPage", "refreshCapturedPage", "trimCapturedPages", "mergeCapturedPages"]) {
+  assert(panel.includes(marker), `panel.js must implement ${marker}`);
+}
+assert(
+  panel.includes("ui.pageMode.value"),
+  "panel.js must read the content mode when saving",
+);
+assert(
+  panel.includes("ui.attachmentAdd.addEventListener"),
+  "panel.js must wire the add-pages tray action",
+);
 for (const field of ["ui.pageUrl.value", "ui.pageTitle.value", "ui.pageText.value", "ui.pageSelection.value"]) {
   assert(panel.includes(field), `panel.js must read ${field} when saving`);
 }
 assert(
-  panel.includes("!edited.text && !edited.selection"),
-  "panel.js must refuse an empty page attachment",
+  panel.includes("!pageHasContent(edited)"),
+  "panel.js must refuse a page with no content for its mode",
 );
 assert(
   panel.includes("message.pages"),
@@ -381,6 +403,9 @@ for (const marker of [
   ".tab-row",
   ".tabs-progress",
   ".captured-card",
+  ".captured-mode",
+  ".captured-actions",
+  ".captured-note",
   ".captured-failures",
   ".page-field",
   ".sheet",

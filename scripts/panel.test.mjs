@@ -75,7 +75,7 @@ function installDom() {
   return {elements, document};
 }
 
-function installChrome() {
+function installChrome(extraTabs = []) {
   const port = {
     sent: [],
     onMessage: {
@@ -94,6 +94,7 @@ function installChrome() {
   };
   const tabs = [
     {id: 2, windowId: 1, index: 1, title: "Active", url: "https://active.example/article", active: true},
+    ...extraTabs,
   ];
   globalThis.chrome = {
     runtime: {
@@ -118,6 +119,11 @@ function installChrome() {
         if (query?.active) return tabs.filter((tab) => tab.active && tab.windowId === 1);
         return tabs;
       },
+      async get(tabId) {
+        const tab = tabs.find((candidate) => candidate.id === tabId);
+        if (!tab) throw new Error("No tab with id " + tabId);
+        return tab;
+      },
       async create() {},
     },
     tabGroups: {async query() { return []; }},
@@ -129,26 +135,51 @@ function installChrome() {
     scripting: {
       async executeScript({target}) {
         const tab = tabs.find((candidate) => candidate.id === target.tabId);
-        const text = `Page ${tab.id} body`;
+        const text = tab.pageText ?? `Page ${tab.id} body`;
+        const selection = tab.selectionText ?? "selected secret";
         return [{result: {
           url: tab.url,
           title: tab.title,
           text,
-          selection: "selected secret",
+          selection,
           textLength: text.length,
           textBytes: text.length,
           textTruncated: false,
-          selectionLength: 15,
-          selectionBytes: 15,
+          selectionLength: selection.length,
+          selectionBytes: selection.length,
           selectionTruncated: false,
         }}];
       },
     },
   };
-  return {port};
+  return {port, tabs};
 }
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+function findByAction(root, action, index = null) {
+  const stack = [...(root.children || [])];
+  while (stack.length) {
+    const node = stack.shift();
+    if (node.dataset?.action === action && (index === null || node.dataset.index === String(index))) {
+      return node;
+    }
+    stack.push(...(node.children || []));
+  }
+  return null;
+}
+
+function findByTabId(root, tabId) {
+  const stack = [...(root.children || [])];
+  while (stack.length) {
+    const node = stack.shift();
+    if (node.dataset?.tabId === String(tabId) && node.type === "checkbox") {
+      return node;
+    }
+    stack.push(...(node.children || []));
+  }
+  return null;
+}
 
 test("page attachment edits are authoritative in save and send", async () => {
   const {elements} = installDom();
@@ -239,4 +270,168 @@ test("page attachment edits are authoritative in save and send", async () => {
   const secondPrompt = port.sent.findLast((message) => message.type === "prompt");
   assert.ok(secondPrompt?.page, "selection-only page prompt sent");
   assert.deepEqual(secondPrompt.page, {url: "", title: "", text: "", selection: "kept selection"});
+});
+
+test("multi-page preview edits, modes, reorder, and exact payload", async () => {
+  const {elements} = installDom();
+  const {port} = installChrome([
+    {id: 3, windowId: 1, index: 2, title: "Second", url: "https://second.example/article"},
+  ]);
+  const panelURL = new URL("../extension/panel.js?case=029c", import.meta.url).href;
+  await import(panelURL);
+  await flush();
+  await flush();
+  port.emit({v: 1, type: "hello", protocol_version: 1, capabilities: ["pages"], latest_seq: 0});
+  await flush();
+  await flush();
+
+  elements.get("attach-pages").click();
+  await flush();
+  await flush();
+  assert.equal(elements.get("tabs-dialog").open, true);
+  const second = findByTabId(elements.get("tabs-list"), 3);
+  assert.ok(second, "second tab row is present");
+  second.checked = true;
+  elements.get("tabs-list").emit("change", {target: second});
+  elements.get("tabs-read").click();
+  await flush();
+  await flush();
+  await flush();
+  await flush();
+  assert.equal(elements.get("captured-dialog").open, true);
+  assert.equal(elements.get("captured-list").children.length, 2);
+  const firstInclude = findByAction(elements.get("captured-list"), "include", 0);
+  firstInclude.checked = false;
+  firstInclude.emit("change");
+  assert.match(elements.get("captured-meta").textContent, /1 selected/);
+  const reinclude = findByAction(elements.get("captured-list"), "include", 0);
+  reinclude.checked = true;
+  reinclude.emit("change");
+  assert.match(elements.get("captured-meta").textContent, /2 selected/);
+
+  const firstMode = findByAction(elements.get("captured-list"), "mode", 0);
+  assert.ok(firstMode, "first page has a content mode");
+  firstMode.value = "both";
+  firstMode.emit("change");
+  findByAction(elements.get("captured-list"), "edit", 0).click();
+  await flush();
+  assert.equal(elements.get("page-dialog").open, true);
+  const edit = (id, value) => {
+    const field = elements.get(id);
+    field.value = value;
+    field.emit("input");
+  };
+  edit("page-url", "");
+  edit("page-title", "");
+  edit("page-text", "Edited body");
+  edit("page-selection", "Edited selection");
+  elements.get("page-mode").value = "full";
+  elements.get("page-mode").emit("change");
+  assert.equal(elements.get("page-save").disabled, false);
+  elements.get("page-save").click();
+  await flush();
+  assert.equal(elements.get("page-dialog").open, false);
+  assert.equal(elements.get("captured-dialog").open, true);
+  assert.equal(findByAction(elements.get("captured-list"), "mode", 0).value, "full");
+
+  findByAction(elements.get("captured-list"), "down", 0).click();
+  await flush();
+  assert.equal(findByAction(elements.get("captured-list"), "mode", 1).value, "full");
+  elements.get("captured-save").click();
+  await flush();
+  assert.equal(elements.get("captured-dialog").open, false);
+  assert.equal(elements.get("attachment-label").textContent, "Pages");
+  assert.equal(elements.get("attachment-add").hidden, false);
+
+  elements.get("prompt").value = "Compare these pages.";
+  elements.get("send").click();
+  await flush();
+  const prompt = port.sent.findLast((message) => message.type === "prompt");
+  assert.ok(prompt?.pages, "multi-page prompt sent");
+  assert.deepEqual(prompt.pages, [
+    {
+      url: "https://second.example/article",
+      title: "Second",
+      text: "Page 3 body",
+      selection: "selected secret",
+    },
+    {url: "", title: "", text: "Edited body"},
+  ]);
+});
+
+test("multi-page preview blocks an over-budget set and trims it to the exact limit", async () => {
+  const {elements} = installDom();
+  const {port} = installChrome([
+    {id: 3, windowId: 1, index: 2, title: "Three", url: "https://three.example/", pageText: "a".repeat(60000), selectionText: ""},
+    {id: 4, windowId: 1, index: 3, title: "Four", url: "https://four.example/", pageText: "b".repeat(60000), selectionText: ""},
+    {id: 5, windowId: 1, index: 4, title: "Five", url: "https://five.example/", pageText: "c".repeat(60000), selectionText: ""},
+  ]);
+  const panelURL = new URL("../extension/panel.js?case=029c-budget", import.meta.url).href;
+  await import(panelURL);
+  for (let i = 0; i < 3; i += 1) await flush();
+  port.emit({v: 1, type: "hello", protocol_version: 1, capabilities: ["pages"], latest_seq: 0});
+  for (let i = 0; i < 3; i += 1) await flush();
+
+  elements.get("attach-pages").click();
+  for (let i = 0; i < 4; i += 1) await flush();
+  elements.get("tabs-select-all").click();
+  elements.get("tabs-read").click();
+  for (let i = 0; i < 8; i += 1) await flush();
+  assert.equal(elements.get("captured-dialog").open, true);
+  assert.equal(elements.get("captured-list").children.length, 4);
+  assert.match(elements.get("captured-meta").textContent, /over budget/);
+  assert.equal(elements.get("captured-save").disabled, true);
+  assert.equal(elements.get("captured-trim").hidden, false);
+
+  elements.get("captured-trim").click();
+  await flush();
+  assert.match(elements.get("captured-note").textContent, /clipped/);
+  assert.equal(elements.get("captured-save").disabled, false);
+
+  elements.get("captured-save").click();
+  await flush();
+  elements.get("prompt").value = "Compare the trimmed set.";
+  elements.get("send").click();
+  await flush();
+  const prompt = port.sent.findLast((message) => message.type === "prompt");
+  assert.ok(prompt?.pages, "trimmed multi-page prompt sent");
+  assert.equal(prompt.pages.length, 4);
+  assert.equal(prompt.pages.reduce((total, page) => total + page.text.length, 0), 150000);
+  assert.equal(prompt.pages.some((page) => page.text.length > 60000), false);
+});
+
+test("multi-page preview marks a refreshed source stale when its tab moved", async () => {
+  const {elements} = installDom();
+  const {port, tabs} = installChrome([
+    {id: 3, windowId: 1, index: 2, title: "Second", url: "https://second.example/article"},
+  ]);
+  const panelURL = new URL("../extension/panel.js?case=029c-stale", import.meta.url).href;
+  await import(panelURL);
+  for (let i = 0; i < 3; i += 1) await flush();
+  port.emit({v: 1, type: "hello", protocol_version: 1, capabilities: ["pages"], latest_seq: 0});
+  for (let i = 0; i < 3; i += 1) await flush();
+
+  elements.get("attach-pages").click();
+  for (let i = 0; i < 4; i += 1) await flush();
+  const second = findByTabId(elements.get("tabs-list"), 3);
+  second.checked = true;
+  elements.get("tabs-list").emit("change", {target: second});
+  elements.get("tabs-read").click();
+  for (let i = 0; i < 8; i += 1) await flush();
+  assert.equal(elements.get("captured-list").children.length, 2);
+
+  const changed = tabs.find((tab) => tab.id === 3);
+  changed.url = "https://second.example/elsewhere";
+  findByAction(elements.get("captured-list"), "refresh", 1).click();
+  await flush();
+  assert.equal(elements.get("captured-list").children[1].dataset.stale, "true");
+  assert.match(elements.get("captured-list").children[1].children[3].textContent, /navigated away/);
+
+  changed.url = "https://second.example/article";
+  findByAction(elements.get("captured-list"), "refresh", 1).click();
+  await flush();
+  assert.equal(elements.get("captured-list").children[1].dataset.stale, "false");
+  findByAction(elements.get("captured-list"), "remove", 1).click();
+  await flush();
+  assert.equal(elements.get("captured-list").children.length, 1);
 });
