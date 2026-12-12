@@ -8,32 +8,37 @@ import (
 )
 
 const (
-	Version           = 1
-	NativeHost        = "com.travisennis.cake_chrome"
-	ExtensionID       = "cake-chrome"
-	MaxPageText       = 120_000
-	MaxSelection      = 20_000
-	MaxPrompt         = 120_000
-	MaxURL            = 4_096
-	MaxTitle          = 1_024
-	MaxToolOutput     = 64_000
-	MaxWorkspacePath  = 4_096
-	MaxWorkspaceName  = 120
-	MaxApprovalID     = 128
-	MaxApprovalTool   = 128
-	MaxApprovalCall   = 128
-	MaxApprovalInput  = 32_000
-	MaxApprovalReason = 4_000
-	MaxSessionID      = 128
-	MaxSessionTime    = 64
-	MaxSessionPrompt  = 500
-	MaxSessions       = 100
-	MaxSessionText    = 64_000
-	MaxDiagnosticID   = 64
-	MaxDiagnosticText = 2_000
-	ApprovalAllow     = "allow"
-	ApprovalDeny      = "deny"
-	ApprovalTimeout   = "timeout"
+	Version            = 1
+	NativeHost         = "com.travisennis.cake_chrome"
+	ExtensionID        = "cake-chrome"
+	MaxPageText        = 120_000
+	MaxPageTextPerPage = 60_000
+	MaxPageTextTotal   = 150_000
+	MaxSelection       = 20_000
+	MaxSelectionTotal  = 40_000
+	MaxPages           = 10
+	MaxPrompt          = 120_000
+	MaxURL             = 4_096
+	MaxTitle           = 1_024
+	MaxToolOutput      = 64_000
+	MaxWorkspacePath   = 4_096
+	MaxWorkspaceName   = 120
+	MaxApprovalID      = 128
+	MaxApprovalTool    = 128
+	MaxApprovalCall    = 128
+	MaxApprovalInput   = 32_000
+	MaxApprovalReason  = 4_000
+	MaxSessionID       = 128
+	MaxSessionTime     = 64
+	MaxSessionPrompt   = 500
+	MaxSessions        = 100
+	MaxSessionText     = 64_000
+	MaxDiagnosticID    = 64
+	MaxDiagnosticText  = 2_000
+	ApprovalAllow      = "allow"
+	ApprovalDeny       = "deny"
+	ApprovalTimeout    = "timeout"
+	CapabilityPages    = "pages"
 )
 
 const (
@@ -82,6 +87,7 @@ type ClientMessage struct {
 	RequestID  string  `json:"request_id,omitempty"`
 	Prompt     string  `json:"prompt,omitempty"`
 	Page       *Page   `json:"page,omitempty"`
+	Pages      []Page  `json:"pages,omitempty"`
 	Workspace  string  `json:"workspace,omitempty"`
 	SessionID  string  `json:"session_id,omitempty"`
 	TurnID     string  `json:"turn_id,omitempty"`
@@ -97,6 +103,7 @@ type ServerMessage struct {
 	V               int                `json:"v"`
 	Type            string             `json:"type"`
 	ProtocolVersion int                `json:"protocol_version,omitempty"`
+	Capabilities    []string           `json:"capabilities,omitempty"`
 	DaemonVersion   string             `json:"daemon_version,omitempty"`
 	LatestSeq       *uint64            `json:"latest_seq,omitempty"`
 	Seq             uint64             `json:"seq,omitempty"`
@@ -169,6 +176,7 @@ func Hello(daemonVersion string) ServerMessage {
 		V:               Version,
 		Type:            "hello",
 		ProtocolVersion: Version,
+		Capabilities:    []string{CapabilityPages},
 		DaemonVersion:   daemonVersion,
 	}
 }
@@ -319,10 +327,16 @@ func (m ClientMessage) Validate() error {
 			return errors.New("prompt is empty")
 		}
 		if len(m.Prompt) > MaxPrompt {
-			return fmt.Errorf("prompt exceeds %d characters", MaxPrompt)
+			return fmt.Errorf("prompt exceeds %d bytes", MaxPrompt)
 		}
 		if len(m.Workspace) > MaxWorkspacePath {
-			return fmt.Errorf("workspace exceeds %d characters", MaxWorkspacePath)
+			return fmt.Errorf("workspace exceeds %d bytes", MaxWorkspacePath)
+		}
+		if m.Page != nil && m.Pages != nil {
+			return errors.New("prompt accepts page or pages, not both")
+		}
+		if m.Pages != nil {
+			return validatePages(m.Pages)
 		}
 		if m.Page != nil {
 			return m.Page.Validate()
@@ -339,17 +353,49 @@ func (m ClientMessage) Validate() error {
 }
 
 func (p Page) Validate() error {
+	return p.validate(MaxPageText)
+}
+
+func (p Page) validate(maxText int) error {
 	if len(p.URL) > MaxURL {
-		return fmt.Errorf("page url exceeds %d characters", MaxURL)
+		return fmt.Errorf("page url exceeds %d bytes", MaxURL)
 	}
 	if len(p.Title) > MaxTitle {
-		return fmt.Errorf("page title exceeds %d characters", MaxTitle)
+		return fmt.Errorf("page title exceeds %d bytes", MaxTitle)
 	}
-	if len(p.Text) > MaxPageText {
-		return fmt.Errorf("page text exceeds %d characters", MaxPageText)
+	if len(p.Text) > maxText {
+		return fmt.Errorf("page text exceeds %d bytes", maxText)
 	}
 	if len(p.Selection) > MaxSelection {
-		return fmt.Errorf("page selection exceeds %d characters", MaxSelection)
+		return fmt.Errorf("page selection exceeds %d bytes", MaxSelection)
+	}
+	return nil
+}
+
+func validatePages(pages []Page) error {
+	if len(pages) == 0 {
+		return errors.New("pages is empty")
+	}
+	if len(pages) > MaxPages {
+		return fmt.Errorf("pages exceeds %d entries", MaxPages)
+	}
+	textBytes := 0
+	selectionBytes := 0
+	for index, page := range pages {
+		if page.Text == "" && page.Selection == "" {
+			return fmt.Errorf("page %d is empty", index+1)
+		}
+		if err := page.validate(MaxPageTextPerPage); err != nil {
+			return fmt.Errorf("page %d: %w", index+1, err)
+		}
+		textBytes += len(page.Text)
+		selectionBytes += len(page.Selection)
+	}
+	if textBytes > MaxPageTextTotal {
+		return fmt.Errorf("pages text exceeds %d bytes", MaxPageTextTotal)
+	}
+	if selectionBytes > MaxSelectionTotal {
+		return fmt.Errorf("pages selection exceeds %d bytes", MaxSelectionTotal)
 	}
 	return nil
 }

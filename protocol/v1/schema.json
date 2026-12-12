@@ -15,6 +15,17 @@
       },
       "additionalProperties": true
     },
+    "attached_page": {
+      "type": "object",
+      "required": ["url", "title", "text"],
+      "properties": {
+        "url": {"type": "string", "maxLength": 4096},
+        "title": {"type": "string", "maxLength": 1024},
+        "text": {"type": "string", "maxLength": 60000},
+        "selection": {"type": "string", "maxLength": 20000}
+      },
+      "additionalProperties": true
+    },
     "workspace": {
       "type": "object",
       "required": ["path"],
@@ -80,8 +91,15 @@
             "request_id": {"type": "string", "minLength": 1},
             "prompt": {"type": "string", "minLength": 1, "maxLength": 120000},
             "page": {"$ref": "#/$defs/page"},
+            "pages": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 10,
+              "items": {"$ref": "#/$defs/attached_page"}
+            },
             "workspace": {"type": "string", "maxLength": 4096}
           },
+          "not": {"required": ["page", "pages"]},
           "additionalProperties": true
         },
         {
@@ -413,6 +431,11 @@
             "type": {"const": "hello"},
             "protocol_version": {"const": 1},
             "daemon_version": {"type": "string"},
+            "capabilities": {
+              "type": "array",
+              "items": {"type": "string", "minLength": 1},
+              "uniqueItems": true
+            },
             "latest_seq": {"type": "integer", "minimum": 0}
           },
           "additionalProperties": true

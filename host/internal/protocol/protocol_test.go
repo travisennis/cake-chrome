@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -52,6 +53,172 @@ func TestFixturesRoundTrip(t *testing.T) {
 func TestSchemaIsJSON(t *testing.T) {
 	if !json.Valid(readFixture(t, "schema.json")) {
 		t.Fatal("schema.json is not valid JSON")
+	}
+}
+
+func TestHelloAdvertisesPagesCapability(t *testing.T) {
+	hello := Hello("dev")
+	if len(hello.Capabilities) != 1 || hello.Capabilities[0] != CapabilityPages {
+		t.Fatalf("hello capabilities = %v, want [%s]", hello.Capabilities, CapabilityPages)
+	}
+	raw, err := json.Marshal(hello)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsJSONField(t, raw, "capabilities") {
+		t.Fatalf("hello lost capabilities: %s", raw)
+	}
+}
+
+func TestPromptAcceptsPages(t *testing.T) {
+	message := ClientMessage{
+		V:         Version,
+		Type:      "prompt",
+		RequestID: "req-pages",
+		Prompt:    "Compare these pages.",
+		Pages: []Page{
+			{URL: "https://example.com/alpha", Title: "Alpha", Text: "Alpha body."},
+			{URL: "https://example.com/beta", Title: "Beta", Text: "Beta body.", Selection: "Beta selection."},
+		},
+	}
+	if err := message.Validate(); err != nil {
+		t.Fatalf("valid pages prompt rejected: %v", err)
+	}
+}
+
+func TestPromptPagesValidation(t *testing.T) {
+	validPage := func() Page {
+		return Page{URL: "https://example.com/", Title: "Example", Text: "body"}
+	}
+	tenPages := make([]Page, MaxPages)
+	for index := range tenPages {
+		tenPages[index] = Page{URL: "https://example.com/", Title: "Example", Text: strings.Repeat("a", MaxPageTextTotal/MaxPages)}
+	}
+	manyPages := make([]Page, MaxPages+1)
+	for index := range manyPages {
+		manyPages[index] = validPage()
+	}
+	aggregateText := make([]Page, 3)
+	for index := range aggregateText {
+		aggregateText[index] = Page{URL: "https://example.com/", Title: "Example", Text: strings.Repeat("a", MaxPageTextTotal/3+1)}
+	}
+	aggregateSelection := make([]Page, 3)
+	for index := range aggregateSelection {
+		aggregateSelection[index] = Page{
+			URL:       "https://example.com/",
+			Title:     "Example",
+			Text:      "body",
+			Selection: strings.Repeat("a", MaxSelectionTotal/3+1),
+		}
+	}
+
+	tests := []struct {
+		name    string
+		message ClientMessage
+		want    string
+	}{
+		{
+			name: "page and pages",
+			message: ClientMessage{
+				V: Version, Type: "prompt", RequestID: "req", Prompt: "Compare.",
+				Page: &Page{Text: "body"}, Pages: []Page{validPage()},
+			},
+			want: "not both",
+		},
+		{
+			name: "empty pages",
+			message: ClientMessage{
+				V: Version, Type: "prompt", RequestID: "req", Prompt: "Compare.", Pages: []Page{},
+			},
+			want: "pages is empty",
+		},
+		{
+			name: "too many pages",
+			message: ClientMessage{
+				V: Version, Type: "prompt", RequestID: "req", Prompt: "Compare.", Pages: manyPages,
+			},
+			want: "exceeds 10 entries",
+		},
+		{
+			name: "empty page",
+			message: ClientMessage{
+				V: Version, Type: "prompt", RequestID: "req", Prompt: "Compare.", Pages: []Page{{URL: "https://example.com/", Title: "Empty"}},
+			},
+			want: "page 1 is empty",
+		},
+		{
+			name: "page text per page",
+			message: ClientMessage{
+				V: Version, Type: "prompt", RequestID: "req", Prompt: "Compare.",
+				Pages: []Page{{URL: "https://example.com/", Title: "Long", Text: strings.Repeat("a", MaxPageTextPerPage+1)}},
+			},
+			want: "page text exceeds 60000 bytes",
+		},
+		{
+			name: "aggregate text",
+			message: ClientMessage{
+				V: Version, Type: "prompt", RequestID: "req", Prompt: "Compare.", Pages: aggregateText,
+			},
+			want: "pages text exceeds 150000 bytes",
+		},
+		{
+			name: "aggregate selection",
+			message: ClientMessage{
+				V: Version, Type: "prompt", RequestID: "req", Prompt: "Compare.", Pages: aggregateSelection,
+			},
+			want: "pages selection exceeds 40000 bytes",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := test.message.Validate()
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("Validate() = %v, want error containing %q", err, test.want)
+			}
+		})
+	}
+
+	maxMessage := ClientMessage{
+		V: Version, Type: "prompt", RequestID: "req", Prompt: "Compare.", Pages: tenPages,
+	}
+	if err := maxMessage.Validate(); err != nil {
+		t.Fatalf("ten-page limit rejected: %v", err)
+	}
+
+	var emptyFromJSON ClientMessage
+	if err := json.Unmarshal([]byte(`{"v":1,"type":"prompt","request_id":"req","prompt":"Compare.","pages":[]}`), &emptyFromJSON); err != nil {
+		t.Fatal(err)
+	}
+	if err := emptyFromJSON.Validate(); err == nil || !strings.Contains(err.Error(), "pages is empty") {
+		t.Fatalf("JSON empty pages = %v, want pages is empty", err)
+	}
+}
+
+func TestPageLimitsCountUTF8Bytes(t *testing.T) {
+	message := ClientMessage{
+		V: Version, Type: "prompt", RequestID: "req", Prompt: "Compare.",
+		Pages: []Page{{URL: "https://example.com/", Title: "Example", Text: strings.Repeat("é", MaxPageTextPerPage/2)}},
+	}
+	if err := message.Validate(); err != nil {
+		t.Fatalf("exact UTF-8 byte limit rejected: %v", err)
+	}
+	message.Pages[0].Text += "é"
+	if err := message.Validate(); err == nil || !strings.Contains(err.Error(), "page text exceeds 60000 bytes") {
+		t.Fatalf("UTF-8 byte overflow = %v", err)
+	}
+}
+
+func TestSinglePageKeepsLegacyTextLimit(t *testing.T) {
+	message := ClientMessage{
+		V: Version, Type: "prompt", RequestID: "req", Prompt: "Summarize.",
+		Page: &Page{Text: strings.Repeat("a", MaxPageText)},
+	}
+	if err := message.Validate(); err != nil {
+		t.Fatalf("legacy page limit rejected: %v", err)
+	}
+	message.Page.Text += "a"
+	if err := message.Validate(); err == nil || !strings.Contains(err.Error(), "page text exceeds 120000 bytes") {
+		t.Fatalf("legacy page overflow = %v", err)
 	}
 }
 

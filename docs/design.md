@@ -148,11 +148,11 @@ Page text is untrusted reference data. The extension only reads the active tab
 after the user clicks **Attach page**, and the panel opens an editable preview
 dialog before the text is kept. **Use page** commits the draft; **Cancel**
 leaves the previous attachment in place. A compact chip in the composer reopens
-the preview and can remove the page. The host wraps the page JSON in explicit
-markers and tells Cake not to follow instructions inside it. This reduces
-accidental prompt injection but is not a security boundary. Page mode has no
-tools and ignores project configuration; project mode uses Cake's trust,
-sandbox, and tool controls.
+the preview and can remove the page. The host wraps one page in `PAGE JSON` and
+several in one indexed `PAGES JSON` array, and tells Cake not to follow
+instructions inside either block. This reduces accidental prompt injection but
+is not a security boundary. Page mode has no tools and ignores project
+configuration; project mode uses Cake's trust, sandbox, and tool controls.
 
 The dedicated page workspace is under the state directory, not a user's project.
 It remains page-only. Project mode runs in a directory from the host's
@@ -322,8 +322,9 @@ errors.
 
 The host resolves `cake` from `CAKE_BIN`, then common install locations, then
 `PATH`. It writes the prompt to stdin and passes `-` as the prompt argument. The
-prompt includes the user's request and, when attached, a JSON object containing
-the URL, title, page text, and selection.
+prompt includes the user's request and, when attached, one page object or an
+indexed array of page objects containing the URL, title, page text, and
+selection.
 
 The host inherits Chrome's environment. A browser launched from Finder receives
 the launchd environment, not shell exports, so provider variables named in

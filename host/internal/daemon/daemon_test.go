@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -114,6 +115,9 @@ func TestTurnStreamsAndReplays(t *testing.T) {
 	if hello.Type != "hello" || hello.ProtocolVersion != 1 {
 		t.Fatalf("unexpected hello: %+v", hello)
 	}
+	if !slices.Contains(hello.Capabilities, protocol.CapabilityPages) {
+		t.Fatalf("hello lacks the pages capability: %+v", hello)
+	}
 	sendClient(t, conn, protocol.ClientMessage{
 		V:         1,
 		Type:      "prompt",
@@ -190,6 +194,64 @@ func TestTurnStreamsAndReplays(t *testing.T) {
 	}
 	if replayed != int(lastSeq) {
 		t.Fatalf("replay ended at %d, want %d", replayed, lastSeq)
+	}
+	cancel()
+	wait()
+}
+
+func TestMultiPagePromptReachesCake(t *testing.T) {
+	root := t.TempDir()
+	promptFile := filepath.Join(root, "prompt.txt")
+	t.Setenv("CAKE_CHROME_TEST_PROMPT", promptFile)
+	binary := writeCake(t, root, normalCake)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	socket, wait := startDaemon(t, ctx, root, binary)
+
+	conn := dial(t, socket)
+	defer conn.Close()
+	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(uint64(0))})
+	hello := readServer(t, conn)
+	if !slices.Contains(hello.Capabilities, protocol.CapabilityPages) {
+		t.Fatalf("hello lacks the pages capability: %+v", hello)
+	}
+	sendClient(t, conn, protocol.ClientMessage{
+		V:         1,
+		Type:      "prompt",
+		RequestID: "req-pages",
+		Prompt:    "Compare these pages.",
+		Pages: []protocol.Page{
+			{URL: "https://example.com/alpha", Title: "Alpha", Text: "Alpha page text."},
+			{URL: "https://example.com/beta", Title: "Beta", Text: "Beta page text.", Selection: "Beta selection."},
+		},
+	})
+
+	for {
+		message := readServer(t, conn)
+		if message.Type == "error" {
+			t.Fatalf("server error: %+v", message)
+		}
+		if message.Type == "event" && message.Event != nil && message.Event.Type == "turn.completed" {
+			break
+		}
+	}
+
+	prompt, err := os.ReadFile(promptFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"PAGES JSON",
+		"END PAGES JSON",
+		`"index":1`,
+		`"index":2`,
+		"Alpha page text.",
+		"Beta page text.",
+		"Beta selection.",
+	} {
+		if !strings.Contains(string(prompt), want) {
+			t.Fatalf("cake prompt lacks %q:\n%s", want, prompt)
+		}
 	}
 	cancel()
 	wait()

@@ -355,6 +355,10 @@ func (d *Daemon) prompt(client *client, message protocol.ClientMessage) {
 }
 
 func (d *Daemon) runTurn(active *activeTurn, message protocol.ClientMessage, workspace string) {
+	pages := message.Pages
+	if len(pages) == 0 && message.Page != nil {
+		pages = []protocol.Page{*message.Page}
+	}
 	turn, err := cake.Start(d.ctx, cake.Options{
 		Binary:          d.opts.CakeBin,
 		Workspace:       workspace,
@@ -364,7 +368,7 @@ func (d *Daemon) runTurn(active *activeTurn, message protocol.ClientMessage, wor
 		ApprovalToken:   active.approvalToken,
 		ApprovalTimeout: d.opts.ApprovalTimeout,
 		Environment:     active.environment,
-	}, message.Page, message.Prompt)
+	}, pages, message.Prompt)
 	if err != nil {
 		d.finish(active)
 		d.hub.broadcast(protocol.Event{

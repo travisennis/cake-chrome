@@ -29,12 +29,29 @@ sequence is ahead or has fallen out of the retained history.
 {"v":1,"type":"prompt","request_id":"req-1","prompt":"Summarize this.","page":{"url":"https://example.com/","title":"Example","text":"...","selection":"..."}}
 ```
 
-`page` is optional. The extension sends it only after the user explicitly
-clicks **Attach current page** and can edit the preview. `prompt` is required.
-Maximum lengths: URL 4,096; title 1,024; page text 120,000; selection 20,000;
-prompt 120,000 characters; workspace path 4,096; workspace name 120. Approval
-fields: approval id 128; tool name 128; call id 128; tool input 32,000; reason
-4,000.
+```json
+{"v":1,"type":"prompt","request_id":"req-pages","prompt":"Compare these.","pages":[{"url":"https://example.com/alpha","title":"Alpha","text":"..."},{"url":"https://example.com/beta","title":"Beta","text":"...","selection":"..."}]}
+```
+
+`page` and `pages` are optional and mutually exclusive. The extension sends
+either only after the user explicitly attaches a page or pages and can edit the
+preview. `page` is the single-page compatibility field. `pages` carries 1–10
+explicit attachments. The host rejects both fields, an empty `pages` array, a
+page with neither text nor a selection, and any over-limit set with
+`invalid_message`. `prompt` is required.
+
+Limits are UTF-8 bytes. URL 4,096; title 1,024; single `page` text 120,000 and
+selection 20,000; each `pages` entry text 60,000 and selection 20,000; aggregate
+`pages` text 150,000 and selection 40,000; prompt 120,000; workspace path
+4,096; workspace name 120. Approval fields: approval id 128; tool name 128;
+call id 128; tool input 32,000; reason 4,000. The JSON schema records the
+per-field maxima; the host enforces them as bytes and also enforces the
+aggregate limits.
+
+The host wraps a single `page` in `PAGE JSON`. For `pages`, it emits one
+`PAGES JSON` array with a prompt-only, 1-based `index` added to each page, and
+tells Cake that the block is untrusted reference data. The wire `Page` shape is
+unchanged.
 
 `workspace` is optional and names an absolute path from the host's allowlist.
 When present the host runs a project-mode turn in that directory with Cake's
@@ -123,11 +140,14 @@ token is rejected. Extension clients cannot use this message.
 ## Host to extension
 
 ```json
-{"v":1,"type":"hello","protocol_version":1,"daemon_version":"0.1.0","latest_seq":42}
+{"v":1,"type":"hello","protocol_version":1,"daemon_version":"0.1.0","capabilities":["pages"],"latest_seq":42}
 ```
 
 `latest_seq` is the newest event sequence at attach time. Events with sequence
 numbers greater than the extension's `last_seq` follow, then live events.
+`capabilities` is optional. This host advertises `pages`; an extension must
+treat a missing list or a missing `pages` entry as unsupported and keep the
+single-page path. Unknown capabilities are ignored.
 
 ```json
 {"v":1,"type":"workspaces","request_id":"ws-1","workspaces":[{"path":"/Users/example/Projects/cake","name":"cake"}]}
