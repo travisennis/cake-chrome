@@ -103,6 +103,7 @@ for (const id of [
   "attachment-chip",
   "attachment-add",
   "attachment-preview",
+  "attachment-note",
   "detach",
   "page-dialog",
   "page-meta",
@@ -313,6 +314,17 @@ assert(
   !panel.includes("chrome.storage.session.set({lastSeq})"),
   "panel.js must not persist the transient rendered cursor in session storage",
 );
+assert(
+  panel.includes("chrome.storage.session.set") && panel.includes("ATTACHMENT_DRAFT_KEY"),
+  "panel.js must persist the committed attachment set in session storage",
+);
+assert(
+  !/chrome\.storage\.local\.set\([^)]*attachment/i.test(panel),
+  "panel.js must not persist page attachments in local storage",
+);
+for (const marker of ["persistAttachments", "loadAttachmentDraft", "clearAttachmentsForScopeChange"]) {
+  assert(panel.includes(marker), `panel.js must implement ${marker}`);
+}
 for (const marker of [
   "viewStartSeq",
   "viewMode",
@@ -399,6 +411,7 @@ for (const marker of [
   ".jump-latest",
   ".compose-dock",
   ".attachment-chip",
+  ".attachment-note",
   ".tabs-dialog",
   ".tab-row",
   ".tabs-progress",

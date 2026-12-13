@@ -931,6 +931,18 @@ button.primary {
   display: none;
 }
 
+.attachment-note {
+  margin: 0 0 0.45rem;
+  border-left: 2px solid var(--accent);
+  padding-left: 0.5rem;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.attachment-note[hidden] {
+  display: none;
+}
+
 .attachment-main {
   display: flex;
   flex: 1;

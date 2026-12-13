@@ -183,8 +183,19 @@ fills pages in list order, clips the last page, and reports what was removed.
 Only the included, ordered, edited pages are sent, and tab/window/group IDs
 never leave the panel. A multi-page chip in
 the composer reopens the editor, adds more pages, or removes the whole set; one
-page keeps the existing single-page chip and `page` field. The batch stays in
-panel memory and is not written to host history or storage.
+page keeps the existing single-page chip and `page` field. The committed set
+stays in panel memory and is mirrored in `chrome.storage.session` so closing and
+reopening the panel within a browser session keeps it. Page text is never
+written to `chrome.storage.local` or host history; a browser restart clears the
+session draft.
+
+The committed set survives **New session**. Changing the selected workspace or
+the page/project mode clears it and shows a visible notice, so page text is
+never silently carried into a different authority context. A draft restored
+from session storage is used only when its saved workspace matches the current
+selection; a mismatch is discarded. Project mode can attach a new set only
+after the user explicitly captures it in that mode. This is the #014 lifetime
+rule.
 
 The dedicated page workspace is under the state directory, not a user's project.
 It remains page-only. Project mode runs in a directory from the host's
@@ -265,9 +276,11 @@ sends; a later prompt requires **New session**, which starts a new Cake session.
 The terminal command is the way to continue the selected session.
 
 The panel keeps three view states: `compose`, `live`, and `history`. **New
-session**, a workspace change, and starting a saved-session view set
-`viewStartSeq` to the latest rendered sequence, clear the transcript and
-turn/replay state, and leave the workspace and attached page in place. `viewStartSeq` is stored in `chrome.storage.local`;
+session** and starting a saved-session view set `viewStartSeq` to the latest
+rendered sequence, clear the transcript and turn/replay state, and leave the
+workspace and attachment set in place. A workspace or page/project mode change
+also resets the view and clears the attachment set with a visible notice;
+**New session** does not. `viewStartSeq` is stored in `chrome.storage.local`;
 `lastSeq` remains in memory for reconnects. A fresh panel sends `viewStartSeq` in
 `hello`, so it rebuilds only the current view; after the first hello it
 reconnects with `lastSeq`. A host `reset` moves both cursors to `oldest_seq - 1`.

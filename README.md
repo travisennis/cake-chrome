@@ -49,7 +49,10 @@ calls a model; the read-only history banner offers the
 `cd ... && cake --resume <uuid>` command for continuing in a terminal. Page-only
 sessions live in the host's private page workspace. **New session** in the panel
 header clears the current view without changing the workspace or the attached
-pages. The transcript follows streaming output only while you are near the
+pages. Changing the workspace or page/project mode clears the attachment set
+with a notice; the committed set is mirrored only in memory-only session
+storage, never local storage or host history. The transcript follows streaming
+output only while you are near the
 bottom; scroll up to read and it stays put, with **Jump to latest** to return.
 Pending approvals sit in a tray above the composer and stay visible while the
 transcript scrolls. Assistant code blocks and resume commands have copy
@@ -320,7 +323,8 @@ For the desktop-Chrome flow:
    reconnect. **Menu → History** lists saved sessions for the selected
    workspace; **View** hydrates one through read-only `cake replay` and shows
    the command to continue it in the terminal. **New session** clears the view
-   and keeps the workspace and attached page.
+   and keeps the workspace and attached page. Changing the workspace or
+   page/project mode clears the attached set with a notice.
 7. For project mode, run `cake-chrome-host approval install` and add a workspace
    with the host CLI. Open **Menu → Workspaces**, refresh, then choose the
    project in the panel's **Workspace** selector. Project mode uses Cake's

@@ -1,5 +1,6 @@
 import {renderMarkdown} from "./markdown.js";
 import {
+  ATTACHMENT_DRAFT_KEY,
   CONTENT_MODE_BOTH,
   CONTENT_MODE_FULL,
   CONTENT_MODE_SELECTION,
@@ -13,6 +14,7 @@ import {
   SELECTION_BYTES,
   TAB_GROUP_NONE,
   applyPageEdits,
+  attachmentDraft,
   capturedPage,
   dedupeTabs,
   extractPage,
@@ -23,6 +25,7 @@ import {
   pageBudget,
   pageContent,
   pageHasContent,
+  restoreAttachmentDraft,
   selectEligibleTabs,
   tabEligibility,
   tabSections,
@@ -107,6 +110,7 @@ const ui = {
   attachmentLabel: document.getElementById("attachment-label"),
   attachmentTitle: document.getElementById("attachment-title"),
   attachmentPreview: document.getElementById("attachment-preview"),
+  attachmentNote: document.getElementById("attachment-note"),
   pageDialog: document.getElementById("page-dialog"),
   pageMeta: document.getElementById("page-meta"),
   pageMode: document.getElementById("page-mode"),
@@ -181,6 +185,7 @@ let replaySession = "";
 let replayResumeCommand = "";
 let attachedPage = null;
 let attachedPages = [];
+let attachmentPersist = Promise.resolve();
 let pageDraft = null;
 let pageDraftIsNew = false;
 let pageEditIndex = null;
@@ -537,6 +542,7 @@ function renderWorkspaces() {
       clearError: false,
       transition: workspaceSwitchView({lastSeq, workspace: selectedWorkspace}),
     });
+    clearAttachmentsForScopeChange();
   }
   if (ui.historyDialog.open) {
     requestSessions();
@@ -601,6 +607,7 @@ function setViewMode(next) {
 
 function beginNewView({focus = true, clearError: clear = true, transition = null} = {}) {
   clearApprovals();
+  clearAttachmentNotice();
   if (clear) {
     clearError();
   }
@@ -1957,6 +1964,8 @@ function savePageDraft() {
   }
   attachedPage = edited;
   attachedPages = [];
+  persistAttachments();
+  clearAttachmentNotice();
   renderPage();
   ui.attachmentPreview.focus({preventScroll: true});
 }
@@ -1991,6 +2000,8 @@ function removeAttachedPage() {
   pageDraft = null;
   pageDraftIsNew = false;
   ui.pageDialog.close();
+  persistAttachments();
+  clearAttachmentNotice();
   renderPage();
   ui.attach.focus({preventScroll: true});
 }
@@ -2041,10 +2052,101 @@ function renderPage() {
   updateAttachControls();
 }
 
+function setAttachmentNotice(text) {
+  const value = String(text || "").trim();
+  ui.attachmentNote.textContent = value;
+  ui.attachmentNote.hidden = !value;
+  if (value) {
+    announce(value);
+  }
+}
+
+function clearAttachmentNotice() {
+  ui.attachmentNote.textContent = "";
+  ui.attachmentNote.hidden = true;
+}
+
+function persistAttachments() {
+  const pages = activePages().map((page) => ({...page}));
+  const draft = pages.length
+    ? attachmentDraft({workspace: selectedWorkspace, pages})
+    : null;
+  attachmentPersist = attachmentPersist
+    .then(() => {
+      if (!draft) {
+        return chrome.storage.session.remove(ATTACHMENT_DRAFT_KEY);
+      }
+      return chrome.storage.session.set({[ATTACHMENT_DRAFT_KEY]: draft});
+    })
+    .catch(() => {});
+  return attachmentPersist;
+}
+
+async function loadAttachmentDraft() {
+  let stored;
+  try {
+    stored = await chrome.storage.session.get(ATTACHMENT_DRAFT_KEY);
+  } catch {
+    return;
+  }
+  const draft = stored?.[ATTACHMENT_DRAFT_KEY];
+  const result = restoreAttachmentDraft(draft, {workspace: selectedWorkspace});
+  if (result.pages.length) {
+    attachedPage = result.pages.length === 1 ? {...result.pages[0]} : null;
+    attachedPages = result.pages.length > 1 ? result.pages : [];
+    renderPage();
+    return;
+  }
+  if (draft && result.hadPages && result.reason === "scope") {
+    setAttachmentNotice(
+      "Attachments cleared because the panel reopened in a different workspace or mode.",
+    );
+  }
+  if (draft) {
+    try {
+      await chrome.storage.session.remove(ATTACHMENT_DRAFT_KEY);
+    } catch {
+      // A missing session store only means the draft cannot be restored.
+    }
+  }
+}
+
+function clearAttachmentsForScopeChange() {
+  const hadPages = activePages().length > 0;
+  attachedPage = null;
+  attachedPages = [];
+  pageDraft = null;
+  pageDraftIsNew = false;
+  pageEditIndex = null;
+  capturedBatch = [];
+  capturedReadFailures = [];
+  capturedNote = "";
+  capturedExisting = false;
+  pickerAppend = false;
+  if (ui.pageDialog.open) {
+    ui.pageDialog.close();
+  }
+  if (ui.capturedDialog.open) {
+    ui.capturedDialog.close();
+  }
+  if (ui.tabsDialog.open) {
+    ui.tabsDialog.close();
+  }
+  persistAttachments();
+  renderPage();
+  if (hadPages) {
+    setAttachmentNotice(
+      "Attachments cleared because the workspace or mode changed. Attach again in the new mode.",
+    );
+  }
+}
+
 function detachPage() {
   attachedPage = null;
   attachedPages = [];
+  persistAttachments();
   renderPage();
+  clearAttachmentNotice();
 }
 
 function startPagesPicker({append = false} = {}) {
@@ -2915,6 +3017,8 @@ function commitCapturedPages(pages) {
     attachedPage = null;
     attachedPages = pages.map((page) => ({...page}));
   }
+  persistAttachments();
+  clearAttachmentNotice();
   renderPage();
   announce(pages.length === 1 ? "Page attached." : `${pages.length} pages attached.`);
 }
@@ -2955,6 +3059,8 @@ function removeCapturedPages() {
   attachedPage = null;
   attachedPages = [];
   ui.capturedDialog.close();
+  persistAttachments();
+  clearAttachmentNotice();
   renderPage();
   ui.attach.focus({preventScroll: true});
 }
@@ -3072,6 +3178,7 @@ ui.workspace.addEventListener("change", () => {
   beginNewView({
     transition: workspaceSwitchView({lastSeq, workspace: selectedWorkspace}),
   });
+  clearAttachmentsForScopeChange();
   resetSessions();
   announce("Workspace changed.");
   if (ui.historyDialog.open) {
@@ -3248,6 +3355,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 async function init() {
   await Promise.all([loadViewStartSeq(), loadWorkspaceSelection()]);
+  await loadAttachmentDraft();
   ui.pageMode.value = CONTENT_MODE_BOTH;
   ui.pageUrl.maxLength = MAX_PAGE_URL;
   ui.pageTitle.maxLength = MAX_PAGE_TITLE;

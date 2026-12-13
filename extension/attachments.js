@@ -12,6 +12,8 @@ export const TAB_GROUP_NONE = -1;
 export const CONTENT_MODE_BOTH = "both";
 export const CONTENT_MODE_FULL = "full";
 export const CONTENT_MODE_SELECTION = "selection";
+export const ATTACHMENT_DRAFT_KEY = "attachmentDraft";
+export const ATTACHMENT_DRAFT_VERSION = 1;
 
 export function extractPage(maxTextBytes = 60000, maxSelectionBytes = 20000) {
   const truncate = (value, maxBytes) => {
@@ -489,6 +491,48 @@ export function trimPagesToBudget(pages, {
     nextPages.push(next);
   }
   return {pages: nextPages, clipped, budget: pageBudget(nextPages)};
+}
+
+// The committed set is mirrored in chrome.storage.session so a panel reopen
+// keeps a carefully edited set. The workspace is the authority scope: a draft
+// saved for page mode or another project must not be restored in a new mode.
+export function attachmentDraft({workspace = "", pages = []} = {}) {
+  const list = (Array.isArray(pages) ? pages : [])
+    .filter((page) => page && typeof page === "object")
+    .slice(0, MAX_PAGES)
+    .map((page) => ({...page}));
+  return {
+    version: ATTACHMENT_DRAFT_VERSION,
+    workspace: String(workspace || ""),
+    pages: list,
+  };
+}
+
+export function restoreAttachmentDraft(value, {workspace = ""} = {}) {
+  const stored = value && typeof value === "object" ? value : null;
+  const hadPages = Array.isArray(stored?.pages) && stored.pages.length > 0;
+  if (!stored || stored.version !== ATTACHMENT_DRAFT_VERSION) {
+    return {pages: [], reason: "invalid", hadPages};
+  }
+  if (String(stored.workspace || "") !== String(workspace || "")) {
+    return {pages: [], reason: "scope", hadPages};
+  }
+  const pages = [];
+  for (const raw of (Array.isArray(stored.pages) ? stored.pages : []).slice(0, MAX_PAGES)) {
+    if (!raw || typeof raw !== "object") {
+      continue;
+    }
+    const page = applyPageEdits(raw, {}, {
+      maxUrlBytes: PAGE_URL_BYTES,
+      maxTitleBytes: PAGE_TITLE_BYTES,
+      maxTextBytes: PAGE_TEXT_BYTES,
+      maxSelectionBytes: SELECTION_BYTES,
+    });
+    if (pageHasContent(page)) {
+      pages.push(page);
+    }
+  }
+  return {pages, reason: pages.length ? "" : "empty", hadPages};
 }
 
 function truncatePageText(value, maxBytes) {

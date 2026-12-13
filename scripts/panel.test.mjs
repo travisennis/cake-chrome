@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import {ATTACHMENT_DRAFT_KEY} from "../extension/attachments.js";
+
 function element(tag = "div") {
   return {
     tagName: String(tag).toUpperCase(),
@@ -75,7 +77,31 @@ function installDom() {
   return {elements, document};
 }
 
-function installChrome(extraTabs = []) {
+function storageGet(state, key) {
+  if (typeof key === "string") {
+    return Object.prototype.hasOwnProperty.call(state, key) ? {[key]: state[key]} : {};
+  }
+  if (Array.isArray(key)) {
+    return Object.fromEntries(key.filter((name) => Object.prototype.hasOwnProperty.call(state, name)).map((name) => [name, state[name]]));
+  }
+  if (key && typeof key === "object") {
+    return Object.fromEntries(Object.entries(key).map(([name, fallback]) => [
+      name,
+      Object.prototype.hasOwnProperty.call(state, name) ? state[name] : fallback,
+    ]));
+  }
+  return {...state};
+}
+
+function storageRemove(state, key) {
+  for (const name of Array.isArray(key) ? key : [key]) {
+    delete state[name];
+  }
+}
+
+function installChrome(extraTabs = [], {local = {}, session = {}} = {}) {
+  const localState = {...local};
+  const sessionState = {...session};
   const port = {
     sent: [],
     onMessage: {
@@ -104,14 +130,15 @@ function installChrome(extraTabs = []) {
     },
     storage: {
       local: {
-        async get(key) {
-          if (key === "workspace") return {workspace: ""};
-          return {};
-        },
-        async set() {},
-        async remove() {},
+        async get(key) { return storageGet(localState, key); },
+        async set(values) { Object.assign(localState, values); },
+        async remove(key) { storageRemove(localState, key); },
       },
-      session: {async get() { return {}; }, async remove() {}},
+      session: {
+        async get(key) { return storageGet(sessionState, key); },
+        async set(values) { Object.assign(sessionState, values); },
+        async remove(key) { storageRemove(sessionState, key); },
+      },
       onChanged: {addListener() {}},
     },
     tabs: {
@@ -152,7 +179,7 @@ function installChrome(extraTabs = []) {
       },
     },
   };
-  return {port, tabs};
+  return {port, tabs, localState, sessionState};
 }
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -183,7 +210,7 @@ function findByTabId(root, tabId) {
 
 test("page attachment edits are authoritative in save and send", async () => {
   const {elements} = installDom();
-  const {port} = installChrome();
+  const {port, sessionState} = installChrome();
   const panelURL = new URL("../extension/panel.js?case=005", import.meta.url).href;
   await import(panelURL);
   await flush();
@@ -215,6 +242,7 @@ test("page attachment edits are authoritative in save and send", async () => {
   elements.get("page-save").click();
   await flush();
   assert.equal(elements.get("page-dialog").open, false);
+  assert.equal(sessionState[ATTACHMENT_DRAFT_KEY]?.pages[0]?.text, "Redacted body");
 
   elements.get("prompt").value = "Summarize this page.";
   elements.get("send").click();
@@ -263,6 +291,7 @@ test("page attachment edits are authoritative in save and send", async () => {
   elements.get("page-save").click();
   await flush();
   assert.equal(elements.get("page-dialog").open, false);
+  assert.equal(sessionState[ATTACHMENT_DRAFT_KEY]?.pages[0]?.selection, "kept selection");
 
   elements.get("prompt").value = "Use the selection.";
   elements.get("send").click();
@@ -274,7 +303,7 @@ test("page attachment edits are authoritative in save and send", async () => {
 
 test("multi-page preview edits, modes, reorder, and exact payload", async () => {
   const {elements} = installDom();
-  const {port} = installChrome([
+  const {port, sessionState} = installChrome([
     {id: 3, windowId: 1, index: 2, title: "Second", url: "https://second.example/article"},
   ]);
   const panelURL = new URL("../extension/panel.js?case=029c", import.meta.url).href;
@@ -342,6 +371,7 @@ test("multi-page preview edits, modes, reorder, and exact payload", async () => 
   assert.equal(elements.get("captured-dialog").open, false);
   assert.equal(elements.get("attachment-label").textContent, "Pages");
   assert.equal(elements.get("attachment-add").hidden, false);
+  assert.equal(sessionState[ATTACHMENT_DRAFT_KEY]?.pages.length, 2);
 
   elements.get("prompt").value = "Compare these pages.";
   elements.get("send").click();
@@ -398,6 +428,79 @@ test("multi-page preview blocks an over-budget set and trims it to the exact lim
   assert.equal(prompt.pages.length, 4);
   assert.equal(prompt.pages.reduce((total, page) => total + page.text.length, 0), 150000);
   assert.equal(prompt.pages.some((page) => page.text.length > 60000), false);
+});
+
+test("session attachment clears on a workspace change but survives New session", async () => {
+  const {elements} = installDom();
+  const page = {
+    id: "1:2",
+    url: "https://active.example/article",
+    title: "Restored",
+    text: "Restored body",
+    selection: "",
+    contentMode: "full",
+    capturedAt: 1234,
+  };
+  const {port, localState, sessionState} = installChrome([], {
+    local: {workspace: "", viewStartSeq: 0},
+    session: {
+      [ATTACHMENT_DRAFT_KEY]: {version: 1, workspace: "", pages: [page]},
+    },
+  });
+  const panelURL = new URL("../extension/panel.js?case=029d-lifecycle", import.meta.url).href;
+  await import(panelURL);
+  for (let i = 0; i < 4; i += 1) await flush();
+
+  assert.equal(elements.get("attachment-chip").hidden, false);
+  assert.equal(elements.get("attachment-title").textContent, "Restored");
+  assert.equal(JSON.stringify(localState).includes("Restored body"), false);
+  assert.equal(sessionState[ATTACHMENT_DRAFT_KEY].pages[0].text, "Restored body");
+
+  elements.get("new-session").click();
+  await flush();
+  assert.equal(elements.get("attachment-chip").hidden, false);
+  assert.equal(sessionState[ATTACHMENT_DRAFT_KEY].pages[0].text, "Restored body");
+
+  port.emit({v: 1, type: "hello", protocol_version: 1, capabilities: ["pages"], latest_seq: 0});
+  await flush();
+  port.emit({
+    v: 1,
+    type: "workspaces",
+    workspaces: [{path: "/tmp/project", name: "Project"}],
+  });
+  await flush();
+
+  elements.get("workspace").value = "/tmp/project";
+  elements.get("workspace").emit("change");
+  for (let i = 0; i < 3; i += 1) await flush();
+
+  assert.equal(elements.get("attachment-chip").hidden, true);
+  assert.equal(elements.get("attachment-note").hidden, false);
+  assert.match(elements.get("attachment-note").textContent, /cleared/i);
+  assert.equal(sessionState[ATTACHMENT_DRAFT_KEY], undefined);
+  assert.equal(JSON.stringify(localState).includes("Restored body"), false);
+});
+
+test("a session attachment from another mode is discarded on reopen", async () => {
+  const {elements} = installDom();
+  const {sessionState} = installChrome([], {
+    local: {workspace: "/tmp/project", viewStartSeq: 0},
+    session: {
+      [ATTACHMENT_DRAFT_KEY]: {
+        version: 1,
+        workspace: "",
+        pages: [{url: "https://active.example/", title: "Wrong mode", text: "Secret body"}],
+      },
+    },
+  });
+  const panelURL = new URL("../extension/panel.js?case=029d-scope", import.meta.url).href;
+  await import(panelURL);
+  for (let i = 0; i < 4; i += 1) await flush();
+
+  assert.equal(elements.get("attachment-chip").hidden, true);
+  assert.equal(elements.get("attachment-note").hidden, false);
+  assert.match(elements.get("attachment-note").textContent, /different workspace or mode/i);
+  assert.equal(sessionState[ATTACHMENT_DRAFT_KEY], undefined);
 });
 
 test("multi-page preview marks a refreshed source stale when its tab moved", async () => {

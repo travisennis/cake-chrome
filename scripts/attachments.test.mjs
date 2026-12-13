@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  ATTACHMENT_DRAFT_VERSION,
   MAX_PAGES,
   MAX_SELECTION_TOTAL,
   MAX_TEXT_TOTAL,
@@ -10,6 +11,7 @@ import {
   PAGE_URL_BYTES,
   SELECTION_BYTES,
   applyPageEdits,
+  attachmentDraft,
   capturedPage,
   dedupeTabs,
   extractPage,
@@ -18,6 +20,7 @@ import {
   pageBudget,
   pageContent,
   pageHasContent,
+  restoreAttachmentDraft,
   selectEligibleTabs,
   trimPagesToBudget,
   tabEligibility,
@@ -539,6 +542,54 @@ test("capturedPage bounds transmitted URL and title but keeps the source URL", (
     title: longTitle.slice(0, PAGE_TITLE_BYTES),
     text: "Body",
   });
+});
+
+test("session attachment drafts are workspace-scoped and memory-only shaped", () => {
+  const draft = attachmentDraft({
+    workspace: "/tmp/project",
+    pages: [
+      {id: "1:2", url: "https://example.com/", title: "Example", text: "Body", selection: "", contentMode: "full"},
+      {id: "1:3", url: "https://example.com/two", title: "Two", text: "", selection: "Selected", contentMode: "selection"},
+      {id: "1:4", url: "https://example.com/empty", title: "Empty", text: "", selection: ""},
+    ],
+  });
+  assert.equal(draft.version, ATTACHMENT_DRAFT_VERSION);
+  assert.equal(draft.workspace, "/tmp/project");
+  assert.equal(draft.pages.length, 3);
+
+  const restored = restoreAttachmentDraft(draft, {workspace: "/tmp/project"});
+  assert.equal(restored.reason, "");
+  assert.equal(restored.hadPages, true);
+  assert.equal(restored.pages.length, 2);
+  assert.deepEqual(restored.pages.map((page) => page.text), ["Body", ""]);
+  assert.equal(restored.pages[1].selection, "Selected");
+
+  const mismatch = restoreAttachmentDraft(draft, {workspace: ""});
+  assert.equal(mismatch.reason, "scope");
+  assert.equal(mismatch.hadPages, true);
+  assert.deepEqual(mismatch.pages, []);
+
+  assert.deepEqual(
+    restoreAttachmentDraft({...draft, version: 99}, {workspace: "/tmp/project"}).pages,
+    [],
+  );
+});
+
+test("restored session drafts drop invalid pages and cap the list", () => {
+  const pages = Array.from({length: MAX_PAGES + 2}, (_, index) => ({
+    id: `page-${index}`,
+    url: `https://example.com/${index}`,
+    title: `Page ${index}`,
+    text: `Body ${index}`,
+  }));
+  pages.push({id: "empty", url: "https://example.com/empty", text: "", selection: ""});
+  const restored = restoreAttachmentDraft(
+    {version: ATTACHMENT_DRAFT_VERSION, workspace: "", pages},
+    {workspace: ""},
+  );
+  assert.equal(restored.pages.length, MAX_PAGES);
+  assert.equal(restored.pages.at(-1).text, `Body ${MAX_PAGES - 1}`);
+  assert.equal(restored.pages.some((page) => page.id === "empty"), false);
 });
 
 test("pageBudget uses transmitted bytes and aggregate limits", () => {
