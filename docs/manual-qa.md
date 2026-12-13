@@ -96,6 +96,36 @@ want the checks to touch the desktop installation.
 
 Recorded runs describe the UI and extension version at the time of the run.
 
+### 2026-12-13 — macOS desktop Chrome attachment lifetime
+
+| Field | Value |
+| --- | --- |
+| OS | macOS 27.2.1 (arm64) |
+| Browser | Google Chrome 159.0.8154.58 |
+| Host | `/Users/travisennis/Projects/cake/cake-chrome/dist/cake-chrome-host` (`dev`) |
+| Extension | `gaddbngefogempjehahjimdphmedijnb` |
+| Mode | Desktop Chrome stable, disposable profile/state/config, LaunchServices helper, deterministic fake Cake |
+
+The run used the real extension, host, native manifest, and desktop Chrome. The
+extension was loaded through the DevTools `Extensions.loadUnpacked` development
+path in a disposable profile. The fixture page was titled `Cake Chrome Row28`;
+the page text was edited to add a unique marker before **Use page**. A
+deterministic fake Cake received one page turn, so no model quota was spent.
+
+| Check | Result | Detail |
+| --- | --- | --- |
+| Initial attach and edit | Pass | Page-only mode attached the fixture, appended a marker to the page text, and **Use page** showed the chip. The session draft carried workspace `""` and the edited marker. |
+| New session retention | Pass | **New session** cleared the transcript to the page-only empty state; the chip stayed visible, and the preview still contained the edited marker and draft. |
+| Persistence boundary | Pass | The fake Cake prompt contained the `PAGE JSON` block and edited marker. `history.jsonl` contained the turn events and fake answer but no page marker; `chrome.storage.local` contained the workspace selection but no page marker. |
+| Panel reopen | Pass | Closing and reopening the same page-mode panel restored the chip and edited page text from `chrome.storage.session`. |
+| Workspace and mode switch | Pass | Selecting the allowed project cleared the chip immediately, showed **Attachments cleared because the workspace or mode changed. Attach again in the new mode.**, and removed the session draft. Returning to **Page only** kept the chip hidden and did not restore a draft. |
+| Cross-workspace draft | Pass | A page-mode draft reopened with the saved workspace set to the project showed **Attachments cleared because the panel reopened in a different workspace or mode.**, hid the chip, and removed the draft. |
+| Browser restart | Pass | A same-profile desktop Chrome restart left `chrome.storage.session` empty: no chip, no draft, no page marker in `chrome.storage.local`, and no page marker in host history. |
+
+9 checks, 0 failures. Results: `.smoke/row28/result.json`. This is the desktop
+Chrome stable row 28 run; the extension was loaded through the development
+DevTools path rather than a manual **Load unpacked** click-through.
+
 ### 2026-12-11 — macOS panel shell, options page, and history drawer
 
 | Field | Value |
@@ -354,4 +384,5 @@ missing/restored, and the shell-only and missing credential states); no desktop
 Chrome run was recorded for that row. Rows 25-27 have automated Chrome for
 Testing coverage for scrolling, copy actions, error mapping, layout, focus
 restoration, and the non-live transcript; no manual screen-reader pass or
-desktop-browser run was recorded for those rows.
+desktop-browser run was recorded for those rows. Row 28 now has a desktop
+Chrome stable run above.
