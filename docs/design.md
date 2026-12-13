@@ -175,12 +175,13 @@ After capture, an editable preview lists one card per page. Each card can be
 included or excluded, switch content mode, open the same URL/title/text/selection
 editor, move up or down, be removed, or be refreshed from its source tab. Refresh
 is explicit and succeeds only while the tab still exists at the captured source
-URL; otherwise the card is marked stale with a reason and keeps the snapshot
-until the user removes it. The preview measures the exact transmitted UTF-8
-text and selection bytes against the combined budget. An empty or over-budget
-set cannot be used; **Trim to fit** fills pages in list order, clips the last
-page, and reports what was removed. Only the included, ordered, edited pages
-are sent, and tab/window/group IDs never leave the panel. A multi-page chip in
+URL; otherwise the card is marked stale with a reason and keeps the snapshot.
+A later refresh from the matching URL clears the stale mark. The preview
+measures the exact transmitted UTF-8 text and selection bytes against the
+combined budget. An empty or over-budget set cannot be used; **Trim to fit**
+fills pages in list order, clips the last page, and reports what was removed.
+Only the included, ordered, edited pages are sent, and tab/window/group IDs
+never leave the panel. A multi-page chip in
 the composer reopens the editor, adds more pages, or removes the whole set; one
 page keeps the existing single-page chip and `page` field. The batch stays in
 panel memory and is not written to host history or storage.

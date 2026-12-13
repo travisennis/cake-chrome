@@ -6,6 +6,8 @@ import {
   MAX_SELECTION_TOTAL,
   MAX_TEXT_TOTAL,
   PAGE_TEXT_BYTES,
+  PAGE_TITLE_BYTES,
+  PAGE_URL_BYTES,
   SELECTION_BYTES,
   applyPageEdits,
   capturedPage,
@@ -517,6 +519,25 @@ test("capturedPage keeps source metadata for the preview only", () => {
     title: "Final",
     text: "Body",
     selection: "Selected",
+  });
+});
+
+test("capturedPage bounds transmitted URL and title but keeps the source URL", () => {
+  const sourceUrl = `https://example.com/${"a".repeat(PAGE_URL_BYTES)}`;
+  const longTitle = "t".repeat(PAGE_TITLE_BYTES + 10);
+  const page = capturedPage(
+    {id: 7, windowId: 3, url: sourceUrl, title: longTitle},
+    {url: sourceUrl, title: longTitle, text: "Body"},
+    1234,
+  );
+  assert.equal(page.sourceUrl, sourceUrl);
+  assert.equal(page.url, sourceUrl.slice(0, PAGE_URL_BYTES));
+  assert.equal(page.title, longTitle.slice(0, PAGE_TITLE_BYTES));
+  assert.equal(page.stale, false);
+  assert.deepEqual(wirePage(page), {
+    url: sourceUrl.slice(0, PAGE_URL_BYTES),
+    title: longTitle.slice(0, PAGE_TITLE_BYTES),
+    text: "Body",
   });
 });
 

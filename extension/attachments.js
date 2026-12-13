@@ -348,21 +348,27 @@ export function selectEligibleTabs(selected, tabs, max = MAX_PAGES) {
 export function capturedPage(tab, result, capturedAt = Date.now()) {
   const text = String(result?.text || "");
   const selection = String(result?.selection || "");
-  const url = String(result?.url || tab?.url || "");
+  const sourceUrl = String(result?.url || tab?.url || "");
+  const url = truncateUtf8(sourceUrl, PAGE_URL_BYTES).text;
+  const title = truncateUtf8(
+    String(result?.title || tab?.title || ""),
+    PAGE_TITLE_BYTES,
+  ).text;
+  const stale = Boolean(result?.stale);
   return {
     id: `${tab?.windowId ?? "window"}:${tab?.id ?? "tab"}`,
     tabId: tab?.id,
     windowId: tab?.windowId,
     groupId: Number.isInteger(tab?.groupId) ? tab.groupId : TAB_GROUP_NONE,
     url,
-    sourceUrl: url,
-    title: String(result?.title || tab?.title || ""),
+    sourceUrl,
+    title,
     text,
     selection,
     contentMode: normalizeContentMode(result?.contentMode, {selection}),
     included: result?.included !== false,
-    stale: Boolean(result?.stale),
-    staleReason: String(result?.staleReason || ""),
+    stale,
+    staleReason: stale ? String(result?.staleReason || "") : "",
     trimmed: null,
     textLength: Number.isFinite(result?.textLength) ? result.textLength : text.length,
     textBytes: Number.isFinite(result?.textBytes) ? result.textBytes : null,
@@ -371,7 +377,6 @@ export function capturedPage(tab, result, capturedAt = Date.now()) {
     selectionBytes: Number.isFinite(result?.selectionBytes) ? result.selectionBytes : null,
     selectionTruncated: Boolean(result?.selectionTruncated),
     capturedAt: Number.isFinite(capturedAt) ? capturedAt : Date.now(),
-    stale: false,
   };
 }
 
