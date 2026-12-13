@@ -188,6 +188,7 @@ let replaying = false;
 let replayRequest = null;
 let replaySession = "";
 let replayResumeCommand = "";
+let liveSession = "";
 let attachedPage = null;
 let attachedPages = [];
 let attachmentPersist = Promise.resolve();
@@ -653,6 +654,7 @@ function beginNewView({focus = true, clearError: clear = true, transition = null
   ui.usage.textContent = "";
   currentTurn = next.currentTurn;
   currentRequest = next.currentRequest;
+  liveSession = next.liveSession || "";
   replayRequest = null;
   replaySession = next.replaySession;
   replayResumeCommand = next.replayResumeCommand;
@@ -1039,6 +1041,9 @@ function handleNativeMessage(message) {
       if (code.startsWith("approval_") && message.request_id) {
         settleApproval(message.request_id, "deny", text);
       }
+      if (code === "session_not_found") {
+        liveSession = "";
+      }
       if (
         [
           "workspace_not_allowed",
@@ -1088,6 +1093,7 @@ function resetStream(message) {
   replayRequest = null;
   replaySession = next.replaySession;
   replayResumeCommand = next.replayResumeCommand;
+  liveSession = next.liveSession || "";
   setReplaying(next.replaying);
   setViewMode(next.mode);
   addSystem("The host trimmed older events; showing the retained stream.");
@@ -1122,6 +1128,7 @@ function applyEvent(event) {
       break;
     case "turn.started":
       currentTurn = event.turn_id || currentTurn;
+      rememberLiveSession(event.session_id);
       setStatus("Streaming", "streaming");
       startTurnTimer(event.turn_id || currentTurn || "");
       if (event.model || event.model_config) {
@@ -1517,6 +1524,7 @@ function startSessionReplay(event) {
   replayResumeCommand = next.replayResumeCommand;
   currentTurn = next.currentTurn;
   currentRequest = next.currentRequest;
+  liveSession = next.liveSession || "";
   currentWorkspace = next.currentWorkspace;
   assistantNode = null;
   assistantItem = null;
@@ -1606,6 +1614,7 @@ function completeTurn(event) {
     addSystem(`Permission denials: ${event.permission_denials.join(", ")}`);
   }
   if (event.session_id) {
+    rememberLiveSession(event.session_id);
     const command = event.resume_command || fallbackResumeCommand(event.session_id);
     addSessionFooter(footerLabel, elapsed, event.session_id, command);
   } else {
@@ -1636,6 +1645,16 @@ function failTurn(event) {
   assistantByItem.clear();
   toolNodes.clear();
   refreshHistoryIfOpen();
+}
+
+function rememberLiveSession(sessionID) {
+  const id = String(sessionID || "");
+  if (!id) {
+    return;
+  }
+  if (!liveSession || liveSession === id) {
+    liveSession = id;
+  }
 }
 
 function fallbackResumeCommand(sessionID) {
@@ -3147,6 +3166,9 @@ function sendPrompt() {
     request_id: requestId,
     prompt,
   };
+  if (liveSession) {
+    message.session_id = liveSession;
+  }
   if (selectedWorkspace) {
     message.workspace = selectedWorkspace;
   }

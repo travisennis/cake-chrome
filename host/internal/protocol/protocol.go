@@ -332,6 +332,9 @@ func (m ClientMessage) Validate() error {
 		if len(m.Workspace) > MaxWorkspacePath {
 			return fmt.Errorf("workspace exceeds %d bytes", MaxWorkspacePath)
 		}
+		if len(m.SessionID) > MaxSessionID {
+			return fmt.Errorf("session_id exceeds %d characters", MaxSessionID)
+		}
 		if m.Page != nil && m.Pages != nil {
 			return errors.New("prompt accepts page or pages, not both")
 		}

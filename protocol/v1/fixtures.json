@@ -46,6 +46,13 @@
     },
     {
       "v": 1,
+      "type": "prompt",
+      "request_id": "req-follow-up",
+      "prompt": "What did I just ask?",
+      "session_id": "7d444840-9dc0-11d1-b245-5ffdce74fad2"
+    },
+    {
+      "v": 1,
       "type": "workspaces",
       "request_id": "ws-1"
     },

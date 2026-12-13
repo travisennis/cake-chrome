@@ -21,6 +21,7 @@ test("new session keeps the workspace and starts a fresh compose view", () => {
   assert.equal(next.currentWorkspace, "/tmp/project");
   assert.equal(next.currentTurn, null);
   assert.equal(next.currentRequest, null);
+  assert.equal(next.liveSession, "");
   assert.equal(next.replaySession, "");
   assert.equal(next.replayResumeCommand, "");
   assert.equal(next.busy, false);
@@ -33,6 +34,7 @@ test("workspace switch clears the view and targets the new workspace", () => {
   assert.equal(next.selectedWorkspace, "/tmp/other");
   assert.equal(next.currentWorkspace, "/tmp/other");
   assert.equal(next.viewStartSeq, 12);
+  assert.equal(next.liveSession, "");
   assert.equal(next.replaySession, "");
 });
 
@@ -45,6 +47,7 @@ test("history entry retains the replay-started event and is read-only", () => {
   });
   assert.equal(next.mode, "history");
   assert.equal(next.viewStartSeq, 19);
+  assert.equal(next.liveSession, "");
   assert.equal(next.replaySession, "session-1");
   assert.equal(next.currentWorkspace, "/tmp/project");
   assert.equal(next.replayMode, "project");
@@ -60,6 +63,7 @@ test("reset moves both cursors before the retained stream", () => {
   assert.equal(next.viewStartSeq, 89);
   assert.equal(next.viewStartInitialized, true);
   assert.equal(next.replaying, false);
+  assert.equal(next.liveSession, "");
   assert.equal(next.replaySession, "");
 });
 

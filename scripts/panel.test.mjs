@@ -553,6 +553,74 @@ test("turn timer starts on acceptance, survives turn.started, and clears on comp
   t.mock.timers.reset();
 });
 
+test("follow-ups resume until New session, workspace switch, or mode change", async () => {
+  const {elements} = installDom();
+  const {port} = installChrome();
+  const panelURL = new URL("../extension/panel.js?case=follow-up", import.meta.url).href;
+  await import(panelURL);
+  for (let i = 0; i < 3; i += 1) await flush();
+  port.emit({v: 1, type: "hello", protocol_version: 1, capabilities: ["pages"], latest_seq: 0});
+  port.emit({v: 1, type: "workspaces", workspaces: [{path: "/tmp/project", name: "Project"}]});
+  for (let i = 0; i < 3; i += 1) await flush();
+
+  let seq = 0;
+  let turn = 0;
+  const emit = async (event) => {
+    seq += 1;
+    port.emit({v: 1, type: "event", seq, event});
+    await flush();
+  };
+  const send = async (text) => {
+    elements.get("prompt").value = text;
+    elements.get("send").click();
+    await flush();
+    return port.sent.findLast((message) => message.type === "prompt");
+  };
+  const complete = async (sessionID, requestID) => {
+    turn += 1;
+    await emit({type: "turn.started", turn_id: `turn-${turn}`, session_id: sessionID});
+    await emit({
+      type: "turn.completed",
+      turn_id: `turn-${turn}`,
+      request_id: requestID,
+      subtype: "success",
+      is_error: false,
+      session_id: sessionID,
+      duration_ms: 5,
+    });
+  };
+
+  const first = await send("First question.");
+  assert.equal(first.session_id, undefined, "a fresh view starts without a session id");
+  await complete("session-1", first.request_id);
+
+  const followUp = await send("What did I just ask?");
+  assert.equal(followUp.session_id, "session-1", "a follow-up carries the live session id");
+  await complete("session-1", followUp.request_id);
+
+  elements.get("new-session").click();
+  await flush();
+  const afterNew = await send("Start a new conversation.");
+  assert.equal(afterNew.session_id, undefined, "New session clears the live session id");
+  await complete("session-2", afterNew.request_id);
+
+  elements.get("workspace").value = "/tmp/project";
+  elements.get("workspace").emit("change");
+  await flush();
+  const afterWorkspace = await send("Switch to the project workspace.");
+  assert.equal(afterWorkspace.session_id, undefined, "a workspace switch clears the live session id");
+  assert.equal(afterWorkspace.workspace, "/tmp/project");
+  await complete("session-3", afterWorkspace.request_id);
+
+  elements.get("workspace").value = "";
+  elements.get("workspace").emit("change");
+  await flush();
+  const afterMode = await send("Switch back to page mode.");
+  assert.equal(afterMode.session_id, undefined, "a mode change clears the live session id");
+  assert.equal(afterMode.workspace, undefined);
+  await complete("session-4", afterMode.request_id);
+});
+
 test("multi-page preview marks a refreshed source stale when its tab moved", async () => {
   const {elements} = installDom();
   const {port, tabs} = installChrome([

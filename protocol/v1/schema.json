@@ -101,6 +101,7 @@
               "maxItems": 10,
               "items": {"$ref": "#/$defs/attached_page"}
             },
+            "session_id": {"type": "string", "minLength": 1, "maxLength": 128},
             "workspace": {"type": "string", "maxLength": 4096}
           },
           "not": {"required": ["page", "pages"]},

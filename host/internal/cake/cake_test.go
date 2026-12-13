@@ -175,16 +175,35 @@ func TestPromptSkipsCompletelyEmptyPage(t *testing.T) {
 }
 
 func TestArgumentsKeepPageModeRestricted(t *testing.T) {
-	args := arguments(false)
+	args := arguments(false, "")
 	for _, flag := range []string{"--no-tools", "--no-skills", "--no-project-config"} {
 		if !slices.Contains(args, flag) {
 			t.Fatalf("page args lack %s: %v", flag, args)
 		}
 	}
+	if slices.Contains(args, "--resume") {
+		t.Fatalf("fresh page args contain --resume: %v", args)
+	}
+}
+
+func TestArgumentsResumeKeepsPageModeRestricted(t *testing.T) {
+	args := arguments(false, "session-1")
+	for _, flag := range []string{"--no-tools", "--no-skills", "--no-project-config"} {
+		if !slices.Contains(args, flag) {
+			t.Fatalf("resumed page args lack %s: %v", flag, args)
+		}
+	}
+	index := slices.Index(args, "--resume")
+	if index < 0 || index+1 >= len(args) || args[index+1] != "session-1" {
+		t.Fatalf("resumed page args lack --resume session-1: %v", args)
+	}
+	if args[len(args)-1] != "-" {
+		t.Fatalf("prompt is not the final argument: %v", args)
+	}
 }
 
 func TestArgumentsProjectModeUsesCakeDefaults(t *testing.T) {
-	args := arguments(true)
+	args := arguments(true, "")
 	for _, flag := range []string{"--no-tools", "--no-skills", "--no-project-config", "--trust-project"} {
 		if slices.Contains(args, flag) {
 			t.Fatalf("project args must not contain %s: %v", flag, args)
@@ -194,6 +213,19 @@ func TestArgumentsProjectModeUsesCakeDefaults(t *testing.T) {
 		if !slices.Contains(args, want) {
 			t.Fatalf("project args lack %s: %v", want, args)
 		}
+	}
+}
+
+func TestArgumentsResumeKeepsProjectModeDefaults(t *testing.T) {
+	args := arguments(true, "session-1")
+	for _, flag := range []string{"--no-tools", "--no-skills", "--no-project-config", "--trust-project"} {
+		if slices.Contains(args, flag) {
+			t.Fatalf("resumed project args must not contain %s: %v", flag, args)
+		}
+	}
+	index := slices.Index(args, "--resume")
+	if index < 0 || index+1 >= len(args) || args[index+1] != "session-1" {
+		t.Fatalf("resumed project args lack --resume session-1: %v", args)
 	}
 }
 

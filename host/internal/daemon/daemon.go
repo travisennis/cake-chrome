@@ -313,32 +313,46 @@ func (d *Daemon) prompt(client *client, message protocol.ClientMessage) {
 		client.enqueue(protocol.ErrorMessage(message.RequestID, "busy", "a turn or session replay is already running"))
 		return
 	}
+	active := &activeTurn{
+		id:        newID("turn"),
+		requestID: message.RequestID,
+		mode:      mode,
+		workspace: workspace,
+		approvals: make(map[string]*pendingApproval),
+	}
+	d.active = active
+	d.activeMu.Unlock()
+
+	fail := func(code, text string) {
+		d.finish(active)
+		client.enqueue(protocol.ErrorMessage(message.RequestID, code, text))
+	}
 	if mode == "project" {
 		if err := projectApprovalHookError(); err != nil {
-			d.activeMu.Unlock()
-			client.enqueue(protocol.ErrorMessage(message.RequestID, "approval_unavailable", err.Error()))
+			fail("approval_unavailable", err.Error())
 			return
 		}
 	}
 	environment, err := config.Environment(d.opts.Root)
 	if err != nil {
-		d.activeMu.Unlock()
-		client.enqueue(protocol.ErrorMessage(message.RequestID, "environment_unavailable", fmt.Sprintf("private environment file: %v; fix or remove %s", err, config.EnvironmentPath(d.opts.Root))))
+		fail("environment_unavailable", fmt.Sprintf("private environment file: %v; fix or remove %s", err, config.EnvironmentPath(d.opts.Root)))
 		return
 	}
-	active := &activeTurn{
-		id:          newID("turn"),
-		requestID:   message.RequestID,
-		mode:        mode,
-		workspace:   workspace,
-		environment: environment,
-		approvals:   make(map[string]*pendingApproval),
+	if message.SessionID != "" {
+		sessions, err := d.workspaceSessions(workspace, environment)
+		if err != nil {
+			fail("sessions_unavailable", err.Error())
+			return
+		}
+		if !sessionListed(sessions, message.SessionID) {
+			fail("session_not_found", "session is not in this workspace")
+			return
+		}
 	}
+	active.environment = environment
 	if mode == "project" {
 		active.approvalToken = newToken()
 	}
-	d.active = active
-	d.activeMu.Unlock()
 
 	d.hub.broadcast(protocol.Event{
 		Type:      "turn.accepted",
@@ -363,6 +377,7 @@ func (d *Daemon) runTurn(active *activeTurn, message protocol.ClientMessage, wor
 		Binary:          d.opts.CakeBin,
 		Workspace:       workspace,
 		TurnID:          active.id,
+		ResumeSessionID: message.SessionID,
 		ProjectMode:     active.mode == "project",
 		ApprovalSocket:  d.opts.Socket,
 		ApprovalToken:   active.approvalToken,
@@ -370,51 +385,57 @@ func (d *Daemon) runTurn(active *activeTurn, message protocol.ClientMessage, wor
 		Environment:     active.environment,
 	}, pages, message.Prompt)
 	if err != nil {
-		d.finish(active)
-		d.hub.broadcast(protocol.Event{
+		d.finishWithEvents(active, []protocol.Event{{
 			Type:   "turn.failed",
 			TurnID: active.id,
 			Error:  fmt.Sprintf("start cake: %v", err),
-		})
+		}})
 		return
 	}
 	active.setTurn(turn)
+	var terminal []protocol.Event
 	result := turn.Wait(func(event protocol.Event) {
+		if event.Type == "turn.completed" || event.Type == "turn.failed" {
+			terminal = append(terminal, event)
+			return
+		}
 		d.hub.broadcast(event)
 	})
 	d.resolveAllApprovals(active, protocol.ApprovalDeny, "turn ended")
-	switch {
-	case result.Completed:
-	case result.Interrupted:
-		d.hub.broadcast(protocol.Event{
-			Type:       "turn.completed",
-			TurnID:     active.id,
-			Subtype:    "interrupted",
-			IsError:    true,
-			Error:      "stopped by user",
-			DurationMS: 0,
-		})
-	case result.Err != nil:
-		text := result.Stderr
-		if text == "" {
-			text = result.Err.Error()
-		} else {
-			text = result.Err.Error() + ": " + text
+	if len(terminal) == 0 {
+		switch {
+		case result.Completed:
+		case result.Interrupted:
+			terminal = append(terminal, protocol.Event{
+				Type:       "turn.completed",
+				TurnID:     active.id,
+				Subtype:    "interrupted",
+				IsError:    true,
+				Error:      "stopped by user",
+				DurationMS: 0,
+			})
+		case result.Err != nil:
+			text := result.Stderr
+			if text == "" {
+				text = result.Err.Error()
+			} else {
+				text = result.Err.Error() + ": " + text
+			}
+			text = environmentHint(text)
+			terminal = append(terminal, protocol.Event{
+				Type:   "turn.failed",
+				TurnID: active.id,
+				Error:  truncate(text, 4_000),
+			})
+		default:
+			terminal = append(terminal, protocol.Event{
+				Type:   "turn.failed",
+				TurnID: active.id,
+				Error:  "cake exited without a task_complete record",
+			})
 		}
-		text = environmentHint(text)
-		d.hub.broadcast(protocol.Event{
-			Type:   "turn.failed",
-			TurnID: active.id,
-			Error:  truncate(text, 4_000),
-		})
-	default:
-		d.hub.broadcast(protocol.Event{
-			Type:   "turn.failed",
-			TurnID: active.id,
-			Error:  "cake exited without a task_complete record",
-		})
 	}
-	d.finish(active)
+	d.finishWithEvents(active, terminal)
 }
 
 func environmentHint(text string) string {
@@ -480,18 +501,22 @@ func (d *Daemon) sessions(client *client, message protocol.ClientMessage) {
 		client.enqueue(protocol.ErrorMessage(message.RequestID, "environment_unavailable", fmt.Sprintf("private environment file: %v; fix or remove %s", err, config.EnvironmentPath(d.opts.Root))))
 		return
 	}
-	ctx, cancel := context.WithTimeout(d.ctx, sessionListTimeout)
-	defer cancel()
-	sessions, err := cake.ListSessions(ctx, cake.Options{
-		Binary:      d.opts.CakeBin,
-		Workspace:   workspace,
-		Environment: environment,
-	})
+	sessions, err := d.workspaceSessions(workspace, environment)
 	if err != nil {
 		client.enqueue(protocol.ErrorMessage(message.RequestID, "sessions_unavailable", err.Error()))
 		return
 	}
 	client.enqueue(protocol.SessionsMessage(message.RequestID, workspace, mode, sessions))
+}
+
+func (d *Daemon) workspaceSessions(workspace string, environment []string) ([]protocol.Session, error) {
+	ctx, cancel := context.WithTimeout(d.ctx, sessionListTimeout)
+	defer cancel()
+	return cake.ListSessions(ctx, cake.Options{
+		Binary:      d.opts.CakeBin,
+		Workspace:   workspace,
+		Environment: environment,
+	})
 }
 
 func (d *Daemon) diagnostics(client *client, message protocol.ClientMessage) {
@@ -534,13 +559,7 @@ func (d *Daemon) replay(client *client, message protocol.ClientMessage) {
 		client.enqueue(protocol.ErrorMessage(message.RequestID, "environment_unavailable", fmt.Sprintf("private environment file: %v; fix or remove %s", err, config.EnvironmentPath(d.opts.Root))))
 		return
 	}
-	ctx, cancel := context.WithTimeout(d.ctx, sessionListTimeout)
-	sessions, err := cake.ListSessions(ctx, cake.Options{
-		Binary:      d.opts.CakeBin,
-		Workspace:   workspace,
-		Environment: environment,
-	})
-	cancel()
+	sessions, err := d.workspaceSessions(workspace, environment)
 	if err != nil {
 		client.enqueue(protocol.ErrorMessage(message.RequestID, "sessions_unavailable", err.Error()))
 		return
@@ -642,9 +661,16 @@ func workspaceErrorCode(err error) string {
 }
 
 func (d *Daemon) finish(active *activeTurn) {
+	d.finishWithEvents(active, nil)
+}
+
+func (d *Daemon) finishWithEvents(active *activeTurn, events []protocol.Event) {
 	d.activeMu.Lock()
 	if d.active == active {
 		d.active = nil
+	}
+	for _, event := range events {
+		d.hub.broadcast(event)
 	}
 	d.activeMu.Unlock()
 }

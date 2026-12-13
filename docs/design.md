@@ -32,12 +32,15 @@ side panel ──connectNative──▶ native shim ──0600 Unix socket──
   serializes one active turn or session replay, owns the durable event history,
   and starts Cake.
 - **Cake** runs one-shot with `--output-format stream-json --fail-on-error` in
-  the selected workspace. Page mode adds `--no-tools --no-skills
-  --no-project-config` so a page attachment cannot gain tool authority. Project
-  mode omits those flags and uses Cake's normal project configuration, trust
-  decision, sandbox, and tools. A project turn also receives a random approval
-  token and socket address; the installed `PreToolUse` hook uses them to ask the
-  daemon before each tool call.
+  the selected workspace. A live follow-up adds `--resume <uuid>` for the
+  session the panel already shows, after the host rechecks that id against the
+  resolved workspace. **New session**, a workspace switch, and a page/project
+  mode change clear the live id and start a fresh Cake session. Page mode adds
+  `--no-tools --no-skills --no-project-config` so a page attachment cannot gain
+  tool authority. Project mode omits those flags and uses Cake's normal project
+  configuration, trust decision, sandbox, and tools. A project turn also
+  receives a random approval token and socket address; the installed
+  `PreToolUse` hook uses them to ask the daemon before each tool call.
 
 The daemon starts on the first native connection. `CAKE_CHROME_NO_AUTOSTART=1`
 disables that for debugging. A lock file prevents two daemons; the socket is
@@ -275,19 +278,23 @@ same bounded history as turn events; a reconnecting panel deduplicates by
 `session.replay.failed` just as it closes an unfinished turn.
 
 The completed view displays `cd '<workspace>' && cake --resume '<uuid>'` in a
-read-only banner. History mode hides the composer and page controls and disables
-sends; a later prompt requires **New session**, which starts a new Cake session.
-The terminal command is the way to continue the selected session.
+read-only banner. In the live view, the panel keeps that id and sends it with
+the next prompt so the host can continue the same Cake session. History mode
+hides the composer and page controls and disables sends; a later prompt
+requires **New session**, which starts a new Cake session. The terminal command
+is the way to continue a selected history session outside the panel.
 
 The panel keeps three view states: `compose`, `live`, and `history`. **New
 session** and starting a saved-session view set `viewStartSeq` to the latest
-rendered sequence, clear the transcript and turn/replay state, and leave the
-workspace and attachment set in place. A workspace or page/project mode change
-also resets the view and clears the attachment set with a visible notice;
+rendered sequence, clear the transcript, live-session id, and turn/replay
+state, and leave the workspace and attachment set in place. A workspace or
+page/project mode change also resets the view and clears the attachment set
+with a visible notice;
 **New session** does not. `viewStartSeq` is stored in `chrome.storage.local`;
 `lastSeq` remains in memory for reconnects. A fresh panel sends `viewStartSeq` in
 `hello`, so it rebuilds only the current view; after the first hello it
-reconnects with `lastSeq`. A host `reset` moves both cursors to `oldest_seq - 1`.
+reconnects with `lastSeq`. A host `reset` moves both cursors to `oldest_seq - 1`
+and clears the live-session id.
 A completed turn ends with a compact footer containing the elapsed time, short
 session id, and a copyable resume command instead of a command message in the
 transcript.
@@ -422,9 +429,13 @@ seconds the daemon sends SIGKILL. Cake's own interrupt path should emit a
 
 The host persists normal Cake sessions because it does not pass `--no-session`.
 The completion event carries the session id and a shell-safe `resume_command`
-that changes to the turn's workspace before `cake --resume <uuid>`. The session
-picker lists sessions through `cake sessions list --json` and hydrates a chosen
-one through read-only `cake replay`; selecting a session does not resume it.
+that changes to the turn's workspace before `cake --resume <uuid>`. A later
+prompt from the same live view carries that id; the daemon rechecks it with
+`cake sessions list --json` for the resolved workspace, then starts Cake with
+`--resume <uuid> -` and the same page/project flags. Omitting the id starts a
+new session. The session picker lists sessions through
+`cake sessions list --json` and hydrates a chosen one through read-only
+`cake replay`; selecting a history session does not resume it.
 
 ## Security and limits
 
@@ -454,6 +465,10 @@ one through read-only `cake replay`; selecting a session does not resume it.
 - Approval timeout: 45 seconds, then deny.
 - Event history: 2,000 events or 8 MiB, whichever comes first.
 - Session list: at most 100 entries; first prompt 500 characters.
+- Follow-up session id: at most 128 characters. The host rechecks it against
+  the resolved workspace before `--resume`; an unknown or cross-workspace id is
+  rejected with `session_not_found` before `turn.accepted`. History replay
+  never resumes a session.
 - Session transcript text and tool arguments: 64,000 bytes each; tool output
   uses the same 64,000-byte cap as live output.
 - Diagnostics: at most seven checks; `summary`, `detail`, and `action` are each

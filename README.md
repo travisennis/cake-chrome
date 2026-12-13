@@ -32,9 +32,13 @@ cake --output-format stream-json --no-tools --no-skills --no-project-config -
 The extension sends an explicit page attachment or an explicitly selected set of
 tabs and a prompt. The host starts one Cake invocation in a dedicated page
 workspace, translates Cake's stream-json records into protocol-v1 events, and
-streams them back. Stop sends SIGINT to the Cake process group. The daemon
-keeps a bounded event history in `<state>/history.jsonl` (`0600`), so a
-reconnecting panel can replay what it missed, including after a daemon restart.
+streams them back. A follow-up in the same live view carries the session id
+from the completed turn; the host rechecks it against the resolved workspace
+and continues that Cake session with `--resume`. **New session**, a workspace
+switch, or a page/project mode change clears the id and starts fresh. Stop sends
+SIGINT to the Cake process group. The daemon keeps a bounded event history in
+`<state>/history.jsonl` (`0600`), so a reconnecting panel can replay what it
+missed, including after a daemon restart.
 
 The extension has no provider keys and makes no model calls. It cannot choose
 an arbitrary directory, model, profile, or sandbox. Page mode runs in the
@@ -132,9 +136,9 @@ sessions only when it opens. The host lists at most 100 sessions whose recorded
 working directory is that workspace, with each first prompt bounded to 500
 characters. Selecting one and clicking **View** hydrates it through Cake's
 read-only replay. History mode hides the composer and page controls: the panel
-does not resume the session, and you must start a new session before asking
-again. The command shown in the history banner resumes the selected session in
-a terminal.
+does not resume the history session, and you must start a new session before
+asking again. The command shown in the history banner resumes the selected
+session in a terminal.
 
 ```sh
 # The panel runs this read-only hydrate; no model call is made.
@@ -426,7 +430,9 @@ it.
 - Session listing is scoped to the selected host-resolved workspace. Hydration
   rechecks that scope with `cake sessions list --json`, runs only read-only
   `cake replay`, discards the stored system prompt and prompt context, and never
-  resumes the session.
+  resumes the history session. A live follow-up id is rechecked against the
+  same scope before the host passes `--resume`; an unknown or cross-workspace
+  id is rejected before `turn.accepted`.
 - The workspace allowlist is owner-only (`0600`), canonicalized, and validated
   on every prompt. The extension cannot change it.
 - The private environment file is owner-only (`0600`) in the owner-only state

@@ -32,6 +32,7 @@ type Options struct {
 	Binary          string
 	Workspace       string
 	TurnID          string
+	ResumeSessionID string
 	ProjectMode     bool
 	ApprovalSocket  string
 	ApprovalToken   string
@@ -121,7 +122,7 @@ func (c *contentText) UnmarshalJSON(data []byte) error {
 }
 
 func Start(ctx context.Context, opts Options, pages []protocol.Page, prompt string) (*Turn, error) {
-	cmd := exec.CommandContext(ctx, opts.Binary, arguments(opts.ProjectMode)...)
+	cmd := exec.CommandContext(ctx, opts.Binary, arguments(opts.ProjectMode, opts.ResumeSessionID)...)
 	cmd.Dir = opts.Workspace
 	environment := opts.Environment
 	if environment == nil {
@@ -177,10 +178,13 @@ func Start(ctx context.Context, opts Options, pages []protocol.Page, prompt stri
 	return turn, nil
 }
 
-func arguments(projectMode bool) []string {
+func arguments(projectMode bool, resumeSessionID string) []string {
 	args := []string{"--output-format", "stream-json", "--fail-on-error"}
 	if !projectMode {
 		args = append(args, "--no-tools", "--no-skills", "--no-project-config")
+	}
+	if resumeSessionID != "" {
+		args = append(args, "--resume", resumeSessionID)
 	}
 	return append(args, "-")
 }

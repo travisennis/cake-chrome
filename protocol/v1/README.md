@@ -33,6 +33,10 @@ sequence is ahead or has fallen out of the retained history.
 {"v":1,"type":"prompt","request_id":"req-pages","prompt":"Compare these.","pages":[{"url":"https://example.com/alpha","title":"Alpha","text":"..."},{"url":"https://example.com/beta","title":"Beta","text":"...","selection":"..."}]}
 ```
 
+```json
+{"v":1,"type":"prompt","request_id":"req-follow-up","prompt":"What did I just ask?","session_id":"7d444840-9dc0-11d1-b245-5ffdce74fad2"}
+```
+
 `page` and `pages` are optional and mutually exclusive. The extension sends
 either only after the user explicitly attaches a page or pages and can preview
 the attachment before sending. `page` is the single-page compatibility field.
@@ -40,10 +44,20 @@ the attachment before sending. `page` is the single-page compatibility field.
 empty `pages` array, a `pages` entry with neither text nor a selection, and any
 over-limit set with `invalid_message`. `prompt` is required.
 
+`session_id` is optional. When present, the host rechecks that the id belongs
+to the resolved workspace with `cake sessions list --json`, exactly as it does
+for `replay`, and then runs the turn as `cake --resume <uuid> -` with the same
+page/project flags. The extension only sends the id from the current view's
+`turn.started` or `turn.completed` event. Omitting it starts a new Cake session;
+**New session**, a workspace switch, and a page/project mode change all clear
+the panel's live id. A resumed page turn still carries the prior explicitly
+attached page text in its session context, even if the panel attachment set has
+since changed.
+
 Limits are UTF-8 bytes. URL 4,096; title 1,024; single `page` text 120,000 and
 selection 20,000; each `pages` entry text 60,000 and selection 20,000; aggregate
-`pages` text 150,000 and selection 40,000; prompt 120,000; workspace path
-4,096; workspace name 120. Approval fields: approval id 128; tool name 128;
+`pages` text 150,000 and selection 40,000; prompt 120,000; session id 128;
+workspace path 4,096; workspace name 120. Approval fields: approval id 128; tool name 128;
 call id 128; tool input 32,000; reason 4,000. The JSON schema records the
 per-field maxima; the host enforces them as bytes and also enforces the
 aggregate limits.
@@ -78,8 +92,9 @@ returns a normal response rather than an event.
 The `sessions` request lists sessions whose recorded working directory is the
 selected workspace. It accepts the same optional `workspace` as a prompt; an
 empty value lists sessions for the host's private page workspace. It is
-read-only, not sequenced, and may run while a turn is active. The extension
-only offers session ids returned by this response.
+read-only, not sequenced, and may run while a turn is active. For History, the
+extension only offers session ids returned by this response; for a live
+follow-up it sends only the id emitted by the current view's turn events.
 
 ```json
 {"v":1,"type":"diagnostics","request_id":"diagnostics-1","workspace":"/Users/example/Projects/cake"}

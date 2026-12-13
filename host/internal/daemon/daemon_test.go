@@ -39,6 +39,26 @@ printf '%s\n' '{"type":"message","task_id":"t3","role":"assistant","content":"Pr
 printf '%s\n' '{"type":"task_complete","task_id":"t3","session_id":"33333333-3333-3333-3333-333333333333","subtype":"success","is_error":false,"duration_ms":5,"turn_count":1,"result":"Project answer"}'
 `
 
+const followUpCake = `#!/bin/sh
+set -eu
+if [ "${1:-}" = "sessions" ]; then
+  printf '%s\n' "$PWD" >> "$CAKE_CHROME_TEST_SESSION_CWD"
+  printf '%s\n' "$@" >> "$CAKE_CHROME_TEST_SESSION_ARGS"
+  if [ "$PWD" = "${CAKE_CHROME_TEST_ALLOWED_WORKSPACE:-}" ]; then
+    printf '%s\n' '{"schema_version":1,"command":"sessions list","status":"ok","summary":{"count":1},"checks":[],"data":{"sessions":[{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","timestamp":"2026-12-10T18:00:00Z","first_prompt":"First prompt"}]}}'
+  else
+    printf '%s\n' '{"schema_version":1,"command":"sessions list","status":"ok","summary":{"count":0},"checks":[],"data":{"sessions":[]}}'
+  fi
+  exit 0
+fi
+printf 'prompt\n' >> "$CAKE_CHROME_TEST_STARTED"
+printf '%s\n' "$@" > "$CAKE_CHROME_TEST_ARGS"
+cat > "$CAKE_CHROME_TEST_PROMPT"
+printf '%s\n' '{"type":"task_start","session_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","task_id":"t1"}'
+printf '%s\n' '{"type":"message","task_id":"t1","role":"assistant","content":"Answer","id":"msg-1"}'
+printf '%s\n' '{"type":"task_complete","task_id":"t1","session_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","subtype":"success","is_error":false,"duration_ms":5,"turn_count":1,"result":"Answer"}'
+`
+
 const markerCake = `#!/bin/sh
 set -eu
 printf 'started\n' > "$CAKE_CHROME_TEST_STARTED"
@@ -197,6 +217,177 @@ func TestTurnStreamsAndReplays(t *testing.T) {
 	}
 	cancel()
 	wait()
+}
+
+func TestFollowUpResumesSession(t *testing.T) {
+	root := shortTempDir(t)
+	sessionID := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	pageWorkspace := canonicalPageWorkspace(t, root)
+	argsFile := filepath.Join(root, "args")
+	promptFile := filepath.Join(root, "prompt")
+	sessionArgs := filepath.Join(root, "session-args")
+	sessionCwd := filepath.Join(root, "session-cwd")
+	started := filepath.Join(root, "started")
+	t.Setenv("CAKE_CHROME_TEST_ARGS", argsFile)
+	t.Setenv("CAKE_CHROME_TEST_PROMPT", promptFile)
+	t.Setenv("CAKE_CHROME_TEST_SESSION_ARGS", sessionArgs)
+	t.Setenv("CAKE_CHROME_TEST_SESSION_CWD", sessionCwd)
+	t.Setenv("CAKE_CHROME_TEST_STARTED", started)
+	t.Setenv("CAKE_CHROME_TEST_ALLOWED_WORKSPACE", pageWorkspace)
+	binary := writeCake(t, root, followUpCake)
+	ctx, cancel := context.WithCancel(context.Background())
+	socket, wait := startDaemon(t, ctx, root, binary)
+	defer func() {
+		cancel()
+		wait()
+	}()
+
+	conn := dial(t, socket)
+	defer conn.Close()
+	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(uint64(0))})
+	readServer(t, conn)
+
+	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "prompt", RequestID: "req-first", Prompt: "First question."})
+	completed := readCompletedTurn(t, conn)
+	if completed.SessionID != sessionID {
+		t.Fatalf("first session = %q, want %q", completed.SessionID, sessionID)
+	}
+	firstArgs := readFileEventually(t, argsFile)
+	if strings.Contains(firstArgs, "--resume") {
+		t.Fatalf("first prompt unexpectedly resumed a session:\n%s", firstArgs)
+	}
+
+	sendClient(t, conn, protocol.ClientMessage{
+		V:         1,
+		Type:      "prompt",
+		RequestID: "req-follow-up",
+		Prompt:    "What did I just ask?",
+		SessionID: sessionID,
+	})
+	completed = readCompletedTurn(t, conn)
+	if completed.SessionID != sessionID {
+		t.Fatalf("follow-up session = %q, want %q", completed.SessionID, sessionID)
+	}
+	followUpArgs := readFileEventually(t, argsFile)
+	if !strings.Contains(followUpArgs, "--resume\n"+sessionID) {
+		t.Fatalf("follow-up did not resume %s:\n%s", sessionID, followUpArgs)
+	}
+	sessionArgsText := readFileEventually(t, sessionArgs)
+	if !strings.Contains(sessionArgsText, "sessions\nlist\n--json") {
+		t.Fatalf("follow-up did not recheck session membership:\n%s", sessionArgsText)
+	}
+	if got := readFileEventually(t, sessionCwd); got != pageWorkspace {
+		t.Fatalf("session list cwd = %q, want %q", got, pageWorkspace)
+	}
+	if got := strings.Count(readFileEventually(t, started), "prompt"); got != 2 {
+		t.Fatalf("Cake starts = %d, want 2", got)
+	}
+}
+
+func TestNewSessionStartsFreshCakeSession(t *testing.T) {
+	root := shortTempDir(t)
+	sessionID := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	pageWorkspace := canonicalPageWorkspace(t, root)
+	argsFile := filepath.Join(root, "args")
+	t.Setenv("CAKE_CHROME_TEST_ARGS", argsFile)
+	t.Setenv("CAKE_CHROME_TEST_PROMPT", filepath.Join(root, "prompt"))
+	t.Setenv("CAKE_CHROME_TEST_SESSION_ARGS", filepath.Join(root, "session-args"))
+	t.Setenv("CAKE_CHROME_TEST_SESSION_CWD", filepath.Join(root, "session-cwd"))
+	t.Setenv("CAKE_CHROME_TEST_STARTED", filepath.Join(root, "started"))
+	t.Setenv("CAKE_CHROME_TEST_ALLOWED_WORKSPACE", pageWorkspace)
+	binary := writeCake(t, root, followUpCake)
+	ctx, cancel := context.WithCancel(context.Background())
+	socket, wait := startDaemon(t, ctx, root, binary)
+	defer func() {
+		cancel()
+		wait()
+	}()
+
+	conn := dial(t, socket)
+	defer conn.Close()
+	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(uint64(0))})
+	readServer(t, conn)
+
+	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "prompt", RequestID: "req-resume", Prompt: "Continue.", SessionID: sessionID})
+	readCompletedTurn(t, conn)
+	if args := readFileEventually(t, argsFile); !strings.Contains(args, "--resume\n"+sessionID) {
+		t.Fatalf("first prompt did not resume the supplied session:\n%s", args)
+	}
+
+	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "prompt", RequestID: "req-new", Prompt: "Start over."})
+	readCompletedTurn(t, conn)
+	if args := readFileEventually(t, argsFile); strings.Contains(args, "--resume") {
+		t.Fatalf("prompt after New session resumed the old session:\n%s", args)
+	}
+}
+
+func TestPromptRejectsSessionOutsideWorkspace(t *testing.T) {
+	root := shortTempDir(t)
+	sessionID := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	pageWorkspace := canonicalPageWorkspace(t, root)
+	started := filepath.Join(root, "started")
+	t.Setenv("CAKE_CHROME_TEST_ARGS", filepath.Join(root, "args"))
+	t.Setenv("CAKE_CHROME_TEST_PROMPT", filepath.Join(root, "prompt"))
+	t.Setenv("CAKE_CHROME_TEST_SESSION_ARGS", filepath.Join(root, "session-args"))
+	t.Setenv("CAKE_CHROME_TEST_SESSION_CWD", filepath.Join(root, "session-cwd"))
+	t.Setenv("CAKE_CHROME_TEST_STARTED", started)
+	t.Setenv("CAKE_CHROME_TEST_ALLOWED_WORKSPACE", pageWorkspace)
+	binary := writeCake(t, root, followUpCake)
+
+	project := filepath.Join(root, "project")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	allowed, err := config.AddWorkspace(root, project, "project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	installTestApprovalHook(t, root)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	socket, wait := startDaemon(t, ctx, root, binary)
+	defer func() {
+		cancel()
+		wait()
+	}()
+
+	conn := dial(t, socket)
+	defer conn.Close()
+	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(uint64(0))})
+	readServer(t, conn)
+
+	sendClient(t, conn, protocol.ClientMessage{
+		V:         1,
+		Type:      "prompt",
+		RequestID: "req-cross-workspace",
+		Prompt:    "Use the page session here.",
+		Workspace: allowed.Path,
+		SessionID: sessionID,
+	})
+	response := readServer(t, conn)
+	if response.Type != "error" || response.Code != "session_not_found" {
+		t.Fatalf("cross-workspace prompt = %+v, want session_not_found", response)
+	}
+	if _, err := os.Stat(started); err == nil {
+		t.Fatal("Cake started for a session outside the selected workspace")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+
+	sendClient(t, conn, protocol.ClientMessage{
+		V:         1,
+		Type:      "prompt",
+		RequestID: "req-page-workspace",
+		Prompt:    "Use the page session here.",
+		SessionID: sessionID,
+	})
+	completed := readCompletedTurn(t, conn)
+	if completed.SessionID != sessionID {
+		t.Fatalf("page session = %q, want %q", completed.SessionID, sessionID)
+	}
+	if args := readFileEventually(t, filepath.Join(root, "args")); !strings.Contains(args, "--resume\n"+sessionID) {
+		t.Fatalf("page prompt did not resume the listed session:\n%s", args)
+	}
 }
 
 func TestMultiPagePromptReachesCake(t *testing.T) {
@@ -927,6 +1118,34 @@ func startApprovalDaemon(t *testing.T, timeout time.Duration) (string, string, s
 	}
 	t.Fatal("daemon did not start")
 	return "", "", "", nil, nil
+}
+
+func canonicalPageWorkspace(t *testing.T, root string) string {
+	t.Helper()
+	dir, err := config.EnsurePageWorkspace(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resolved
+}
+
+func readCompletedTurn(t *testing.T, conn *testClient) *protocol.Event {
+	t.Helper()
+	for {
+		message := readServer(t, conn)
+		if message.Type == "error" {
+			t.Fatalf("server error: %+v", message)
+		}
+		if message.Type != "event" || message.Event.Type != "turn.completed" {
+			continue
+		}
+		completed := *message.Event
+		return &completed
+	}
 }
 
 func readFileEventually(t *testing.T, path string) string {

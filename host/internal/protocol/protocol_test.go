@@ -70,6 +70,33 @@ func TestHelloAdvertisesPagesCapability(t *testing.T) {
 	}
 }
 
+func TestPromptAcceptsResumeSessionID(t *testing.T) {
+	message := ClientMessage{
+		V:         Version,
+		Type:      "prompt",
+		RequestID: "req-follow-up",
+		Prompt:    "What did I just ask?",
+		SessionID: "7d444840-9dc0-11d1-b245-5ffdce74fad2",
+	}
+	if err := message.Validate(); err != nil {
+		t.Fatalf("valid follow-up prompt rejected: %v", err)
+	}
+}
+
+func TestPromptRejectsOversizedResumeSessionID(t *testing.T) {
+	message := ClientMessage{
+		V:         Version,
+		Type:      "prompt",
+		RequestID: "req-follow-up",
+		Prompt:    "What did I just ask?",
+		SessionID: strings.Repeat("a", MaxSessionID+1),
+	}
+	err := message.Validate()
+	if err == nil || !strings.Contains(err.Error(), "session_id exceeds") {
+		t.Fatalf("oversized session id error = %v", err)
+	}
+}
+
 func TestPromptAcceptsPages(t *testing.T) {
 	message := ClientMessage{
 		V:         Version,
