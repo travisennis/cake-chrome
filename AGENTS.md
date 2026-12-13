@@ -56,6 +56,12 @@ the wire shape, or the page-first boundary.
   approval denies the tool. Do not make approval sticky or bypass it in the host.
 - Never pass `--model`, `--profile`, or `--reasoning-effort` to Cake on the
   user's behalf.
+- A slow first page turn is usually model reasoning, not host cold start.
+  Before changing the daemon, check the persisted session's
+  `task_complete.duration_ms` and
+  `usage.output_tokens_details.reasoning_tokens`; Cake's Chat Completions
+  stream does not deliver reasoning text, so the header status is the progress
+  signal.
 - The native host is Unix-only. The socket is `0600` under a `0700` state
   directory; the daemon starts detached and outlives the shim and service
   worker.

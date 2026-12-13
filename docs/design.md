@@ -139,7 +139,10 @@ turn, an in-flight replay, history mode, or an empty prompt. While a turn is
 active, the header shows a live elapsed timer beside the status badge. It starts
 when the host accepts the turn, keeps counting through streaming, tool activity,
 and approval waits, and clears on completion or failure; the completed footer
-keeps the final duration. The transcript is a
+keeps the final duration. If no assistant text arrives within a few seconds of
+`turn.started`, the badge changes from **Streaming** to **Reasoning…**; the first
+assistant text or tool call returns it to **Streaming**, and an approval request
+takes precedence. The transcript is a
 non-live labelled region with `aria-busy` during a turn; a separate polite
 announcement region reports only state changes such as connected, working,
 approval required, stopped, and complete. Streaming tokens are not announced.

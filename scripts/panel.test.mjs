@@ -535,14 +535,28 @@ test("turn timer starts on acceptance, survives turn.started, and clears on comp
   });
   await flush();
   assert.equal(elements.get("turn-timer").textContent, "0:03");
+  assert.equal(elements.get("status").textContent, "Streaming");
 
-  t.mock.timers.tick(4_400);
-  assert.equal(elements.get("turn-timer").textContent, "0:07");
+  t.mock.timers.tick(3_000);
+  assert.equal(elements.get("status").textContent, "Reasoning…");
 
   port.emit({
     v: 1,
     type: "event",
     seq: 3,
+    event: {type: "assistant.delta", text: "Answer", item_id: "item-1"},
+  });
+  await flush();
+  assert.equal(elements.get("status").textContent, "Streaming");
+
+  t.mock.timers.tick(1_400);
+  assert.equal(elements.get("turn-timer").textContent, "0:07");
+  assert.equal(elements.get("status").textContent, "Streaming");
+
+  port.emit({
+    v: 1,
+    type: "event",
+    seq: 4,
     event: {type: "turn.completed", turn_id: "turn-1", subtype: "success", is_error: false},
   });
   await flush();
@@ -550,6 +564,67 @@ test("turn timer starts on acceptance, survives turn.started, and clears on comp
   assert.equal(elements.get("turn-timer").textContent, "");
   t.mock.timers.tick(2_000);
   assert.equal(elements.get("turn-timer").textContent, "");
+  t.mock.timers.reset();
+});
+
+test("reasoning status yields to an approval request", async (t) => {
+  const {elements} = installDom();
+  const {port} = installChrome();
+  const panelURL = new URL("../extension/panel.js?case=reasoning-approval", import.meta.url).href;
+  await import(panelURL);
+  for (let i = 0; i < 3; i += 1) await flush();
+  port.emit({v: 1, type: "hello", protocol_version: 1, capabilities: ["pages"], latest_seq: 0});
+  for (let i = 0; i < 3; i += 1) await flush();
+
+  const started = Date.now();
+  t.mock.timers.enable({apis: ["setInterval", "Date"], now: started});
+
+  port.emit({
+    v: 1,
+    type: "event",
+    seq: 1,
+    event: {type: "turn.accepted", turn_id: "turn-1", request_id: "request-1", workspace: ""},
+  });
+  port.emit({
+    v: 1,
+    type: "event",
+    seq: 2,
+    event: {type: "turn.started", turn_id: "turn-1", session_id: "session-1"},
+  });
+  await flush();
+  t.mock.timers.tick(3_000);
+  assert.equal(elements.get("status").textContent, "Reasoning…");
+
+  port.emit({
+    v: 1,
+    type: "event",
+    seq: 3,
+    event: {
+      type: "approval.request",
+      approval_id: "approval-1",
+      tool_name: "Bash",
+      tool_input: "{\"command\":\"ls\"}",
+      timeout_ms: 45000,
+      workspace: "",
+    },
+  });
+  await flush();
+  assert.equal(elements.get("status").textContent, "Approval needed");
+
+  t.mock.timers.tick(3_000);
+  assert.equal(elements.get("status").textContent, "Approval needed");
+
+  port.emit({
+    v: 1,
+    type: "event",
+    seq: 4,
+    event: {type: "approval.resolved", approval_id: "approval-1", decision: "allow"},
+  });
+  await flush();
+  assert.equal(elements.get("status").textContent, "Streaming");
+
+  t.mock.timers.tick(3_000);
+  assert.equal(elements.get("status").textContent, "Streaming");
   t.mock.timers.reset();
 });
 

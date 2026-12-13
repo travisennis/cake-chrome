@@ -59,10 +59,11 @@ storage, never local storage or host history. The transcript follows streaming
 output only while you are near the
 bottom; scroll up to read and it stays put, with **Jump to latest** to return.
 A live timer beside the status shows how long the current turn has been
-running, including silent reasoning and approval waits; the completed-turn
-footer keeps the final duration. Pending approvals sit in a tray above the
-composer and stay visible while the
-transcript scrolls. Assistant code blocks and resume commands have copy
+running, including silent reasoning and approval waits. If no assistant text
+arrives within a few seconds of Cake starting, the status reads **Reasoning…**
+until text or a tool call arrives; the completed-turn footer keeps the final
+duration. Pending approvals sit in a tray above the composer and stay visible
+while the transcript scrolls. Assistant code blocks and resume commands have copy
 buttons.
 
 **Attach pages…** is the explicit multi-page path. It requests optional HTTP(S)

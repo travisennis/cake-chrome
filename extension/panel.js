@@ -53,6 +53,7 @@ const MAX_PAGE_TITLE = PAGE_TITLE_BYTES;
 const PAGE_EDIT_NOTE = "Every field below is sent as shown. Clear a field to remove it.";
 const PAGE_EMPTY_NOTE = "Add page text or selected text, or remove the page.";
 const MAX_SESSIONS = 100;
+const REASONING_STATUS_DELAY_MS = 3000;
 const SETUP_COMMANDS = "cake-chrome-host install\ncake-chrome-host doctor";
 const GROUP_COLORS = {
   grey: "#8a8f98",
@@ -174,6 +175,8 @@ let currentTurn = null;
 let turnTimerHandle = null;
 let turnTimerTurn = "";
 let turnStartedAt = 0;
+let modelWaitStartedAt = 0;
+let assistantTextSeen = false;
 let busy = false;
 let workspaces = [];
 let workspacesRefreshPending = false;
@@ -242,6 +245,32 @@ function startTurnTimer(turnID) {
 
 function updateTurnTimer() {
   ui.turnTimer.textContent = formatElapsed(Date.now() - turnStartedAt);
+  if (
+    busy &&
+    modelWaitStartedAt > 0 &&
+    !assistantTextSeen &&
+    Date.now() - modelWaitStartedAt >= REASONING_STATUS_DELAY_MS &&
+    ui.status.textContent === "Streaming"
+  ) {
+    setStatus("Reasoning…", "streaming");
+  }
+}
+
+function beginModelWait() {
+  assistantTextSeen = false;
+  modelWaitStartedAt = Date.now();
+}
+
+function resetModelWait() {
+  assistantTextSeen = false;
+  modelWaitStartedAt = 0;
+}
+
+function noteAssistantOutput() {
+  assistantTextSeen = true;
+  if (ui.status.textContent === "Reasoning…") {
+    setStatus("Streaming", "streaming");
+  }
 }
 
 function stopTurnTimer() {
@@ -251,6 +280,7 @@ function stopTurnTimer() {
   }
   turnTimerTurn = "";
   turnStartedAt = 0;
+  resetModelWait();
   ui.turnTimer.hidden = true;
   ui.turnTimer.textContent = "";
 }
@@ -1083,6 +1113,7 @@ function handleNativeMessage(message) {
 }
 
 function resetStream(message) {
+  resetModelWait();
   const next = resetView({oldestSeq: message.oldest_seq, mode: viewMode});
   lastSeq = next.lastSeq;
   viewStartSeq = next.viewStartSeq;
@@ -1131,6 +1162,7 @@ function applyEvent(event) {
       rememberLiveSession(event.session_id);
       setStatus("Streaming", "streaming");
       startTurnTimer(event.turn_id || currentTurn || "");
+      beginModelWait();
       if (event.model || event.model_config) {
         addSystem(`Model: ${event.model_config || event.model}`);
       }
@@ -1154,6 +1186,7 @@ function applyEvent(event) {
       showUsage(event);
       break;
     case "approval.request":
+      resetModelWait();
       addApprovalRequest(event);
       break;
     case "approval.resolved":
@@ -1193,6 +1226,7 @@ function appendDelta(event) {
   if (!text) {
     return;
   }
+  noteAssistantOutput();
   const item = event.item_id || null;
   let node = item ? assistantByItem.get(item) : assistantNode;
   if (!node || (item && assistantItem && item !== assistantItem && node === assistantNode)) {
@@ -1209,6 +1243,7 @@ function appendDelta(event) {
 }
 
 function finalMessage(event) {
+  noteAssistantOutput();
   const text = String(event.text || "");
   const item = event.item_id || null;
   let node = item ? assistantByItem.get(item) : assistantNode;
@@ -1227,6 +1262,7 @@ function finalMessage(event) {
 }
 
 function abortMessage(event) {
+  resetModelWait();
   const item = event.item_id || assistantItem;
   const node = item ? assistantByItem.get(item) : assistantNode;
   if (node) {
@@ -1242,6 +1278,7 @@ function abortMessage(event) {
 }
 
 function addToolCall(event) {
+  noteAssistantOutput();
   const details = document.createElement("details");
   details.className = "tool";
   const summary = document.createElement("summary");
@@ -1513,6 +1550,7 @@ function clearApprovals() {
 }
 
 function startSessionReplay(event) {
+  resetModelWait();
   const next = historyEntryView({
     lastSeq,
     sessionID: event.session_id,
@@ -3202,6 +3240,7 @@ function stopTurn() {
     return;
   }
   setStatus("Stopping…", "streaming");
+  resetModelWait();
   ui.stop.disabled = true;
   post({
     v: PROTOCOL_VERSION,
