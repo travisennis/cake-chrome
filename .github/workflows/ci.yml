@@ -32,3 +32,5 @@ jobs:
           cp -R extension dist/extension
       - name: Install QA
         run: bash scripts/install-qa.sh
+      - name: Dev Chrome QA
+        run: bash scripts/dev-chrome-test.sh

@@ -56,6 +56,21 @@ Run the checks in [manual-qa.md](manual-qa.md) for lifecycle, approval, and
 install-boundary QA. The rest of this document covers the Chrome setup and
 side-panel debugging details.
 
+For a desktop-Chrome development profile, run:
+
+```sh
+just dev-chrome
+```
+
+It builds `dist`, writes the profile-local native manifest under
+`.dev-chrome/profile/NativeMessagingHosts/`, and launches Chrome with
+`CAKE_CHROME_STATE_DIR=.dev-chrome/state`. On the first run, enable Developer
+mode at `chrome://extensions`, choose **Load unpacked**, and select
+`dist/extension`; branded Chrome ignores `--load-extension`, so this click
+cannot be automated. Re-running the recipe reuses the profile and does not
+start a second browser. Use `just dev-chrome-test` for the offline fake-browser
+check.
+
 The extension has no build step, but a real side-panel smoke test needs a
 Chromium browser, an unpacked extension, and a native-messaging host. Keep that
 work in a disposable profile; do not load development builds into the desktop

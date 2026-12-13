@@ -18,10 +18,13 @@ just install                    # ~/bin/cake-chrome-host
 just smoke-installed            # real model; Chrome for Testing
 ```
 
-For the manual browser flow, a profile-local native manifest is enough:
+For the manual browser flow, `just dev-chrome` builds the extension and host,
+writes the profile-local native manifest, and launches a dedicated Chrome
+profile with an isolated state directory. Load `dist/extension` unpacked on the
+first run, then reuse that profile. The manifest lives at:
 
 ```text
-<user-data-dir>/NativeMessagingHosts/com.travisennis.cake_chrome.json
+.dev-chrome/profile/NativeMessagingHosts/com.travisennis.cake_chrome.json
 ```
 
 Its `allowed_origins` must name the exact extension ID Chrome shows. The page
@@ -68,7 +71,7 @@ want the checks to touch the desktop installation.
 | 12 | Hook missing/stale | Run `cake-chrome-host approval uninstall`, send a project prompt, then install a hook pointing at a different host binary and retry. | Both attempts fail with `approval_unavailable` before `turn.accepted`; no Cake process starts. The panel shows a short message, **Open Settings** → Environment, a copyable `cake-chrome-host approval install`, and **Technical detail**. Page mode still works. Reinstall the current hook before continuing. |
 | 13 | Workspace rejection | Send a prompt naming a path that is not in `workspaces.json`. | The daemon returns `workspace_not_allowed`; no Cake process starts; the allowlist is unchanged. The panel shows a short message with **Open Settings** → Workspaces, a copyable `workspace list` command, and collapsed detail. The selector normally makes this hard by only offering allowlisted paths. |
 | 14 | Uninstall/upgrade | Remove the native manifest and reconnect; restore/reinstall it and reconnect; repeat install and uninstall. | Missing manifest shows the setup card with install/doctor steps, **Open Settings**, **Copy setup commands**, **Retry**, and collapsed detail instead of a long raw error; reinstall reconnects; install is idempotent; uninstall removes only this host's manifest. `just install-qa` covers the CLI path offline. |
-| 15 | Chrome stable | Load `dist/extension` unpacked from `chrome://extensions`, copy the displayed ID, write the profile-local manifest, and run checks 1, 2, 7, and 8. | Same results as Chrome for Testing. Branded Chrome ignores `--load-extension`; the manual **Load unpacked** path is required. |
+| 15 | Chrome stable | Run `just dev-chrome`, load `dist/extension` unpacked from `chrome://extensions`, and run checks 1, 2, 7, and 8. | Same results as Chrome for Testing. Branded Chrome ignores `--load-extension`; the manual **Load unpacked** path is required. |
 | 16 | Chrome for Testing | Run the automated smoke and the full matrix in a disposable profile. | `just smoke-installed` passes, including page question, Stop, approval, and no orphan Cake. |
 | 17 | Linux / Edge / Brave | Run the same matrix on each target when a machine is available. | Record the browser version and any platform-specific native-manifest path. These are manual-only until runners exist. |
 | 18 | GUI provider credential | Launch Chrome from Finder or the Dock, not a shell. Store the provider variable with `cake-chrome-host env set NAME`, then ask a page question. | The answer succeeds without exporting the variable to the shell that launched Chrome. `cake-chrome-host env list` shows the name, not the value; `doctor` reports the file as present. |

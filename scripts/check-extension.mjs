@@ -26,6 +26,14 @@ assert(
   hostDefaultID === extensionID,
   `host install default ${hostDefaultID ?? "(missing)"} does not match the manifest key ID ${extensionID}`,
 );
+const devChromeDefaultID = readFileSync(
+  join(root, "scripts", "dev-chrome.sh"),
+  "utf8",
+).match(/^default_extension_id=([a-p]{32})$/m)?.[1];
+assert(
+  devChromeDefaultID === extensionID,
+  `dev-chrome default ${devChromeDefaultID ?? "(missing)"} does not match the manifest key ID ${extensionID}`,
+);
 
 assert(manifest.manifest_version === 3, "manifest_version must be 3");
 assert(manifest.background?.service_worker, "background.service_worker is required");

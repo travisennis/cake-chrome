@@ -38,13 +38,23 @@ build:
 version-check: build
     ./dist/cake-chrome-host version | grep -q 'cake-chrome-host '
 
-ci: fmt-check vet test extension-check build version-check install-qa
+ci: fmt-check vet test extension-check build version-check install-qa dev-chrome-test
 
 install:
     go build -o "{{env_var('HOME')}}/bin/cake-chrome-host" ./host/cmd/cake-chrome-host
 
 install-qa: build
     bash scripts/install-qa.sh
+
+# Desktop Chrome development profile: build, write the profile-local native
+# manifest, and launch with an isolated state directory. First run needs one
+# Load unpacked click because branded Chrome ignores --load-extension.
+dev-chrome: build
+    bash scripts/dev-chrome.sh
+
+# Offline check of the dev-chrome recipe using a fake Chrome executable.
+dev-chrome-test: build
+    bash scripts/dev-chrome-test.sh
 
 doctor: build
     if [ -x "$HOME/bin/cake-chrome-host" ]; then CAKE_CHROME_HOST_BIN="$HOME/bin/cake-chrome-host" ./dist/cake-chrome-host doctor; else ./dist/cake-chrome-host doctor; fi

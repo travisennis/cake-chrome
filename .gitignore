@@ -2,6 +2,7 @@
 /bin/
 /node_modules/
 .smoke/
+.dev-chrome/
 .DS_Store
 .env
 *.log

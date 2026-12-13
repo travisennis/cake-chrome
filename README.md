@@ -198,6 +198,8 @@ just hooks
 just build
 just ci
 just install-qa
+just dev-chrome
+just dev-chrome-test
 just doctor
 just smoke
 just smoke-installed
@@ -292,7 +294,30 @@ daemon. See
 [docs/extension-development.md](docs/extension-development.md) for prerequisites
 and the manual debugging workflow.
 
-For the desktop-Chrome flow:
+### Desktop Chrome development profile
+
+`just dev-chrome` builds the host and extension, writes
+`.dev-chrome/profile/NativeMessagingHosts/com.travisennis.cake_chrome.json`
+pointing at `dist/cake-chrome-host`, and launches desktop Chrome with
+`CAKE_CHROME_STATE_DIR=.dev-chrome/state`. The profile and state directory are
+gitignored and independent of your normal Chrome profile.
+
+On the first run, open `chrome://extensions`, enable Developer mode, choose
+**Load unpacked**, and select `dist/extension`. Branded Chrome ignores
+`--load-extension`, so that one click cannot be automated. Later runs reuse the
+profile; reload the extension after extension changes. Re-running the recipe
+while the profile is open does not start a second browser. Set
+`CAKE_CHROME_DEV_BROWSER=/path/to/chrome` to use Chromium or another channel.
+
+Stop the development daemon with:
+
+```sh
+CAKE_CHROME_STATE_DIR="$PWD/.dev-chrome/state" ./dist/cake-chrome-host daemon stop
+```
+
+Remove `.dev-chrome/` to reset the profile and state.
+
+For the installed desktop-Chrome flow:
 
 1. `just build`
 2. Open `chrome://extensions`, enable Developer mode, choose **Load unpacked**,
