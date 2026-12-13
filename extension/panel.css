@@ -202,6 +202,23 @@ button.primary {
   color: var(--danger);
 }
 
+.turn-timer {
+  flex: none;
+  min-width: 2.75rem;
+  border-radius: 99px;
+  background: var(--tool);
+  color: var(--muted);
+  padding: 0.1rem 0.4rem;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.turn-timer[hidden] {
+  display: none;
+}
+
 .mode-badge {
   flex: none;
   border-radius: 999px;

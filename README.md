@@ -54,7 +54,10 @@ with a notice; the committed set is mirrored only in memory-only session
 storage, never local storage or host history. The transcript follows streaming
 output only while you are near the
 bottom; scroll up to read and it stays put, with **Jump to latest** to return.
-Pending approvals sit in a tray above the composer and stay visible while the
+A live timer beside the status shows how long the current turn has been
+running, including silent reasoning and approval waits; the completed-turn
+footer keeps the final duration. Pending approvals sit in a tray above the
+composer and stay visible while the
 transcript scrolls. Assistant code blocks and resume commands have copy
 buttons.
 

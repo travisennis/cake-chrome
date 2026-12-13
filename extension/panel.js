@@ -36,6 +36,7 @@ import {
 import {createNativeClient, PROTOCOL_VERSION} from "./native-client.js";
 import {
   errorGuidance,
+  formatElapsed,
   helloCursor,
   historyEntryView,
   isNearBottom,
@@ -67,6 +68,7 @@ const GROUP_COLORS = {
 
 const ui = {
   status: document.getElementById("status"),
+  turnTimer: document.getElementById("turn-timer"),
   announcer: document.getElementById("announcer"),
   menu: document.getElementById("menu"),
   menuButton: document.getElementById("menu-button"),
@@ -169,6 +171,9 @@ let hadHello = false;
 let reconnectTimer = null;
 let currentRequest = null;
 let currentTurn = null;
+let turnTimerHandle = null;
+let turnTimerTurn = "";
+let turnStartedAt = 0;
 let busy = false;
 let workspaces = [];
 let workspacesRefreshPending = false;
@@ -218,6 +223,35 @@ let announceTimer = 0;
 function setStatus(label, state) {
   ui.status.textContent = label;
   ui.status.dataset.state = state;
+}
+
+function startTurnTimer(turnID) {
+  const id = String(turnID || "");
+  if (turnTimerHandle !== null && turnTimerTurn === id) {
+    return;
+  }
+  stopTurnTimer();
+  turnTimerTurn = id;
+  turnStartedAt = Date.now();
+  ui.turnTimer.hidden = false;
+  ui.turnTimer.title = "Elapsed time for this turn";
+  updateTurnTimer();
+  turnTimerHandle = setInterval(updateTurnTimer, 500);
+}
+
+function updateTurnTimer() {
+  ui.turnTimer.textContent = formatElapsed(Date.now() - turnStartedAt);
+}
+
+function stopTurnTimer() {
+  if (turnTimerHandle !== null) {
+    clearInterval(turnTimerHandle);
+    turnTimerHandle = null;
+  }
+  turnTimerTurn = "";
+  turnStartedAt = 0;
+  ui.turnTimer.hidden = true;
+  ui.turnTimer.textContent = "";
 }
 
 function announce(text) {
@@ -352,6 +386,9 @@ function runErrorAction() {
 
 function setBusy(next) {
   busy = next;
+  if (!next) {
+    stopTurnTimer();
+  }
   ui.stop.hidden = !next;
   ui.stop.disabled = !next;
   updateWorkspaceControls();
@@ -1080,11 +1117,13 @@ function applyEvent(event) {
       sawAssistantFinal = false;
       setBusy(true);
       setStatus("Starting Cake…", "streaming");
+      startTurnTimer(event.turn_id || "");
       announce("Cake is working.");
       break;
     case "turn.started":
       currentTurn = event.turn_id || currentTurn;
       setStatus("Streaming", "streaming");
+      startTurnTimer(event.turn_id || currentTurn || "");
       if (event.model || event.model_config) {
         addSystem(`Model: ${event.model_config || event.model}`);
       }
@@ -3361,6 +3400,7 @@ async function init() {
   ui.pageTitle.maxLength = MAX_PAGE_TITLE;
   ui.pageText.maxLength = MAX_PAGE_TEXT;
   ui.pageSelection.maxLength = MAX_SELECTION;
+  stopTurnTimer();
   clearTranscript(emptyStateText());
   resetSessions();
   renderPage();

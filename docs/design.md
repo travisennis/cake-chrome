@@ -132,7 +132,11 @@ long raw error with install/doctor steps, **Open Settings**, a copyable setup
 command, and **Retry**. The same offline callout appears in Settings.
 
 The composer always explains a disabled **Ask Cake** button: offline, a running
-turn, an in-flight replay, history mode, or an empty prompt. The transcript is a
+turn, an in-flight replay, history mode, or an empty prompt. While a turn is
+active, the header shows a live elapsed timer beside the status badge. It starts
+when the host accepts the turn, keeps counting through streaming, tool activity,
+and approval waits, and clears on completion or failure; the completed footer
+keeps the final duration. The transcript is a
 non-live labelled region with `aria-busy` during a turn; a separate polite
 announcement region reports only state changes such as connected, working,
 approval required, stopped, and complete. Streaming tokens are not announced.

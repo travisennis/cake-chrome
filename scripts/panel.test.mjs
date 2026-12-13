@@ -503,6 +503,56 @@ test("a session attachment from another mode is discarded on reopen", async () =
   assert.equal(sessionState[ATTACHMENT_DRAFT_KEY], undefined);
 });
 
+test("turn timer starts on acceptance, survives turn.started, and clears on completion", async (t) => {
+  const {elements} = installDom();
+  const {port} = installChrome();
+  const panelURL = new URL("../extension/panel.js?case=turn-timer", import.meta.url).href;
+  await import(panelURL);
+  for (let i = 0; i < 3; i += 1) await flush();
+  port.emit({v: 1, type: "hello", protocol_version: 1, capabilities: ["pages"], latest_seq: 0});
+  for (let i = 0; i < 3; i += 1) await flush();
+
+  assert.equal(elements.get("turn-timer").hidden, true);
+  const started = Date.now();
+  t.mock.timers.enable({apis: ["setInterval", "Date"], now: started});
+
+  port.emit({
+    v: 1,
+    type: "event",
+    seq: 1,
+    event: {type: "turn.accepted", turn_id: "turn-1", request_id: "request-1", workspace: ""},
+  });
+  await flush();
+  assert.equal(elements.get("turn-timer").hidden, false);
+  assert.equal(elements.get("turn-timer").textContent, "0:00");
+
+  t.mock.timers.tick(3_000);
+  port.emit({
+    v: 1,
+    type: "event",
+    seq: 2,
+    event: {type: "turn.started", turn_id: "turn-1", session_id: "session-1"},
+  });
+  await flush();
+  assert.equal(elements.get("turn-timer").textContent, "0:03");
+
+  t.mock.timers.tick(4_400);
+  assert.equal(elements.get("turn-timer").textContent, "0:07");
+
+  port.emit({
+    v: 1,
+    type: "event",
+    seq: 3,
+    event: {type: "turn.completed", turn_id: "turn-1", subtype: "success", is_error: false},
+  });
+  await flush();
+  assert.equal(elements.get("turn-timer").hidden, true);
+  assert.equal(elements.get("turn-timer").textContent, "");
+  t.mock.timers.tick(2_000);
+  assert.equal(elements.get("turn-timer").textContent, "");
+  t.mock.timers.reset();
+});
+
 test("multi-page preview marks a refreshed source stale when its tab moved", async () => {
   const {elements} = installDom();
   const {port, tabs} = installChrome([

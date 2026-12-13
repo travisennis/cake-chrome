@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   errorGuidance,
+  formatElapsed,
   helloCursor,
   historyEntryView,
   isNearBottom,
@@ -73,6 +74,15 @@ test("hello uses the latest sequence only when it is positive", () => {
   assert.equal(helloCursor({latestSeq: 44, fallback: 7}), 44);
   assert.equal(helloCursor({latestSeq: 0, fallback: 7}), 7);
   assert.equal(helloCursor({latestSeq: -1, fallback: -2}), 0);
+});
+
+test("elapsed formatting keeps a stable clock across minutes and hours", () => {
+  assert.equal(formatElapsed(0), "0:00");
+  assert.equal(formatElapsed(7_400), "0:07");
+  assert.equal(formatElapsed(62_000), "1:02");
+  assert.equal(formatElapsed(3_723_000), "1:02:03");
+  assert.equal(formatElapsed(-500), "0:00");
+  assert.equal(formatElapsed(Number.NaN), "0:00");
 });
 
 test("send gate explains every disabled state", () => {
