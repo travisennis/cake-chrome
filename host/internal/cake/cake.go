@@ -12,13 +12,13 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 	"unicode/utf8"
 
-	"github.com/travisennis/cake-chrome/host/internal/approval"
 	"github.com/travisennis/cake-chrome/host/internal/protocol"
 )
 
@@ -28,15 +28,19 @@ const (
 	stopGrace    = 5 * time.Second
 )
 
+var legacyApprovalEnvironment = []string{
+	"CAKE_CHROME_APPROVAL_SOCKET",
+	"CAKE_CHROME_APPROVAL_TOKEN",
+	"CAKE_CHROME_APPROVAL_TURN",
+	"CAKE_CHROME_APPROVAL_TIMEOUT_MS",
+}
+
 type Options struct {
 	Binary          string
 	Workspace       string
 	TurnID          string
 	ResumeSessionID string
 	ProjectMode     bool
-	ApprovalSocket  string
-	ApprovalToken   string
-	ApprovalTimeout time.Duration
 	Environment     []string
 }
 
@@ -128,15 +132,7 @@ func Start(ctx context.Context, opts Options, pages []protocol.Page, prompt stri
 	if environment == nil {
 		environment = os.Environ()
 	}
-	if opts.ProjectMode && opts.ApprovalSocket != "" && opts.ApprovalToken != "" {
-		timeout := opts.ApprovalTimeout
-		if timeout <= 0 {
-			timeout = approval.DefaultTimeout
-		}
-		cmd.Env = approval.Environment(environment, opts.ApprovalSocket, opts.ApprovalToken, opts.TurnID, timeout)
-	} else {
-		cmd.Env = approval.WithoutTurn(environment)
-	}
+	cmd.Env = withoutLegacyApproval(environment)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
@@ -176,6 +172,23 @@ func Start(ctx context.Context, opts Options, pages []protocol.Page, prompt stri
 	turn.readStdout = stdout
 	turn.stderr = stderr
 	return turn, nil
+}
+
+// withoutLegacyApproval removes the retired per-turn bridge variables so an
+// old tagged hook entry is inert and inherited values cannot activate it.
+func withoutLegacyApproval(environment []string) []string {
+	filtered := make([]string, 0, len(environment))
+	for _, entry := range environment {
+		key := entry
+		if index := strings.IndexByte(entry, '='); index >= 0 {
+			key = entry[:index]
+		}
+		if slices.Contains(legacyApprovalEnvironment, key) {
+			continue
+		}
+		filtered = append(filtered, entry)
+	}
+	return filtered
 }
 
 func arguments(projectMode bool, resumeSessionID string) []string {

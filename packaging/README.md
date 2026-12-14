@@ -86,20 +86,25 @@ sed \
   packaging/com.travisennis.cake_chrome.json.template > "$DIR/com.travisennis.cake_chrome.json"
 ```
 
-## 3. Install the approval bridge
+## 3. Migrate the retired approval bridge
 
-Project-mode tool calls use a user-level Cake `PreToolUse` hook:
+Project mode now uses Cake's configured trust, sandbox, hooks, configured gates,
+and tools; Chrome adds no per-tool approval. The old `approval install`,
+`approval status`, and `approval uninstall` commands are gone.
+
+An older install may still have the tagged Cake Chrome `PreToolUse` entry in
+`<config>/cake/hooks.json`. Run the current install once:
 
 ```sh
-cake-chrome-host approval install
-cake-chrome-host approval status
+"$HOME/bin/cake-chrome-host" install --browser chrome
 ```
 
-The hook points at the stable absolute host path used for the install. Project
-prompts are rejected with `approval_unavailable` until this entry is installed
-and matches the running host. If you move the host to a different launch path,
-run `cake-chrome-host install`; it rewrites an installed hook and stops a stale
-daemon. `doctor` warns when the hook is stale.
+It removes only the recognizable Cake Chrome entry with an `approval-hook`
+command, preserves unrelated hooks and user edits, and never creates a hooks
+file on a clean install. `uninstall` performs the same cleanup and remains
+idempotent. The panel shows the selected workspace's full path and tool
+authority before sending; an old host without the `project-tools` capability
+keeps page mode usable and disables project sends.
 
 ## 4. Verify
 
@@ -109,11 +114,12 @@ just doctor
 ```
 
 `just install-qa` builds and checks the manifest flow with a temporary `HOME`:
-first install, idempotent repeat, stable-symlink installation, repair of a
-legacy Cellar manifest and approval hook, stale-daemon detection and automatic
-replacement, browser selection, origin mismatch, stale host path, scoped
-uninstall, and repeated uninstall. It starts no browser and spends no model
-quota. `just doctor` uses `~/bin/cake-chrome-host` as the expected
+first install, no hooks file on a clean install, idempotent repeat,
+stable-symlink installation, repair of a legacy Cellar manifest, removal of a
+legacy approval hook while preserving unrelated hooks, stale-daemon detection
+and automatic replacement, browser selection, origin mismatch, stale host path,
+scoped uninstall, and repeated uninstall. It starts no browser and spends no
+model quota. `just doctor` uses `~/bin/cake-chrome-host` as the expected
 host when that binary exists, so run `just install` first after changing the
 host.
 

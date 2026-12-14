@@ -13,7 +13,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/travisennis/cake-chrome/host/internal/approval"
 	"github.com/travisennis/cake-chrome/host/internal/protocol"
 )
 
@@ -63,7 +62,7 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 func ListSessions(ctx context.Context, opts Options) ([]protocol.Session, error) {
 	cmd := exec.CommandContext(ctx, opts.Binary, "sessions", "list", "--json")
 	cmd.Dir = opts.Workspace
-	cmd.Env = approval.WithoutTurn(environment(opts.Environment))
+	cmd.Env = withoutLegacyApproval(environment(opts.Environment))
 	stdout := &limitedBuffer{limit: maxSessionListBytes}
 	stderr := &tailBuffer{limit: stderrLimit}
 	cmd.Stdout = stdout
@@ -133,7 +132,7 @@ func sessionCheckMessage(document sessionListDocument, fallback string) string {
 func Replay(ctx context.Context, opts Options, sessionID string, emit func(protocol.Event)) Result {
 	cmd := exec.CommandContext(ctx, opts.Binary, "--output-format", "stream-json", "replay", sessionID)
 	cmd.Dir = opts.Workspace
-	cmd.Env = approval.WithoutTurn(environment(opts.Environment))
+	cmd.Env = withoutLegacyApproval(environment(opts.Environment))
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return Result{Err: err}

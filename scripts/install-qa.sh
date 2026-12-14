@@ -66,6 +66,7 @@ export CAKE_BIN="$home/bin/cake"
 unset CAKE_CHROME_HOST_BIN
 
 host_bin="$home/bin/cake-chrome-host"
+hooks="$tmp/config/cake/hooks.json"
 default_id=gaddbngefogempjehahjimdphmedijnb
 extension_id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 other_id=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
@@ -73,6 +74,22 @@ other_id=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 fail() {
   echo "install-qa: $*" >&2
   exit 1
+}
+
+write_legacy_hook() {
+  local host=$1
+  mkdir -p "$(dirname "$hooks")"
+  cat >"$hooks" <<EOF
+{
+  "version": 1,
+  "hooks": {
+    "PreToolUse": [
+      {"matcher": "Bash", "hooks": [{"type": "command", "command": "existing-hook"}]},
+      {"matcher": "*", "x-cake-chrome": "approval", "hooks": [{"type": "command", "command": "exec '$host' approval-hook", "timeout": 60, "fail_closed": true}]}
+    ]
+  }
+}
+EOF
 }
 
 resolve_path() {
@@ -95,6 +112,7 @@ inode_of() {
 default_output=$("$host_bin" install --browser chrome)
 grep -Fq "chrome-extension://$default_id/" <<<"$default_output" ||
   fail "default install did not use the store extension ID"
+[ ! -e "$hooks" ] || fail "clean install created a legacy hooks file"
 "$host_bin" uninstall --browser chrome >/dev/null
 if "$host_bin" install --extension-id "" --browser chrome >/dev/null 2>&1; then
   fail "install accepted an empty extension ID"
@@ -208,7 +226,7 @@ grep -Fq "is stale; expected $host_path" "$tmp/doctor-stale.json" ||
   fail "doctor did not explain the stale host path"
 
 # A stable symlink is the Homebrew upgrade path: install must record the link,
-# not the Cellar target, in both the manifest and the approval hook.
+# not the Cellar target, in the manifest.
 stable_host="$home/opt/bin/cake-chrome-host"
 mkdir -p "$(dirname "$stable_host")"
 ln -s "$host_bin" "$stable_host"
@@ -221,27 +239,37 @@ stable_host_path=$(printf '%s\n' "$stable_output" | sed -n 's/^  host: //p')
 grep -Fq "\"path\": \"$stable_host\"" "$manifest" ||
   fail "manifest did not keep the stable symlink"
 
-"$stable_host" approval install >/dev/null
-hooks="$tmp/config/cake/hooks.json"
-grep -Fq "exec '$stable_host' approval-hook" "$hooks" ||
-  fail "approval hook did not keep the stable symlink"
+# Install migrates only the tagged Cake Chrome approval entry and leaves other
+# user hooks in place.
+write_legacy_hook "$stable_host"
+migration_output=$("$stable_host" install --extension-id "$extension_id" --browser chrome)
+grep -Fq "Removed the retired approval hook" <<<"$migration_output" ||
+  fail "install did not remove the legacy approval hook"
+grep -Fq "existing-hook" "$hooks" ||
+  fail "install removed an unrelated hook"
+if grep -Fq "approval-hook" "$hooks"; then
+  fail "install left the legacy approval hook"
+fi
 
 # Simulate an upgrade from the former Cellar-pinned layout. One install from the
-# stable path must repair both the manifest and the installed approval hook.
+# stable path must repair the manifest and remove the old tagged hook.
 legacy_host="$tmp/Cellar/cake-chrome-host/0.2.0/bin/cake-chrome-host"
 mkdir -p "$(dirname "$legacy_host")"
 cp "$host_bin" "$legacy_host"
 chmod 700 "$legacy_host"
 sed "s|\"path\": \"$stable_host\"|\"path\": \"$legacy_host\"|" "$manifest" >"$manifest.tmp"
 mv "$manifest.tmp" "$manifest"
-CAKE_CHROME_HOST_BIN="$legacy_host" "$host_bin" approval install >/dev/null
+write_legacy_hook "$legacy_host"
 repair_output=$("$stable_host" install --extension-id "$extension_id" --browser chrome)
-grep -Fq "Repaired the approval hook" <<<"$repair_output" ||
-  fail "install did not repair the legacy approval hook"
+grep -Fq "Removed the retired approval hook" <<<"$repair_output" ||
+  fail "install did not remove the legacy Cellar approval hook"
 grep -Fq "\"path\": \"$stable_host\"" "$manifest" ||
   fail "install did not repair the legacy manifest path"
-grep -Fq "exec '$stable_host' approval-hook" "$hooks" ||
-  fail "install did not rewrite the legacy approval hook"
+grep -Fq "existing-hook" "$hooks" ||
+  fail "the Cellar migration removed an unrelated hook"
+if grep -Fq "approval-hook" "$hooks"; then
+  fail "the Cellar migration left the legacy approval hook"
+fi
 
 # A daemon left by another build is detected by doctor and replaced by the shim.
 CAKE_CHROME_STATE_DIR="$daemon_root" "$host_bin" daemon run >"$tmp/daemon.log" 2>&1 &

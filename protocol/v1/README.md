@@ -57,10 +57,8 @@ since changed.
 Limits are UTF-8 bytes. URL 4,096; title 1,024; single `page` text 120,000 and
 selection 20,000; each `pages` entry text 60,000 and selection 20,000; aggregate
 `pages` text 150,000 and selection 40,000; prompt 120,000; session id 128;
-workspace path 4,096; workspace name 120. Approval fields: approval id 128; tool name 128;
-call id 128; tool input 32,000; reason 4,000. The JSON schema records the
-per-field maxima; the host enforces them as bytes and also enforces the
-aggregate limits.
+workspace path 4,096; workspace name 120. The JSON schema records the per-field
+maxima; the host enforces them as bytes and also enforces the aggregate limits.
 
 The host wraps a normalized single page (legacy `page` or a one-entry `pages`
 array) in `PAGE JSON`. For two or more pages, it emits one `PAGES JSON` array
@@ -130,39 +128,23 @@ group; Cake's normal interruption path emits `task_complete` with subtype
 `interrupted`.
 
 ```json
-{"v":1,"type":"approval","approval_id":"approval-1","decision":"allow"}
-```
-
-The panel sends `allow` or `deny` for a pending project-mode approval. The host
-rejects a decision that is no longer pending. The host also enforces the
-declared timeout and sends a sequenced `approval.resolved` event with decision
-`timeout`.
-
-```json
-{"v":1,"type":"approval.request","token":"...","turn_id":"turn-1","call_id":"call-1","tool_name":"Bash","tool_input":"{\"command\":\"go test ./...\"}"}
-```
-
-`approval.request` is the internal Cake `PreToolUse` hook protocol. The hook
-connects directly to the daemon and sends this message **before** `hello`; the
-daemon does not attach the connection to the event stream. `token` is a random
-per-turn value inherited from the project-mode Cake process. A missing or stale
-token is rejected. Extension clients cannot use this message.
-
-```json
 {"v":1,"type":"ping","request_id":"ping-1"}
 ```
 
 ## Host to extension
 
 ```json
-{"v":1,"type":"hello","protocol_version":1,"daemon_version":"0.1.0","capabilities":["pages"],"latest_seq":42}
+{"v":1,"type":"hello","protocol_version":1,"daemon_version":"0.1.0","capabilities":["pages","project-tools"],"latest_seq":42}
 ```
 
 `latest_seq` is the newest event sequence at attach time. Events with sequence
 numbers greater than the extension's `last_seq` follow, then live events.
-`capabilities` is optional. This host advertises `pages`; an extension must
-treat a missing list or a missing `pages` entry as unsupported and keep the
-single-page path. Unknown capabilities are ignored.
+`capabilities` is optional. This host advertises `pages` and `project-tools`;
+an extension must treat a missing list or a missing `pages` entry as unsupported
+and keep the single-page path. `project-tools` means project turns use Cake's
+configured trust, sandbox, hooks, and tools without per-tool Chrome approval.
+A panel must not send a `workspace` prompt to a host that does not advertise
+`project-tools`; page mode still works. Unknown capabilities are ignored.
 
 ```json
 {"v":1,"type":"workspaces","request_id":"ws-1","workspaces":[{"path":"/Users/example/Projects/cake","name":"cake"}]}
@@ -185,27 +167,11 @@ allowed. The response is not sequenced.
 ```
 
 The `diagnostics` response is not sequenced. Check ids are `host`, `cake`,
-`cake-version`, `env-file`, `model`, `credential`, and (in project mode)
-`approval`; status is `ok`, `warn`, or `fail`. `summary`, `detail`, and `action`
+`cake-version`, `env-file`, `model`, and `credential`; status is `ok`, `warn`,
+or `fail`. `summary`, `detail`, and `action`
 are bounded to 2,000 characters. Actions are operator instructions, not secret
 data. A malformed private environment file is reported without the variable name
 that caused the parse error; the host log keeps the detail.
-
-```json
-{"v":1,"type":"approval.pending","events":[{"type":"approval.request","turn_id":"turn-1","approval_id":"approval-1","tool_name":"Bash","tool_input":"{\"command\":\"go test ./...\"}","expires_at":"2026-12-10T18:30:45Z","timeout_ms":45000}]}
-```
-
-After replay, the host sends the approvals that are still pending so a
-reconnected panel can re-enable their cards. This message is not sequenced.
-
-```json
-{"v":1,"type":"approval.response","approval_id":"approval-1","decision":"allow","reason":"Approved in Cake Chrome"}
-```
-
-`approval.response` goes only to an internal approval hook connection. Cake's
-hook runner converts it to the hook decision JSON. A timeout is sent to the hook
-as `deny`; the panel receives a sequenced `approval.resolved` event with
-decision `timeout`.
 
 ```json
 {"v":1,"type":"event","seq":43,"event":{"type":"assistant.delta","turn_id":"turn-1","item_id":"msg-1","text":"The page"}}
@@ -234,15 +200,10 @@ Errors are not turn events and do not consume a sequence. Codes currently
 include `invalid_json`, `invalid_message`, `hello_required`, `already_attached`,
 `busy`, `no_active_turn`, `turn_mismatch`, `request_mismatch`,
 `workspace_not_allowed`, `workspaces_unavailable`, `sessions_unavailable`,
-`session_not_found`, `environment_unavailable`, `approval_unavailable`,
-`approval_unauthorized`, `approval_mismatch`, `approval_limit`, and
-`approval_expired`. A project prompt is rejected with `approval_unavailable`
-before `turn.accepted` when the tagged `PreToolUse` hook is missing, unreadable,
-or points at a different host binary. A prompt is rejected with
+`session_not_found`, and `environment_unavailable`. A prompt is rejected with
 `environment_unavailable` before `turn.accepted` when the private environment
-file is malformed, unreadable, or not owner-only. In both cases no Cake process
-starts. `sessions_unavailable` means Cake could not list sessions for the
-workspace; `session_not_found` means the requested id was not in that list.
+file is malformed, unreadable, or not owner-only; no Cake process starts.
+`sessions_unavailable` means Cake could not list sessions for the workspace; `session_not_found` means the requested id was not in that list.
 
 ## Events
 
@@ -256,8 +217,6 @@ workspace; `session_not_found` means the requested id was not in that list.
 | `tool.call` | `turn_id`, `call_id`, `name` | Cake requested a tool. `arguments` is the raw JSON string. |
 | `tool.output` | `turn_id`, `call_id` | Tool result, capped at 64,000 characters. |
 | `usage` | `turn_id`, `total_tokens` | Main-agent attempt usage; context fields are optional. |
-| `approval.request` | `turn_id`, `approval_id`, `tool_name`, `expires_at` | Project-mode tool approval. `tool_input` is bounded JSON text; `timeout_ms` and `call_id` may be present. |
-| `approval.resolved` | `turn_id`, `approval_id`, `decision` | Approval outcome: `allow`, `deny`, or `timeout`. `reason` may be present. |
 | `turn.completed` | `turn_id`, `subtype` | Terminal Cake outcome. `is_error`, `result`, `error`, `resume_command`, counts, denials, and the session id may be present. |
 | `turn.failed` | `turn_id`, `error` | The host could not run Cake or Cake exited without a terminal record. |
 | `session.replay.started` | `session_id`, `workspace`, `mode` | A session picker load began. The extension clears the transcript; `resume_command` may be present. |
@@ -271,6 +230,18 @@ workspace; `session_not_found` means the requested id was not in that list.
 exist only to show context pressure. Session replay events are sequenced and
 persisted like turn events, so an attached panel can deduplicate and reconnect
 by `seq`.
+
+## Retired approval bridge
+
+Protocol v1 formerly carried Chrome-side project tool approvals. The host no
+longer installs or reads a `PreToolUse` bridge, sends no approval events, and
+sets no per-turn approval environment. Project turns use Cake's configured
+trust, sandbox, hooks, and tools. An old host that still sends
+`approval.request` must not be used for project prompts; a current panel checks
+for `project-tools` and disables them. An old panel connected to a current host
+simply never receives approval events; project turns still run. `install` and
+`uninstall` remove only the tagged Cake Chrome approval entry from the user's
+hooks file.
 
 ## Chunking
 

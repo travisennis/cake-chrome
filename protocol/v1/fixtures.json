@@ -83,21 +83,6 @@
     },
     {
       "v": 1,
-      "type": "approval",
-      "approval_id": "approval-1",
-      "decision": "allow"
-    },
-    {
-      "v": 1,
-      "type": "approval.request",
-      "token": "secret-token",
-      "turn_id": "turn-1",
-      "call_id": "call-1",
-      "tool_name": "Bash",
-      "tool_input": "{\"command\":\"go test ./...\"}"
-    },
-    {
-      "v": 1,
       "type": "ping",
       "request_id": "ping-1"
     }
@@ -108,7 +93,7 @@
       "type": "hello",
       "protocol_version": 1,
       "daemon_version": "dev",
-      "capabilities": ["pages"],
+      "capabilities": ["pages", "project-tools"],
       "latest_seq": 0
     },
     {
@@ -244,34 +229,6 @@
       "type": "event",
       "seq": 7,
       "event": {
-        "type": "approval.request",
-        "turn_id": "turn-4",
-        "workspace": "/Users/example/Projects/cake",
-        "approval_id": "approval-1",
-        "call_id": "call-1",
-        "tool_name": "Bash",
-        "tool_input": "{\"command\":\"go test ./...\"}",
-        "expires_at": "2026-12-10T18:30:45Z",
-        "timeout_ms": 45000
-      }
-    },
-    {
-      "v": 1,
-      "type": "event",
-      "seq": 8,
-      "event": {
-        "type": "approval.resolved",
-        "turn_id": "turn-4",
-        "approval_id": "approval-1",
-        "decision": "allow",
-        "reason": "Approved in Cake Chrome"
-      }
-    },
-    {
-      "v": 1,
-      "type": "event",
-      "seq": 9,
-      "event": {
         "type": "turn.completed",
         "turn_id": "turn-2",
         "session_id": "7d444840-9dc0-11d1-b245-5ffdce74fad2",
@@ -283,7 +240,7 @@
     {
       "v": 1,
       "type": "event",
-      "seq": 10,
+      "seq": 8,
       "event": {
         "type": "turn.failed",
         "turn_id": "turn-3",
@@ -293,7 +250,7 @@
     {
       "v": 1,
       "type": "event",
-      "seq": 11,
+      "seq": 9,
       "event": {
         "type": "tool.call",
         "turn_id": "turn-4",
@@ -305,7 +262,7 @@
     {
       "v": 1,
       "type": "event",
-      "seq": 12,
+      "seq": 10,
       "event": {
         "type": "tool.output",
         "turn_id": "turn-4",
@@ -316,7 +273,7 @@
     {
       "v": 1,
       "type": "event",
-      "seq": 13,
+      "seq": 11,
       "event": {
         "type": "assistant.aborted",
         "turn_id": "turn-1",
@@ -326,7 +283,7 @@
     {
       "v": 1,
       "type": "event",
-      "seq": 14,
+      "seq": 12,
       "event": {
         "type": "session.replay.started",
         "session_id": "7d444840-9dc0-11d1-b245-5ffdce74fad2",
@@ -338,7 +295,7 @@
     {
       "v": 1,
       "type": "event",
-      "seq": 15,
+      "seq": 13,
       "event": {
         "type": "session.message",
         "session_id": "7d444840-9dc0-11d1-b245-5ffdce74fad2",
@@ -349,7 +306,7 @@
     {
       "v": 1,
       "type": "event",
-      "seq": 16,
+      "seq": 14,
       "event": {
         "type": "session.tool_call",
         "session_id": "7d444840-9dc0-11d1-b245-5ffdce74fad2",
@@ -361,7 +318,7 @@
     {
       "v": 1,
       "type": "event",
-      "seq": 17,
+      "seq": 15,
       "event": {
         "type": "session.tool_output",
         "session_id": "7d444840-9dc0-11d1-b245-5ffdce74fad2",
@@ -372,7 +329,7 @@
     {
       "v": 1,
       "type": "event",
-      "seq": 18,
+      "seq": 16,
       "event": {
         "type": "session.replay.completed",
         "session_id": "7d444840-9dc0-11d1-b245-5ffdce74fad2",
@@ -382,7 +339,7 @@
     {
       "v": 1,
       "type": "event",
-      "seq": 19,
+      "seq": 17,
       "event": {
         "type": "session.replay.failed",
         "session_id": "7d444840-9dc0-11d1-b245-5ffdce74fad2",
@@ -407,30 +364,6 @@
       "v": 1,
       "type": "pong",
       "request_id": "ping-1"
-    },
-    {
-      "v": 1,
-      "type": "approval.pending",
-      "events": [
-        {
-          "type": "approval.request",
-          "turn_id": "turn-4",
-          "workspace": "/Users/example/Projects/cake",
-          "approval_id": "approval-1",
-          "call_id": "call-1",
-          "tool_name": "Bash",
-          "tool_input": "{\"command\":\"go test ./...\"}",
-          "expires_at": "2026-12-10T18:30:45Z",
-          "timeout_ms": 45000
-        }
-      ]
-    },
-    {
-      "v": 1,
-      "type": "approval.response",
-      "approval_id": "approval-1",
-      "decision": "allow",
-      "reason": "Approved in Cake Chrome"
     }
   ],
   "chunks": [

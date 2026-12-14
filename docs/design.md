@@ -9,10 +9,10 @@ orphan a running turn.
 
 P0 deliberately keeps the surface small: current-page text, an editable prompt,
 a streamed answer, stop, and reconnect. The first P1 slices add a host-managed
-workspace allowlist, explicit project mode, a structured tool-approval bridge,
-native-messaging manifest install, durable event replay, session-picker
-hydration through `cake replay`, and panel-side GUI diagnostics. Screenshots and
-signed packaging come later.
+workspace allowlist, explicit project mode with visible workspace and tool
+authority, native-messaging manifest install, durable event replay, session-
+picker hydration through `cake replay`, and panel-side GUI diagnostics.
+Screenshots and signed packaging come later.
 
 ## Process model
 
@@ -38,9 +38,10 @@ side panel ──connectNative──▶ native shim ──0600 Unix socket──
   mode change clear the live id and start a fresh Cake session. Page mode adds
   `--no-tools --no-skills --no-project-config` so a page attachment cannot gain
   tool authority. Project mode omits those flags and uses Cake's normal project
-  configuration, trust decision, sandbox, and tools. A project turn also
-  receives a random approval token and socket address; the installed
-  `PreToolUse` hook uses them to ask the daemon before each tool call.
+  configuration, trust decision, sandbox, and tools. The host shows the active
+  project and its tool authority before sending; Chrome does not add a
+  per-tool approval step. It strips the retired `CAKE_CHROME_APPROVAL_*`
+  variables from every Cake environment so an old hook entry stays inert.
 
 The daemon starts on the first native connection. `CAKE_CHROME_NO_AUTOSTART=1`
 disables that for debugging. A lock file prevents two daemons; the socket is
@@ -73,9 +74,11 @@ Chrome channels on macOS). `--extension-id` defaults to the key-pinned Chrome
 Web Store ID; use it only for a differently keyed build. Install writes mode
 `0644` through a temporary file and rename. Repeating the same install leaves
 the existing file untouched; changing the host binary or extension ID replaces
-it atomically. The same command rewrites an installed approval hook that still
-names another host binary and stops a daemon whose recorded build is stale.
-Uninstall removes only that manifest path and is idempotent. Run install from
+it atomically. The same command removes the retired tagged Cake Chrome
+approval hook from `<config>/cake/hooks.json`, preserving unrelated hooks and
+user edits, and stops a daemon whose recorded build is stale. Uninstall removes
+that manifest path and the same legacy hook entry, and is idempotent. Run
+install from
 the installed host path so the manifest does not pin a build under `dist`;
 prefer the PATH entry or Homebrew symlink over the versioned Cellar path.
 
@@ -85,9 +88,8 @@ overrides that when the extension was packaged or installed elsewhere. It fails
 when an installed manifest has a different origin, more than one origin, a
 non-extension origin, or a `path` that is not the current host binary. It also
 reports a daemon whose recorded build does not match, and names
-`cake-chrome-host install` as the one repair command for a stale manifest,
-approval hook, or daemon. `just
-doctor` sets the expected host to `~/bin/cake-chrome-host` when that file
+`cake-chrome-host install` as the one repair command for a stale manifest or
+daemon. `just doctor` sets the expected host to `~/bin/cake-chrome-host` when that file
 exists, so it checks the installation Chrome will launch rather than the freshly
 built copy under `dist`. Doctor also runs `cake debug config --json` with
 page-mode flags, reporting the selected model and whether its credential is
@@ -100,13 +102,15 @@ environment file that is not owner-only, malformed, or unreadable.
 
 `just install-qa` is the offline check for this flow. It uses a temporary
 `HOME`, installs the built host and a fixed extension ID, and verifies the
-first install, an idempotent repeat, stable-symlink installation, repair of a
-legacy Cellar manifest and approval hook, stale-daemon detection and automatic
-replacement, browser scoping, an origin mismatch, a stale host path, and both
-uninstall paths. It starts no browser and makes no model calls. `just smoke-installed` is the real-browser counterpart for an
-installed host: it installs the host into `~/bin`, launches Chrome for Testing
-with a disposable profile, and drives a page question, Stop, and project
-approval. Only the page turn calls a model; the project turn uses a fake Cake.
+first install, no hooks file on a clean install, an idempotent repeat,
+stable-symlink installation, repair of a legacy Cellar manifest, removal of a
+legacy approval hook while preserving unrelated hooks, stale-daemon detection
+and automatic replacement, browser scoping, an origin mismatch, a stale host
+path, and both uninstall paths. It starts no browser and makes no model calls.
+`just smoke-installed` is the real-browser counterpart for an installed host:
+it installs the host into `~/bin`, launches Chrome for Testing with a disposable
+profile, and drives a page question, Stop, and a project turn. Only the page
+turn calls a model; the project turn uses a fake Cake.
 
 For a disposable Chrome profile, Chrome reads manifests from
 `<user-data-dir>/NativeMessagingHosts/`; the CLI targets the browser's normal
@@ -115,13 +119,16 @@ profile directory and the smoke script writes its own profile-local manifest.
 ## Extension surfaces
 
 The side panel is a task surface: a fixed header, an independently scrolling
-transcript, and a composer dock that keeps pending approvals above the prompt.
-The transcript follows new output only while the reader is within 80 CSS pixels
-of the bottom; scrolling up leaves the position alone and reveals **Jump to
-latest**. Approval cards live outside the transcript scroller in a capped tray,
-so a pending card cannot be scrolled away while the transcript is read. Setup
-and occasional operator work live in `options.html`, a tab opened from the
-panel menu. The header menu renders above the transcript on an opaque surface;
+transcript, and a composer dock. The header carries a persistent authority strip
+under the workspace selector. It names the mode, states the tool consequence,
+and shows the selected workspace's display name and full canonical path. The
+path wraps instead of relying on hover or color, so similar names and narrow
+panels remain distinguishable. A one-time notice on first enabling project
+mode was rejected: it can be dismissed, while authority must remain visible
+before every send. The transcript follows new output only while the reader is
+within 80 CSS pixels of the bottom; scrolling up leaves the position alone and
+reveals **Jump to latest**. Setup and occasional operator work live in
+`options.html`, a tab opened from the panel menu. The header menu renders above the transcript on an opaque surface;
 its items keep full-width hit targets and sit directly against the Menu control.
 Settings has read-only Workspaces, on-demand Environment checks, and
 About/setup commands. It never renders turn history or messages, and it cannot
@@ -139,27 +146,25 @@ the DOM; the options page uses the same error guidance. Unit tests exercise the
 transitions without Chrome or a host.
 
 Errors are translated into a short sentence plus at most one primary action:
-**Open Settings**, **Retry**, or **Stop**. Workspace, environment, and approval
-failures link to the relevant Settings section; session-list and replay
-failures retry the History drawer; `busy` offers Stop. A copy button carries the
-operator command (`workspace list`, `doctor`, or `approval install`) when one is
-relevant, and the bounded daemon text stays collapsed under **Technical
-detail**. When the host is missing or disconnected, a setup card replaces the
+**Open Settings**, **Retry**, or **Stop**. Workspace and environment failures
+link to the relevant Settings section; session-list and replay failures retry
+the History drawer; `busy` offers Stop. A copy button carries the operator
+command (`workspace list` or `doctor`) when one is relevant, and the bounded
+daemon text stays collapsed under **Technical detail**. When the host is missing or disconnected, a setup card replaces the
 long raw error with install/doctor steps, **Open Settings**, a copyable setup
 command, and **Retry**. The same offline callout appears in Settings.
 
 The composer always explains a disabled **Ask Cake** button: offline, a running
 turn, an in-flight replay, history mode, or an empty prompt. While a turn is
 active, the header shows a live elapsed timer beside the status badge. It starts
-when the host accepts the turn, keeps counting through streaming, tool activity,
-and approval waits, and clears on completion or failure; the completed footer
-keeps the final duration. If no assistant text arrives within a few seconds of
+when the host accepts the turn, keeps counting through streaming and tool
+activity, and clears on completion or failure; the completed footer keeps the
+final duration. If no assistant text arrives within a few seconds of
 `turn.started`, the badge changes from **Streaming** to **Reasoning…**; the first
-assistant text or tool call returns it to **Streaming**, and an approval request
-takes precedence. The transcript is a
+assistant text or tool call returns it to **Streaming**. The transcript is a
 non-live labelled region with `aria-busy` during a turn; a separate polite
 announcement region reports only state changes such as connected, working,
-approval required, stopped, and complete. Streaming tokens are not announced.
+stopped, and complete. Streaming tokens are not announced.
 Dialogs restore focus to their trigger, History focuses its selector and then
 the read-only action, and the panel respects dark mode, narrow widths, keyboard
 focus, and reduced-motion preferences. Assistant code blocks get a DOM-generated
@@ -316,48 +321,39 @@ A completed turn ends with a compact footer containing the elapsed time, short
 session id, and a copyable resume command instead of a command message in the
 transcript.
 
-## Tool approvals
+## Project tool authority and migration
 
-The approval bridge is a user-level Cake `PreToolUse` hook installed by
-`cake-chrome-host approval install`. The command edits
-`<config>/cake/hooks.json` in place, preserving every other event and entry, and
-tags its entry with `x-cake-chrome: "approval"`. `approval status` reports the
-installed command and `approval uninstall` removes only the tagged entry.
+Page mode passes `--no-tools --no-skills --no-project-config`; page text cannot
+become tool authority. Project mode is explicit and sends only a workspace from
+the host's canonical allowlist. It passes no tool, trust, or sandbox override,
+so Cake applies its configured trust decision, sandbox, hooks, configured gates,
+and model defaults. The panel does not assume a safety judge is active.
 
-The installed shell entry is deliberately inert outside a Cake Chrome project
-turn: when `CAKE_CHROME_APPROVAL_SOCKET` or `CAKE_CHROME_APPROVAL_TOKEN` is
-missing it prints `{"continue":true}` without starting the host. A stale host
-path therefore cannot break unrelated Cake runs. In a project turn the host
-sets both variables plus `CAKE_CHROME_APPROVAL_TURN` and a bounded timeout, and
-the entry executes `cake-chrome-host approval-hook`.
+The panel shows this before sending. The authority strip names **Page only**
+with **No tools · no project config**, or **Project** with **Tools on · Cake
+policy**, the workspace display name, and the full canonical path. Project mode
+also explains that Cake can edit files and run commands under the user's Cake
+policy and that Chrome does not prompt for each tool. Similar names and long
+paths remain distinguishable because the path is visible text that wraps; the
+strip never depends on color or hover. The selected option also carries the
+path.
 
-Before accepting a project prompt, the daemon reads the tagged entry and
-requires it to match the running host binary. A missing, unreadable, or stale
-entry rejects the prompt with `approval_unavailable`; no `turn.accepted` event is
-sent and no Cake process starts. Page mode is unaffected.
+The retired bridge was a user-level Cake `PreToolUse` hook tagged
+`x-cake-chrome: "approval"` in `<config>/cake/hooks.json`. It used per-turn
+`CAKE_CHROME_APPROVAL_*` values and an `approval-hook` subprocess; the host
+rejected project prompts when it was missing, stale, or unreadable. Current
+hosts no longer read, install, or set any of that. `install` and `uninstall`
+remove only the recognizable tagged entry with an `approval-hook` command,
+preserving every other event, unrelated hook, and edited entry. A host from an
+older build may still send `approval.request`; an old tagged hook is inert
+because current Cake environments strip the retired variables.
 
-The hook reads Cake's `PreToolUse` JSON, opens the owner-only Unix socket, and
-sends an `approval.request` before `hello`. The daemon checks the per-turn
-256-bit token and the active turn, records a pending approval, and broadcasts a
-sequenced `approval.request` event. The side panel renders one card per pending
-call with the tool name, call id, bounded structured input, **Allow once**, and
-**Deny** buttons. A reconnect receives the still-pending events after history
-replay, so the cards remain answerable. The decision is never sticky: every tool
-call gets a new card.
-
-The daemon denies a pending approval after 45 seconds and broadcasts
-`approval.resolved` with decision `timeout`; the hook receives `deny`, so Cake
-blocks the tool and records a permission denial. A stop, turn end, daemon
-shutdown, or hook disconnect also resolves pending approvals as `deny` with a
-reason. The hook itself waits slightly longer than the daemon and denies if the
-socket or token is unavailable, so the bridge fails closed in project mode. The
-hook entry is marked `fail_closed: true` for the same reason.
-
-This is approval, not sandbox bypass. Cake still applies its configured
-sandbox, trust decision, and tool policy after the user allows a call. A trusted
-user or project `PreToolUse` hook can independently rewrite tool arguments
-after Cake has already supplied the payload this bridge approved; those hooks
-carry the same host authority and are part of Cake's trust boundary.
+The `project-tools` hello capability is the compatibility seam. A current
+panel sends a project prompt only when the host advertises it; with an old host
+it keeps page mode usable, shows **Project unavailable · update host**, and
+tells the user to update the host and run `cake-chrome-host install`. An old
+panel connected to a current host receives no approval events but its project
+turn still runs under Cake's policy.
 
 ## Protocol and replay
 
@@ -370,8 +366,8 @@ The important invariants:
 - If the requested sequence is ahead or older than the retained buffer, the
   daemon sends `reset` and replays the retained range. The extension clears the
   transcript and continues from `oldest_seq - 1`.
-- The `workspaces`, `sessions`, `diagnostics`, and `approval.pending` messages are
-  configuration, not events; they do not consume a sequence.
+- The `workspaces`, `sessions`, and `diagnostics` messages are configuration,
+  not events; they do not consume a sequence.
 - Session replay emits sequenced `session.*` events that persist in the same
   bounded history. A replay start clears the panel transcript; a terminal event
   ends it. An unfinished replay is closed with `session.replay.failed` on the
@@ -407,9 +403,9 @@ overrides the same inherited name. This is the reliable desktop path. The file
 is `<state>/env`, owner-only, one `NAME=VALUE` per line, and never exposed to
 the extension. A malformed, unreadable, or non-`0600` file rejects the prompt
 with `environment_unavailable` before `turn.accepted`, so Cake never starts with
-a partial credential set. `CAKE_BIN` selects Cake itself. For project mode the
-host overrides `CAKE_CHROME_APPROVAL_*` with values for that turn; page mode
-strips any inherited approval variables.
+a partial credential set. `CAKE_BIN` selects Cake itself. Every Cake child strips
+inherited `CAKE_CHROME_APPROVAL_*` variables so the retired bridge cannot
+re-activate.
 
 ## GUI diagnostics
 
@@ -421,21 +417,18 @@ environment overlay. It never calls a model. The request is rejected with
 compete with Cake. The section offers a page-or-project check selector and a
 manual **Check environment** action.
 
-The report has at most seven bounded checks: `host`, `cake`, `cake-version`,
-`env-file`, `model`, `credential`, and, in project mode, `approval`. Status is
-`ok`, `warn`, or `fail`; actions name the operator command to run. The
-credential check reports only whether the selected credential is available from
-the private file, the process environment, or neither. It never serializes the
-credential name or value. A malformed private file is a generic `fail` with a
-doctor remediation; the parser detail, which can name a variable, stays in the
-host log. Project mode also reports a missing, unreadable, or stale approval hook
-before the user sends a prompt.
+The report has at most six bounded checks: `host`, `cake`, `cake-version`,
+`env-file`, `model`, and `credential`. Status is `ok`, `warn`, or `fail`;
+actions name the operator command to run. The credential check reports only
+whether the selected credential is available from the private file, the process
+environment, or neither. It never serializes the credential name or value. A
+malformed private file is a generic `fail` with a doctor remediation; the parser
+detail, which can name a variable, stays in the host log.
 
 The panel does not run diagnostics on connect, on workspace changes, or on
 startup. Open Settings → Environment and choose **Check environment** when
-needed. `environment_unavailable` and `approval_unavailable` responses show an
-**Open Settings** action in the panel; the Settings section does not retry a
-busy probe automatically. A diagnostic failure is informational only: page and
+needed. `environment_unavailable` responses show an **Open Settings** action in
+the panel; the Settings section does not retry a busy probe automatically. A diagnostic failure is informational only: page and
 project prompts remain available.
 
 The daemon starts one turn at a time and rejects a second prompt with `busy`.
@@ -481,8 +474,6 @@ new session. The session picker lists sessions through
 - Selection: 20,000 UTF-8 bytes per page; 40,000 bytes across a `pages` set.
   Selection-only and page-plus-selection modes count selection.
 - Tool output displayed by the extension: 64,000 characters.
-- Approval tool input: 32,000 characters; 32 pending approvals per turn.
-- Approval timeout: 45 seconds, then deny.
 - Event history: 2,000 events or 8 MiB, whichever comes first.
 - Session list: at most 100 entries; first prompt 500 characters.
 - Follow-up session id: at most 128 characters. The host rechecks it against
@@ -491,7 +482,7 @@ new session. The session picker lists sessions through
   never resumes a session.
 - Session transcript text and tool arguments: 64,000 bytes each; tool output
   uses the same 64,000-byte cap as live output.
-- Diagnostics: at most seven checks; `summary`, `detail`, and `action` are each
+- Diagnostics: at most six checks; `summary`, `detail`, and `action` are each
   bounded to 2,000 characters. Credential names and values are never included.
 
 The extension has no remote code, no remote images, no provider credentials, and
@@ -511,15 +502,11 @@ to `http`, `https`, and `mailto`; unsafe schemes are rendered as plain text.
 | Native manifest missing | The panel replaces the error with a setup card: install/doctor steps, **Open Settings**, copyable setup commands, and **Retry**; no daemon starts. |
 | Workspace not allowlisted | The daemon rejects the prompt with `workspace_not_allowed`; no Cake process starts. The panel shows a short message with **Open Settings** → Workspaces, a copyable `cake-chrome-host workspace list`, and collapsed detail. |
 | Allowlist unreadable | Project prompts fail with `workspaces_unavailable`; page mode still works. The panel shows **Open Settings** → Workspaces and the same copyable list command. |
-| Approval hook not installed | Project prompts fail with `approval_unavailable`; no Cake process starts. Page mode still works. The panel shows **Open Settings** → Environment and a copyable `cake-chrome-host approval install`. |
+| Old host lacks `project-tools` | The panel shows **Project unavailable · update host**, disables project sends, and keeps page mode usable. Update the host and run `cake-chrome-host install`. |
 | Private env file unsafe | Prompts fail with `environment_unavailable`; no Cake process starts. The panel shows **Open Settings** → Environment and a copyable `cake-chrome-host doctor`; Settings reports the file as unsafe with the doctor remediation. |
 | Provider credential missing | Cake exits with its environment-variable error. The panel appends the `printf ... | cake-chrome-host env set NAME` command; the next prompt uses the file without a daemon restart. Settings → Environment reports the credential as missing without a name. |
 | Diagnostics busy | The daemon rejects a probe with `busy` while a turn or replay is active; Settings shows a stop-and-retry message and leaves prompt handling unchanged. |
 | Diagnostics Cake missing | Settings → Environment reports Cake as unavailable and leaves prompts available so a page question still produces Cake's own startup error. |
-| Approval hook stale or unreadable | Project prompts fail with `approval_unavailable`; no Cake process starts. Run `cake-chrome-host approval install` after fixing the hooks file. |
-| Approval hook unavailable | Its `fail_closed` entry denies project tools; unrelated Cake runs still print an allow from the inert shell branch. |
-| Approval timeout | The daemon resolves the card as `timeout`, the hook denies, and Cake records a permission denial. |
-| Panel closes during an approval | The daemon keeps waiting; a reopened panel receives the pending card and can answer until the timeout. |
 | Cake missing | `cake.Start` fails; `turn.failed` names `CAKE_BIN` and PATH. |
 | Cake exits before `task_start` | `turn.failed` includes the bounded stderr tail. |
 | Provider failure after `task_start` | Cake's `task_complete` carries the error subtype; the panel shows it. |
@@ -536,16 +523,16 @@ to `http`, `https`, and `mailto`; unsafe schemes are rendered as plain text.
 ## Roadmap
 
 - **P1 (in progress)**: host-managed workspace allowlist, project mode, the
-  `PreToolUse` approval bridge, durable event replay, session-picker hydration
-  through `cake replay`, and panel-side GUI diagnostics are implemented. Doctor
-  covers extension ID, native manifests, and the full CLI environment; the
-  Settings Environment section covers host, Cake, private env-file, page/project
-  model, credential source, and project approval readiness.
+  tool authority, durable event replay, session-picker hydration through
+  `cake replay`, and panel-side GUI diagnostics are implemented. Doctor covers
+  extension ID, native manifests, and the full CLI environment; the Settings
+  Environment section covers host, Cake, private env-file, page/project model,
+  and credential source.
 - **P2**: `cake serve --stdio` for queue/interrupt and one MCP handshake; prompt
   image attachments.
-- **P3**: browser tools with per-action approval.
+- **P3**: browser tools with their own reviewed action policy.
 
 Page mode does not expose tools. Project mode exposes Cake's normal tools, so
-the allowlist, explicit selection, Cake's trust decision, Cake's sandbox, and
-per-call approval are the boundary. Do not turn page mode into a tool-using mode
-by removing `--no-tools`.
+the allowlist, explicit selection, visible authority, and Cake's trust decision,
+sandbox, hooks, and configured gates are the boundary. Do not turn page mode
+into a tool-using mode by removing `--no-tools`.

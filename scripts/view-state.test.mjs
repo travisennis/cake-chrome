@@ -93,6 +93,10 @@ test("send gate explains every disabled state", () => {
   assert.match(sendGate({connected: false}).reason, /Connect/);
   assert.match(sendGate({connected: true, busy: true}).reason, /running/);
   assert.match(sendGate({connected: true, replaying: true}).reason, /loading/);
+  assert.match(
+    sendGate({connected: true, projectUnsupported: true, prompt: "hello"}).reason,
+    /Update cake-chrome-host/,
+  );
   assert.match(sendGate({connected: true, mode: "history"}).reason, /new session/);
   assert.match(sendGate({connected: true, prompt: "  "}).reason, /Type a question/);
   assert.deepEqual(sendGate({connected: true, prompt: "hello"}), {
@@ -119,7 +123,7 @@ test("error guidance supplies the right action and command", () => {
   assert.equal(errorGuidance("workspaces_unavailable").section, "workspaces");
   assert.equal(errorGuidance("environment_unavailable").section, "environment");
   assert.match(errorGuidance("environment_unavailable").command, /doctor/);
-  assert.match(errorGuidance("approval_unavailable").command, /approval install/);
+  assert.equal(errorGuidance("approval_unavailable"), null);
   assert.equal(errorGuidance("sessions_unavailable").retry, "sessions");
   assert.equal(errorGuidance("session_not_found").retry, "sessions");
   assert.equal(errorGuidance("session_replay_failed").retry, "sessions");

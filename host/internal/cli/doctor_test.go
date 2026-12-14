@@ -106,47 +106,6 @@ func TestDoctorValidatesNativeManifest(t *testing.T) {
 	}
 }
 
-func TestDoctorDetectsStaleApprovalHook(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
-	t.Setenv("CAKE_CHROME_STATE_DIR", filepath.Join(home, "state"))
-	t.Setenv("CAKE_CHROME_NO_AUTOSTART", "1")
-
-	fakeCake := filepath.Join(home, "cake")
-	writeFakeCake(t, fakeCake, `{"status":"ok","data":{"model":{"name":"fake-model","source":"default_model","configured":true,"credential":null}}}`)
-	t.Setenv("CAKE_BIN", fakeCake)
-
-	oldHost := filepath.Join(home, "old", "cake-chrome-host")
-	if err := os.MkdirAll(filepath.Dir(oldHost), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	writeExecutable(t, oldHost, "#!/bin/sh\n")
-	t.Setenv("CAKE_CHROME_HOST_BIN", oldHost)
-	if _, err := config.InstallApprovalHook(); err != nil {
-		t.Fatal(err)
-	}
-
-	newHost := filepath.Join(home, "bin", "cake-chrome-host")
-	if err := os.MkdirAll(filepath.Dir(newHost), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	writeExecutable(t, newHost, "#!/bin/sh\nexit 0\n")
-	t.Setenv("CAKE_CHROME_HOST_BIN", newHost)
-	extensionID := strings.Repeat("a", 32)
-	if _, err := config.InstallNativeManifest("chrome", extensionID); err != nil {
-		t.Fatal(err)
-	}
-
-	report, _ := doctor(extensionID)
-	approvalCheck := checkNamed(t, report, "approvals")
-	if approvalCheck.Status != "warn" ||
-		!strings.Contains(approvalCheck.Detail, "different host binary") ||
-		!strings.Contains(approvalCheck.Detail, "run cake-chrome-host install") {
-		t.Fatalf("stale approval check = %+v", approvalCheck)
-	}
-}
-
 func TestCheckDaemonDetectsStaleBuild(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "state")
 	t.Setenv("CAKE_CHROME_STATE_DIR", root)

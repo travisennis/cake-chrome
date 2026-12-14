@@ -26,7 +26,6 @@ const (
 	checkEnvFile     = "env-file"
 	checkModel       = "model"
 	checkCredential  = "credential"
-	checkApproval    = "approval"
 
 	statusOK        = "ok"
 	statusWarn      = "warn"
@@ -60,7 +59,7 @@ func Run(ctx context.Context, opts Options) protocol.DiagnosticsReport {
 	report := protocol.DiagnosticsReport{
 		Mode:      opts.Mode,
 		Workspace: opts.Workspace,
-		Checks:    make([]protocol.DiagnosticCheck, 0, 7),
+		Checks:    make([]protocol.DiagnosticCheck, 0, 6),
 	}
 	add := func(id, status, summary, detail, action string) {
 		report.Checks = append(report.Checks, protocol.DiagnosticCheck{
@@ -171,28 +170,6 @@ func Run(ctx context.Context, opts Options) protocol.DiagnosticsReport {
 		}
 	}
 
-	if opts.Mode == "project" {
-		status, err := config.ReadApprovalHookStatus()
-		switch {
-		case err != nil:
-			add(checkApproval, statusFail,
-				"project mode cannot read the approval hook",
-				"",
-				"Run `cake-chrome-host doctor`; then run `cake-chrome-host approval install`.")
-		case !status.Installed:
-			add(checkApproval, statusFail,
-				"project mode requires the approval hook",
-				"The tagged PreToolUse hook is not installed.",
-				"Run `cake-chrome-host approval install` in a terminal, then retry.")
-		case !status.MatchesCurrent:
-			add(checkApproval, statusFail,
-				"the approval hook targets a different host binary",
-				"",
-				"Run `cake-chrome-host approval install` in a terminal, then retry.")
-		default:
-			add(checkApproval, statusOK, "approval hook installed", "", "")
-		}
-	}
 	return report
 }
 

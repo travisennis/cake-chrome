@@ -79,44 +79,13 @@ func TestWorkspaceCommands(t *testing.T) {
 	}
 }
 
-func TestApprovalCommands(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	host := filepath.Join(t.TempDir(), "cake-chrome-host")
-	if err := os.WriteFile(host, []byte("#!/bin/sh\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("CAKE_CHROME_HOST_BIN", host)
-
+func TestApprovalCommandRetired(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	if code := Run([]string{"approval", "install"}, strings.NewReader(""), &stdout, &stderr); code != 0 {
-		t.Fatalf("approval install exit %d: %s", code, stderr.String())
+	if code := Run([]string{"approval", "install"}, strings.NewReader(""), &stdout, &stderr); code != 2 {
+		t.Fatalf("approval exit %d, want 2", code)
 	}
-	if !strings.Contains(stdout.String(), "Installed approval hook") {
-		t.Fatalf("install output = %q", stdout.String())
-	}
-
-	stdout.Reset()
-	stderr.Reset()
-	if code := Run([]string{"approval", "status", "--json"}, strings.NewReader(""), &stdout, &stderr); code != 0 {
-		t.Fatalf("approval status exit %d: %s", code, stderr.String())
-	}
-	var status config.ApprovalHookStatus
-	if err := json.Unmarshal(stdout.Bytes(), &status); err != nil {
-		t.Fatal(err)
-	}
-	if !status.Installed || !status.MatchesCurrent {
-		t.Fatalf("approval status = %+v", status)
-	}
-
-	stdout.Reset()
-	stderr.Reset()
-	if code := Run([]string{"approval", "uninstall"}, strings.NewReader(""), &stdout, &stderr); code != 0 {
-		t.Fatalf("approval uninstall exit %d: %s", code, stderr.String())
-	}
-	stdout.Reset()
-	stderr.Reset()
-	if code := Run([]string{"approval", "status"}, strings.NewReader(""), &stdout, &stderr); code != 1 {
-		t.Fatalf("approval status after uninstall exit %d, want 1", code)
+	if !strings.Contains(stderr.String(), "unknown command") {
+		t.Fatalf("retired approval error = %q", stderr.String())
 	}
 }
 
@@ -194,46 +163,54 @@ func TestNativeManifestCommands(t *testing.T) {
 	}
 }
 
-func TestInstallRepairsStaleApprovalHook(t *testing.T) {
+func TestInstallRemovesLegacyApprovalHook(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("CAKE_CHROME_STATE_DIR", filepath.Join(home, "state"))
 
-	oldHost := filepath.Join(home, "old", "cake-chrome-host")
-	if err := os.MkdirAll(filepath.Dir(oldHost), 0o755); err != nil {
+	host := filepath.Join(home, "bin", "cake-chrome-host")
+	if err := os.MkdirAll(filepath.Dir(host), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(oldHost, []byte("#!/bin/sh\n"), 0o700); err != nil {
+	if err := os.WriteFile(host, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("CAKE_CHROME_HOST_BIN", oldHost)
-	if _, err := config.InstallApprovalHook(); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv("CAKE_CHROME_HOST_BIN", host)
 
-	newHost := filepath.Join(home, "bin", "cake-chrome-host")
-	if err := os.MkdirAll(filepath.Dir(newHost), 0o755); err != nil {
+	hooks, err := config.CakeHooksPath()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(newHost, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(hooks), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("CAKE_CHROME_HOST_BIN", newHost)
+	legacy := `{
+  "version": 1,
+  "hooks": {
+    "PreToolUse": [
+      {"matcher": "Bash", "hooks": [{"type": "command", "command": "existing-hook"}]},
+      {"matcher": "*", "x-cake-chrome": "approval", "hooks": [{"type": "command", "command": "exec '/old/cake-chrome-host' approval-hook"}]}
+    ]
+  }
+}`
+	if err := os.WriteFile(hooks, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	var stdout, stderr bytes.Buffer
 	if code := Run([]string{"install", "--extension-id", strings.Repeat("a", 32), "--browser", "chrome"}, strings.NewReader(""), &stdout, &stderr); code != 0 {
 		t.Fatalf("install exit %d: %s", code, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "Repaired the approval hook") {
+	if !strings.Contains(stdout.String(), "Removed the retired approval hook") {
 		t.Fatalf("install output = %q", stdout.String())
 	}
-	status, err := config.ReadApprovalHookStatus()
+	raw, err := os.ReadFile(hooks)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !status.MatchesCurrent || status.Command != config.ApprovalHookCommand(newHost) {
-		t.Fatalf("approval status = %+v", status)
+	if strings.Contains(string(raw), "approval-hook") || !strings.Contains(string(raw), "existing-hook") {
+		t.Fatalf("legacy approval migration changed the wrong hooks:\n%s", raw)
 	}
 }
 

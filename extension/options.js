@@ -153,7 +153,7 @@ function handleMessage(message) {
       break;
     default:
       // Options requests only the allowlist and diagnostics. Event frames,
-      // replay state, approvals, and session history are intentionally ignored.
+      // replay state, and session history are intentionally ignored.
       break;
   }
 }

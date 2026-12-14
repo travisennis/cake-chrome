@@ -8,7 +8,6 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
-	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -17,7 +16,6 @@ import (
 	"net"
 	"os"
 	"os/signal"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,21 +30,18 @@ import (
 )
 
 const (
-	clientBuffer        = 4096
-	maxHistory          = 2_000
-	maxHistoryBytes     = 8 << 20
-	defaultApprovalWait = 45 * time.Second
-	maxPendingApprovals = 32
-	sessionListTimeout  = 15 * time.Second
+	clientBuffer       = 4096
+	maxHistory         = 2_000
+	maxHistoryBytes    = 8 << 20
+	sessionListTimeout = 15 * time.Second
 )
 
 type Options struct {
-	Root            string
-	Socket          string
-	CakeBin         string
-	Version         string
-	PageWorkdir     string
-	ApprovalTimeout time.Duration
+	Root        string
+	Socket      string
+	CakeBin     string
+	Version     string
+	PageWorkdir string
 }
 
 type Daemon struct {
@@ -64,20 +59,10 @@ type activeTurn struct {
 	requestID     string
 	mode          string
 	workspace     string
-	approvalToken string
 	environment   []string
 	mu            sync.Mutex
 	turn          *cake.Turn
 	stopRequested bool
-	approvalMu    sync.Mutex
-	approvals     map[string]*pendingApproval
-}
-
-type pendingApproval struct {
-	id    string
-	hook  *client
-	event protocol.Event
-	timer *time.Timer
 }
 
 func (a *activeTurn) setTurn(turn *cake.Turn) {
@@ -111,9 +96,6 @@ func Run(ctx context.Context, opts Options) error {
 	opts.Socket = socket
 	if opts.Version == "" {
 		opts.Version = "dev"
-	}
-	if opts.ApprovalTimeout <= 0 {
-		opts.ApprovalTimeout = defaultApprovalWait
 	}
 	if opts.CakeBin == "" {
 		binary, err := config.ResolveCake()
@@ -208,7 +190,6 @@ func (d *Daemon) shutdown() {
 	active := d.active
 	d.activeMu.Unlock()
 	if active != nil {
-		d.resolveAllApprovals(active, protocol.ApprovalDeny, "host shutting down")
 		active.stop()
 	}
 	d.hub.close()
@@ -235,7 +216,6 @@ func (d *Daemon) handle(conn net.Conn) {
 		close(writerDone)
 	}()
 	defer func() {
-		d.dropApprovalsForClient(client)
 		d.hub.remove(client)
 		client.close()
 		_ = conn.Close()
@@ -260,11 +240,6 @@ func (d *Daemon) handle(conn net.Conn) {
 			continue
 		}
 		if !hello {
-			if message.Type == "approval.request" {
-				d.approvalRequest(client, message)
-				hello = true
-				continue
-			}
 			if message.Type != "hello" {
 				client.enqueue(protocol.ErrorMessage(message.RequestID, "hello_required", "send hello before any other message"))
 				return
@@ -277,7 +252,6 @@ func (d *Daemon) handle(conn net.Conn) {
 				return
 			}
 			hello = true
-			d.sendPendingApprovals(client)
 			continue
 		}
 		switch message.Type {
@@ -297,10 +271,6 @@ func (d *Daemon) handle(conn net.Conn) {
 			d.prompt(client, message)
 		case "stop":
 			d.stop(client, message)
-		case "approval":
-			d.approvalDecision(client, message)
-		case "approval.request":
-			client.enqueue(protocol.ErrorMessage(message.RequestID, "invalid_message", "approval.request is only accepted before hello"))
 		}
 	}
 	if err := scanner.Err(); err != nil && !errors.Is(err, net.ErrClosed) {
@@ -326,7 +296,6 @@ func (d *Daemon) prompt(client *client, message protocol.ClientMessage) {
 		requestID: message.RequestID,
 		mode:      mode,
 		workspace: workspace,
-		approvals: make(map[string]*pendingApproval),
 	}
 	d.active = active
 	d.activeMu.Unlock()
@@ -334,12 +303,6 @@ func (d *Daemon) prompt(client *client, message protocol.ClientMessage) {
 	fail := func(code, text string) {
 		d.finish(active)
 		client.enqueue(protocol.ErrorMessage(message.RequestID, code, text))
-	}
-	if mode == "project" {
-		if err := projectApprovalHookError(); err != nil {
-			fail("approval_unavailable", err.Error())
-			return
-		}
 	}
 	environment, err := config.Environment(d.opts.Root)
 	if err != nil {
@@ -358,9 +321,6 @@ func (d *Daemon) prompt(client *client, message protocol.ClientMessage) {
 		}
 	}
 	active.environment = environment
-	if mode == "project" {
-		active.approvalToken = newToken()
-	}
 
 	d.hub.broadcast(protocol.Event{
 		Type:      "turn.accepted",
@@ -387,9 +347,6 @@ func (d *Daemon) runTurn(active *activeTurn, message protocol.ClientMessage, wor
 		TurnID:          active.id,
 		ResumeSessionID: message.SessionID,
 		ProjectMode:     active.mode == "project",
-		ApprovalSocket:  d.opts.Socket,
-		ApprovalToken:   active.approvalToken,
-		ApprovalTimeout: d.opts.ApprovalTimeout,
 		Environment:     active.environment,
 	}, pages, message.Prompt)
 	if err != nil {
@@ -409,7 +366,6 @@ func (d *Daemon) runTurn(active *activeTurn, message protocol.ClientMessage, wor
 		}
 		d.hub.broadcast(event)
 	})
-	d.resolveAllApprovals(active, protocol.ApprovalDeny, "turn ended")
 	if len(terminal) == 0 {
 		switch {
 		case result.Completed:
@@ -462,20 +418,6 @@ func environmentHint(text string) string {
 		return text
 	}
 	return text + "\n\nStore it in the host's private environment file from a terminal:\n  printf '%s' \"$" + name + "\" | cake-chrome-host env set " + name + "\nThen retry; the daemon reads the file before every turn."
-}
-
-func projectApprovalHookError() error {
-	status, err := config.ReadApprovalHookStatus()
-	switch {
-	case err != nil:
-		return fmt.Errorf("project mode needs a readable approval hook: %v; run `cake-chrome-host approval install`, then retry", err)
-	case !status.Installed:
-		return fmt.Errorf("project mode requires the approval hook, but it is not installed in %s; run `cake-chrome-host approval install`", status.Path)
-	case !status.MatchesCurrent:
-		return fmt.Errorf("the approval hook in %s targets a different host binary; run `cake-chrome-host approval install`, then retry", status.Path)
-	default:
-		return nil
-	}
 }
 
 func (d *Daemon) resolveWorkspace(requested string) (string, string, error) {
@@ -699,180 +641,7 @@ func (d *Daemon) stop(client *client, message protocol.ClientMessage) {
 		client.enqueue(protocol.ErrorMessage(message.RequestID, "request_mismatch", "request_id does not name the active turn"))
 		return
 	}
-	d.resolveAllApprovals(active, protocol.ApprovalDeny, "stopped by user")
 	active.stop()
-}
-
-func (d *Daemon) approvalRequest(client *client, message protocol.ClientMessage) {
-	active := d.currentActive()
-	if active == nil || active.mode != "project" {
-		client.enqueue(protocol.ErrorMessage(message.RequestID, "approval_unavailable", "no project-mode turn is waiting for approval"))
-		return
-	}
-	if message.TurnID != "" && message.TurnID != active.id {
-		client.enqueue(protocol.ErrorMessage(message.RequestID, "approval_mismatch", "approval request does not name the active turn"))
-		return
-	}
-	if subtle.ConstantTimeCompare([]byte(message.Token), []byte(active.approvalToken)) != 1 {
-		client.enqueue(protocol.ErrorMessage(message.RequestID, "approval_unauthorized", "approval token does not match the active turn"))
-		return
-	}
-	toolName := strings.TrimSpace(message.ToolName)
-	if toolName == "" {
-		client.enqueue(protocol.ErrorMessage(message.RequestID, "invalid_message", "approval requires a tool name"))
-		return
-	}
-	input := message.ToolInput
-	if len(input) > protocol.MaxApprovalInput {
-		input = truncate(input, protocol.MaxApprovalInput)
-	}
-	timeout := d.opts.ApprovalTimeout
-	expires := time.Now().Add(timeout)
-
-	active.approvalMu.Lock()
-	if len(active.approvals) >= maxPendingApprovals {
-		active.approvalMu.Unlock()
-		client.enqueue(protocol.ErrorMessage(message.RequestID, "approval_limit", "too many approvals are pending"))
-		return
-	}
-	id := newID("approval")
-	event := protocol.Event{
-		Type:       "approval.request",
-		TurnID:     active.id,
-		Workspace:  active.workspace,
-		ApprovalID: id,
-		CallID:     message.CallID,
-		ToolName:   toolName,
-		ToolInput:  input,
-		ExpiresAt:  expires.UTC().Format(time.RFC3339Nano),
-		TimeoutMS:  uint64(timeout.Milliseconds()),
-	}
-	pending := &pendingApproval{id: id, hook: client, event: event}
-	active.approvals[id] = pending
-	pending.timer = time.AfterFunc(timeout, func() {
-		d.resolveApproval(active, id, protocol.ApprovalTimeout, fmt.Sprintf("approval timed out after %d seconds", int(timeout.Seconds())))
-	})
-	active.approvalMu.Unlock()
-
-	d.hub.broadcast(event)
-}
-
-func (d *Daemon) approvalDecision(client *client, message protocol.ClientMessage) {
-	active := d.currentActive()
-	if active == nil {
-		client.enqueue(protocol.ErrorMessage(message.ApprovalID, "no_active_turn", "there is no active turn"))
-		return
-	}
-	if active.mode != "project" {
-		client.enqueue(protocol.ErrorMessage(message.ApprovalID, "approval_unavailable", "page mode does not use approvals"))
-		return
-	}
-	if message.TurnID != "" && message.TurnID != active.id {
-		client.enqueue(protocol.ErrorMessage(message.ApprovalID, "approval_mismatch", "approval does not name the active turn"))
-		return
-	}
-	reason := "Approved in Cake Chrome"
-	if message.Decision == protocol.ApprovalDeny {
-		reason = "Denied in Cake Chrome"
-	}
-	if !d.resolveApproval(active, message.ApprovalID, message.Decision, reason) {
-		client.enqueue(protocol.ErrorMessage(message.ApprovalID, "approval_expired", "approval is no longer pending"))
-	}
-}
-
-func (d *Daemon) resolveApproval(active *activeTurn, id, decision, reason string) bool {
-	active.approvalMu.Lock()
-	pending, ok := active.approvals[id]
-	if !ok {
-		active.approvalMu.Unlock()
-		return false
-	}
-	delete(active.approvals, id)
-	if pending.timer != nil {
-		pending.timer.Stop()
-	}
-	active.approvalMu.Unlock()
-
-	responseDecision := decision
-	if decision == protocol.ApprovalTimeout {
-		responseDecision = protocol.ApprovalDeny
-	}
-	pending.hook.enqueue(protocol.ApprovalResponseMessage(id, responseDecision, reason))
-	d.hub.broadcast(protocol.Event{
-		Type:       "approval.resolved",
-		TurnID:     active.id,
-		ApprovalID: id,
-		Decision:   decision,
-		Reason:     reason,
-	})
-	return true
-}
-
-func (d *Daemon) resolveAllApprovals(active *activeTurn, decision, reason string) {
-	for _, id := range active.pendingIDs() {
-		d.resolveApproval(active, id, decision, reason)
-	}
-}
-
-func (d *Daemon) dropApprovalsForClient(client *client) {
-	active := d.currentActive()
-	if active == nil {
-		return
-	}
-	active.approvalMu.Lock()
-	var ids []string
-	for id, pending := range active.approvals {
-		if pending.hook == client {
-			ids = append(ids, id)
-		}
-	}
-	active.approvalMu.Unlock()
-	for _, id := range ids {
-		d.resolveApproval(active, id, protocol.ApprovalDeny, "approval hook disconnected")
-	}
-}
-
-func (d *Daemon) sendPendingApprovals(client *client) {
-	active := d.currentActive()
-	if active == nil || active.mode != "project" {
-		return
-	}
-	active.approvalMu.Lock()
-	defer active.approvalMu.Unlock()
-	events := active.pendingEventsLocked()
-	if len(events) != 0 {
-		client.enqueue(protocol.ApprovalPendingMessage(events))
-	}
-}
-
-func (d *Daemon) currentActive() *activeTurn {
-	d.activeMu.Lock()
-	defer d.activeMu.Unlock()
-	return d.active
-}
-
-func (a *activeTurn) pendingIDs() []string {
-	a.approvalMu.Lock()
-	defer a.approvalMu.Unlock()
-	ids := make([]string, 0, len(a.approvals))
-	for id := range a.approvals {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	return ids
-}
-
-func (a *activeTurn) pendingEventsLocked() []protocol.Event {
-	ids := make([]string, 0, len(a.approvals))
-	for id := range a.approvals {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	events := make([]protocol.Event, 0, len(ids))
-	for _, id := range ids {
-		events = append(events, a.approvals[id].event)
-	}
-	return events
 }
 
 type client struct {
@@ -1069,14 +838,6 @@ func newID(prefix string) string {
 		return fmt.Sprintf("%s-%d", prefix, time.Now().UnixNano())
 	}
 	return prefix + "-" + hex.EncodeToString(raw[:])
-}
-
-func newToken() string {
-	var raw [32]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return newID("token") + "-" + strconv.FormatInt(time.Now().UnixNano(), 36)
-	}
-	return hex.EncodeToString(raw[:])
 }
 
 func truncate(value string, limit int) string {

@@ -78,6 +78,12 @@ for (const relative of ["panel.js", "panel.css"]) {
 for (const id of [
   "workspace",
   "workspace-mode",
+  "authority",
+  "authority-mode",
+  "authority-workspace",
+  "authority-name",
+  "authority-path",
+  "authority-detail",
   "new-session",
   "menu",
   "menu-history",
@@ -104,7 +110,6 @@ for (const id of [
   "load-session",
   "transcript",
   "jump-latest",
-  "approvals",
   "attach",
   "attach-pages",
   "attachment-label",
@@ -172,6 +177,7 @@ assert(!html.includes("diagnostics-list"), "diagnostics belong in the options pa
 assert(!html.includes('id="refresh-diagnostics"'), "the panel must not run diagnostics");
 assert(!html.includes("page-card"), "page attachment belongs in the composer");
 assert(!html.includes("sessions-card"), "sessions belong in the history drawer");
+assert(!html.includes('id="approvals"'), "the retired approval tray must not return");
 
 const optionsHtml = readFileSync(join(extension, "options.html"), "utf8");
 for (const relative of ["options.js", "options.css"]) {
@@ -207,6 +213,10 @@ assert(
 assert(
   optionsHtml.includes("cake-chrome-host doctor"),
   "options.html must document doctor",
+);
+assert(
+  !optionsHtml.includes("cake-chrome-host approval"),
+  "options.html must not document the retired approval commands",
 );
 
 for (const relative of ["background.js", "panel.js", "markdown.js", "native-client.js", "attachments.js", "view-state.js", "options.js"]) {
@@ -357,8 +367,9 @@ for (const marker of ['"compose"', '"live"', '"history"']) {
   assert(panel.includes(marker), `panel.js must track the ${marker} view mode`);
 }
 for (const marker of ['type: "approval"', '"approval.request"', '"approval.resolved"', '"approval.pending"', '"approval_unavailable"']) {
-  assert(panel.includes(marker), `panel.js must handle ${marker}`);
+  assert(!panel.includes(marker), `panel.js must not handle retired ${marker}`);
 }
+assert(panel.includes('"project-tools"'), "panel.js must gate project mode on the project-tools capability");
 for (const marker of ['"session.replay.started"', '"session.message"', '"session.replay.completed"', '"session.replay.failed"']) {
   assert(panel.includes(marker), `panel.js must handle ${marker}`);
 }
@@ -428,12 +439,13 @@ for (const marker of [
   ".captured-actions",
   ".captured-note",
   ".captured-failures",
+  ".authority",
+  ".authority-workspace",
   ".page-field",
   ".sheet",
   ".menu",
   ".menu-list",
   ".menu-list::before",
-  ".approval",
   ".markdown",
   ".md-code-head",
   ".mode-badge",
@@ -445,6 +457,10 @@ for (const marker of [
 ]) {
   assert(css.includes(marker), `panel.css must style ${marker}`);
 }
+assert(
+  css.includes(".authority-workspace") && css.includes("overflow-wrap: anywhere"),
+  "the authority strip must wrap long workspace paths",
+);
 assert(
   css.includes("body.view-history .compose-dock"),
   "panel.css must hide the compose dock in history view",

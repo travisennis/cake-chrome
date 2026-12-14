@@ -53,7 +53,7 @@ func TestRunPageReportsPrivateCredentialWithoutSecrets(t *testing.T) {
 	checkNamed(t, report, checkEnvFile, statusOK, "1 environment value(s)")
 	checkNamed(t, report, checkModel, statusOK, "fake-model")
 	checkNamed(t, report, checkCredential, statusOK, "available from the private environment file")
-	if hasCheck(report, checkApproval) {
+	if hasCheck(report, "approval") {
 		t.Fatal("page mode reported an approval check")
 	}
 	assertNoSecret(t, report, secret, "FAKE_API_KEY")
@@ -122,7 +122,7 @@ func TestRunUnsafeEnvironmentFileHidesNames(t *testing.T) {
 	assertNoSecret(t, report, secret, "FAKE_API_KEY")
 }
 
-func TestRunProjectChecksApprovalHook(t *testing.T) {
+func TestRunProjectUsesCakePolicyWithoutApprovalCheck(t *testing.T) {
 	root := t.TempDir()
 	workspace := filepath.Join(root, "project")
 	if err := os.MkdirAll(workspace, 0o755); err != nil {
@@ -131,8 +131,6 @@ func TestRunProjectChecksApprovalHook(t *testing.T) {
 	fake := writeFakeCake(t, root, `{"status":"ok","data":{"model":{"name":"project-model","source":"project_config","configured":true,"credential":{"name":"FAKE_API_KEY","present":true}}}}`)
 	argsPath := filepath.Join(root, "args")
 	t.Setenv("FAKE_CAKE_ARGS", argsPath)
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("CAKE_CHROME_HOST_BIN", writeHost(t, root))
 
 	report := Run(context.Background(), Options{
 		Root:          root,
@@ -141,9 +139,11 @@ func TestRunProjectChecksApprovalHook(t *testing.T) {
 		Mode:          "project",
 		DaemonVersion: "test",
 	})
-	checkNamed(t, report, checkApproval, statusFail, "requires the approval hook")
 	if report.Mode != "project" || report.Workspace != workspace {
 		t.Fatalf("report mode/workspace = %q/%q", report.Mode, report.Workspace)
+	}
+	if hasCheck(report, "approval") {
+		t.Fatal("project mode reported a retired approval check")
 	}
 	args, err := os.ReadFile(argsPath)
 	if err != nil {
@@ -152,17 +152,6 @@ func TestRunProjectChecksApprovalHook(t *testing.T) {
 	if strings.Contains(string(args), "--no-project-config") {
 		t.Fatalf("project diagnostics used page-mode flags: %s", args)
 	}
-	if _, err := config.InstallApprovalHook(); err != nil {
-		t.Fatal(err)
-	}
-	report = Run(context.Background(), Options{
-		Root:          root,
-		CakeBin:       fake,
-		Workspace:     workspace,
-		Mode:          "project",
-		DaemonVersion: "test",
-	})
-	checkNamed(t, report, checkApproval, statusOK, "installed")
 }
 
 func TestRunMissingCake(t *testing.T) {
@@ -187,15 +176,6 @@ func writeFakeCake(t *testing.T, root, modelConfig string) string {
 	t.Setenv("FAKE_CAKE_CONFIG", configPath)
 	path := filepath.Join(root, "fake-cake")
 	if err := os.WriteFile(path, []byte(fakeCake), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
-func writeHost(t *testing.T, root string) string {
-	t.Helper()
-	path := filepath.Join(root, "cake-chrome-host")
-	if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return path

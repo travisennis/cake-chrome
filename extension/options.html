@@ -62,6 +62,10 @@
               The host owns this allowlist. Settings can read it but cannot add, remove, or edit projects.
               Refresh also updates an open panel's selector.
             </p>
+            <p class="muted">
+              Project mode uses Cake's configured trust, sandbox, hooks, and tools.
+              Chrome does not prompt for each tool; page mode has no tools or project configuration.
+            </p>
           </div>
           <button id="refresh-workspaces" class="quiet" type="button">Refresh</button>
         </div>
@@ -129,18 +133,17 @@ cake-chrome-host workspace remove &lt;path&gt;</code></pre>
         <div class="command-block">
           <div class="command-head">
             <span>Install and diagnose</span>
-            <button class="copy-button" type="button" data-copy="cake-chrome-host install&#10;cake-chrome-host doctor&#10;cake-chrome-host approval install">Copy</button>
+            <button class="copy-button" type="button" data-copy="cake-chrome-host install&#10;cake-chrome-host doctor">Copy</button>
           </div>
           <pre><code>cake-chrome-host install
-cake-chrome-host doctor
-cake-chrome-host approval install</code></pre>
+cake-chrome-host doctor</code></pre>
         </div>
 
         <div class="setup-steps">
           <h3>Offline host setup</h3>
           <ol>
             <li>Build and install the host from the Cake Chrome checkout.</li>
-            <li>Run <code>cake-chrome-host install</code> for this browser, then restart Chrome.</li>
+            <li>Run <code>cake-chrome-host install</code> for this browser; it also removes the retired approval hook. Then restart Chrome.</li>
             <li>Open the Cake toolbar action on the page you want to use.</li>
             <li>Store provider variables with <code>cake-chrome-host env set NAME</code>; Settings never receives their names or values.</li>
           </ol>

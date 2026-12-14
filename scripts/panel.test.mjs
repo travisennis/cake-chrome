@@ -567,65 +567,81 @@ test("turn timer starts on acceptance, survives turn.started, and clears on comp
   t.mock.timers.reset();
 });
 
-test("reasoning status yields to an approval request", async (t) => {
+test("project authority shows the workspace path and Cake tool policy", async () => {
   const {elements} = installDom();
   const {port} = installChrome();
-  const panelURL = new URL("../extension/panel.js?case=reasoning-approval", import.meta.url).href;
+  const panelURL = new URL("../extension/panel.js?case=project-authority", import.meta.url).href;
+  await import(panelURL);
+  for (let i = 0; i < 3; i += 1) await flush();
+  port.emit({
+    v: 1,
+    type: "hello",
+    protocol_version: 1,
+    capabilities: ["pages", "project-tools"],
+    latest_seq: 0,
+  });
+  const project = "/Users/example/Projects/very-long-workspace-name/project";
+  port.emit({
+    v: 1,
+    type: "workspaces",
+    workspaces: [
+      {path: project, name: "project"},
+      {path: "/Users/example/Projects/other/project", name: "project"},
+    ],
+  });
+  for (let i = 0; i < 3; i += 1) await flush();
+
+  assert.equal(elements.get("authority-mode").textContent, "No tools · no project config");
+  assert.match(elements.get("authority-detail").textContent, /untrusted reference data/);
+  const projectOption = elements.get("workspace").children.find((option) => option.value === project);
+  assert.match(projectOption.textContent, /project — \/Users\/example\/Projects\/very-long-workspace-name\/project/);
+
+  elements.get("workspace").value = project;
+  elements.get("workspace").emit("change");
+  for (let i = 0; i < 3; i += 1) await flush();
+
+  assert.equal(elements.get("workspace-mode").textContent, "Project");
+  assert.equal(elements.get("workspace-mode").dataset.mode, "project");
+  assert.equal(elements.get("authority-mode").textContent, "Tools on · Cake policy");
+  assert.equal(elements.get("authority-workspace").hidden, false);
+  assert.equal(elements.get("authority-name").textContent, "project");
+  assert.equal(elements.get("authority-path").textContent, project);
+  assert.match(elements.get("authority-detail").textContent, /edit files and run commands/);
+  assert.match(elements.get("authority-detail").textContent, /does not prompt for each tool/);
+});
+
+test("an old host blocks project sends but page mode still works", async () => {
+  const {elements} = installDom();
+  const {port} = installChrome();
+  const panelURL = new URL("../extension/panel.js?case=old-host-project", import.meta.url).href;
   await import(panelURL);
   for (let i = 0; i < 3; i += 1) await flush();
   port.emit({v: 1, type: "hello", protocol_version: 1, capabilities: ["pages"], latest_seq: 0});
+  const project = "/tmp/project";
+  port.emit({v: 1, type: "workspaces", workspaces: [{path: project, name: "Project"}]});
   for (let i = 0; i < 3; i += 1) await flush();
 
-  const started = Date.now();
-  t.mock.timers.enable({apis: ["setInterval", "Date"], now: started});
-
-  port.emit({
-    v: 1,
-    type: "event",
-    seq: 1,
-    event: {type: "turn.accepted", turn_id: "turn-1", request_id: "request-1", workspace: ""},
-  });
-  port.emit({
-    v: 1,
-    type: "event",
-    seq: 2,
-    event: {type: "turn.started", turn_id: "turn-1", session_id: "session-1"},
-  });
+  elements.get("workspace").value = project;
+  elements.get("workspace").emit("change");
+  elements.get("prompt").value = "Use project tools.";
+  elements.get("prompt").emit("input");
   await flush();
-  t.mock.timers.tick(3_000);
-  assert.equal(elements.get("status").textContent, "Reasoning…");
+  assert.equal(elements.get("authority-mode").textContent, "Project unavailable · update host");
+  assert.match(elements.get("authority-detail").textContent, /per-tool Chrome approvals/);
+  assert.equal(elements.get("send").disabled, true);
+  assert.match(elements.get("send-note").textContent, /Update cake-chrome-host/);
 
-  port.emit({
-    v: 1,
-    type: "event",
-    seq: 3,
-    event: {
-      type: "approval.request",
-      approval_id: "approval-1",
-      tool_name: "Bash",
-      tool_input: "{\"command\":\"ls\"}",
-      timeout_ms: 45000,
-      workspace: "",
-    },
-  });
+  elements.get("workspace").value = "";
+  elements.get("workspace").emit("change");
+  elements.get("prompt").value = "Use the page.";
+  elements.get("prompt").emit("input");
   await flush();
-  assert.equal(elements.get("status").textContent, "Approval needed");
-
-  t.mock.timers.tick(3_000);
-  assert.equal(elements.get("status").textContent, "Approval needed");
-
-  port.emit({
-    v: 1,
-    type: "event",
-    seq: 4,
-    event: {type: "approval.resolved", approval_id: "approval-1", decision: "allow"},
-  });
+  assert.equal(elements.get("send").disabled, false);
+  elements.get("send").click();
   await flush();
-  assert.equal(elements.get("status").textContent, "Streaming");
-
-  t.mock.timers.tick(3_000);
-  assert.equal(elements.get("status").textContent, "Streaming");
-  t.mock.timers.reset();
+  const prompt = port.sent.findLast((message) => message.type === "prompt");
+  assert.ok(prompt);
+  assert.equal(prompt.workspace, undefined);
 });
 
 test("follow-ups resume until New session, workspace switch, or mode change", async () => {
@@ -634,7 +650,13 @@ test("follow-ups resume until New session, workspace switch, or mode change", as
   const panelURL = new URL("../extension/panel.js?case=follow-up", import.meta.url).href;
   await import(panelURL);
   for (let i = 0; i < 3; i += 1) await flush();
-  port.emit({v: 1, type: "hello", protocol_version: 1, capabilities: ["pages"], latest_seq: 0});
+  port.emit({
+    v: 1,
+    type: "hello",
+    protocol_version: 1,
+    capabilities: ["pages", "project-tools"],
+    latest_seq: 0,
+  });
   port.emit({v: 1, type: "workspaces", workspaces: [{path: "/tmp/project", name: "Project"}]});
   for (let i = 0; i < 3; i += 1) await flush();
 

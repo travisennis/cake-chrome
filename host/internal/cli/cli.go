@@ -14,7 +14,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/travisennis/cake-chrome/host/internal/approval"
 	"github.com/travisennis/cake-chrome/host/internal/config"
 	"github.com/travisennis/cake-chrome/host/internal/daemon"
 	"github.com/travisennis/cake-chrome/host/internal/native"
@@ -36,12 +35,10 @@ Usage:
   cake-chrome-host workspace list [--json]
   cake-chrome-host workspace add <path> [--name NAME]
   cake-chrome-host workspace remove <path>
-  cake-chrome-host approval install|status|uninstall [--json]
-  cake-chrome-host approval-hook   Internal Cake PreToolUse hook
   cake-chrome-host install [--extension-id ID] [--browser NAME]
-                                  Write the native-messaging manifest
+                                  Write the native-messaging manifest and migrate legacy hooks
   cake-chrome-host uninstall [--browser NAME]
-                                  Remove the native-messaging manifest
+                                  Remove the native-messaging manifest and legacy hooks
   cake-chrome-host doctor [--json] [--extension-id ID]
                                   Check Cake, the host, and native manifests
   cake-chrome-host version         Print the build identity
@@ -75,18 +72,10 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runEnv(args[1:], stdin, stdout, stderr)
 	case "workspace":
 		return runWorkspace(args[1:], stdout, stderr)
-	case "approval":
-		return runApproval(args[1:], stdout, stderr)
 	case "install":
 		return runInstall(args[1:], stdout, stderr)
 	case "uninstall":
 		return runUninstall(args[1:], stdout, stderr)
-	case "approval-hook":
-		if len(args) != 1 {
-			fmt.Fprintln(stderr, "usage: cake-chrome-host approval-hook")
-			return 2
-		}
-		return approval.RunHook(context.Background(), stdin, stdout, stderr)
 	case "doctor":
 		return runDoctor(args[1:], stdout, stderr)
 	default:
@@ -450,82 +439,6 @@ func runWorkspaceRemove(root string, args []string, stdout, stderr io.Writer) in
 	fmt.Fprintf(stdout, "Removed %s: %s\n", workspace.Name, workspace.Path)
 	return 0
 }
-
-func runApproval(args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: cake-chrome-host approval install|status|uninstall [--json]")
-		return 2
-	}
-	switch args[0] {
-	case "install":
-		if len(args) != 1 {
-			fmt.Fprintln(stderr, "usage: cake-chrome-host approval install")
-			return 2
-		}
-		status, err := config.InstallApprovalHook()
-		if err != nil {
-			fmt.Fprintf(stderr, "cake-chrome-host: %v\n", err)
-			return 1
-		}
-		fmt.Fprintf(stdout, "Installed approval hook in %s\n  %s\n", status.Path, status.Command)
-		return 0
-	case "uninstall":
-		if len(args) != 1 {
-			fmt.Fprintln(stderr, "usage: cake-chrome-host approval uninstall")
-			return 2
-		}
-		status, err := config.RemoveApprovalHook()
-		if err != nil {
-			fmt.Fprintf(stderr, "cake-chrome-host: %v\n", err)
-			return 1
-		}
-		fmt.Fprintf(stdout, "Removed the Cake Chrome approval hook from %s\n", status.Path)
-		return 0
-	case "status":
-		return runApprovalStatus(args[1:], stdout, stderr)
-	default:
-		fmt.Fprintf(stderr, "cake-chrome-host: unknown approval command %q\n", args[0])
-		return 2
-	}
-}
-
-func runApprovalStatus(args []string, stdout, stderr io.Writer) int {
-	set := flag.NewFlagSet("approval status", flag.ContinueOnError)
-	set.SetOutput(stderr)
-	asJSON := set.Bool("json", false, "print JSON")
-	if err := set.Parse(args); err != nil {
-		return 2
-	}
-	if set.NArg() != 0 {
-		fmt.Fprintln(stderr, "usage: cake-chrome-host approval status [--json]")
-		return 2
-	}
-	status, err := config.ReadApprovalHookStatus()
-	if err != nil {
-		fmt.Fprintf(stderr, "cake-chrome-host: %v\n", err)
-		return 1
-	}
-	if *asJSON {
-		encoder := json.NewEncoder(stdout)
-		encoder.SetIndent("", "  ")
-		if err := encoder.Encode(status); err != nil {
-			fmt.Fprintf(stderr, "cake-chrome-host: %v\n", err)
-			return 1
-		}
-	} else if status.Installed {
-		fmt.Fprintf(stdout, "Approval hook: installed\n  hooks file: %s\n  command: %s\n", status.Path, status.Command)
-		if !status.MatchesCurrent {
-			fmt.Fprintf(stdout, "  warning: installed command is not the current host binary; run `cake-chrome-host approval install` again\n")
-		}
-	} else {
-		fmt.Fprintf(stdout, "Approval hook: not installed\n  hooks file: %s\n  install with: cake-chrome-host approval install\n", status.Path)
-	}
-	if !status.Installed || !status.MatchesCurrent {
-		return 1
-	}
-	return 0
-}
-
 func runInstall(args []string, stdout, stderr io.Writer) int {
 	set := flag.NewFlagSet("install", flag.ContinueOnError)
 	set.SetOutput(stderr)
@@ -553,22 +466,11 @@ func runInstall(args []string, stdout, stderr io.Writer) int {
 	return repairInstalledHost(stdout, stderr)
 }
 
-// repairInstalledHost makes install the one command that repairs the paths and
-// the daemon left by a previous host build. The approval hook stays opt-in: it
-// is rewritten only when an existing Cake Chrome entry is present.
+// repairInstalledHost makes install the one command that removes the retired
+// approval bridge, repairs the paths, and stops the daemon left by a previous
+// host build.
 func repairInstalledHost(stdout, stderr io.Writer) int {
-	hook, err := config.ReadApprovalHookStatus()
-	switch {
-	case err != nil:
-		fmt.Fprintf(stderr, "cake-chrome-host: warning: inspect approval hook: %v\n", err)
-	case hook.Installed && !hook.MatchesCurrent:
-		repaired, err := config.InstallApprovalHook()
-		if err != nil {
-			fmt.Fprintf(stderr, "cake-chrome-host: repair approval hook: %v\n", err)
-			return 1
-		}
-		fmt.Fprintf(stdout, "Repaired the approval hook in %s\n", repaired.Path)
-	}
+	removeLegacyApprovalHook(stdout, stderr)
 
 	root, err := config.Root()
 	if err != nil {
@@ -607,7 +509,19 @@ func runUninstall(args []string, stdout, stderr io.Writer) int {
 	} else {
 		fmt.Fprintf(stdout, "No native-messaging manifest for %s\n  manifest: %s\n", status.Browser, status.Path)
 	}
+	removeLegacyApprovalHook(stdout, stderr)
 	return 0
+}
+
+func removeLegacyApprovalHook(stdout, stderr io.Writer) {
+	removal, err := config.RemoveLegacyApprovalHook()
+	if err != nil {
+		fmt.Fprintf(stderr, "cake-chrome-host: warning: remove the retired approval hook: %v\n", err)
+		return
+	}
+	if removal.Removed {
+		fmt.Fprintf(stdout, "Removed the retired approval hook from %s\n", removal.Path)
+	}
 }
 
 func runDoctor(args []string, stdout, stderr io.Writer) int {

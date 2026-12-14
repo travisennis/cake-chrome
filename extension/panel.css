@@ -235,6 +235,67 @@ button.primary {
   color: var(--accent);
 }
 
+.authority {
+  display: flex;
+  flex-direction: column;
+  gap: 0.18rem;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  padding: 0.4rem 0.55rem;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.authority[data-mode="project"] {
+  border-left: 4px solid var(--accent);
+}
+
+.authority[data-mode="unsupported"] {
+  border-style: dashed;
+  border-left-width: 1px;
+}
+
+.authority-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.15rem 0.5rem;
+  min-width: 0;
+}
+
+.authority-mode {
+  flex: none;
+  font-weight: 650;
+}
+
+.authority-workspace {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.15rem 0.35rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.authority-workspace[hidden] {
+  display: none;
+}
+
+.authority-workspace code {
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  overflow-wrap: anywhere;
+}
+
+.authority-detail {
+  margin: 0;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
 .menu {
   position: relative;
   flex: none;
@@ -773,99 +834,6 @@ button.primary {
   flex-direction: column;
   gap: 0.5rem;
   min-width: 0;
-}
-
-.approvals {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  max-height: min(42vh, 20rem);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-gutter: stable;
-}
-
-.approvals[hidden] {
-  display: none;
-}
-
-.approval {
-  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--accent) 7%, var(--panel));
-  padding: 0.65rem;
-}
-
-.approval[data-state="allow"] {
-  border-color: color-mix(in srgb, #16794a 45%, var(--line));
-  background: color-mix(in srgb, #16794a 7%, var(--panel));
-}
-
-.approval[data-state="deny"],
-.approval[data-state="timeout"] {
-  border-color: color-mix(in srgb, var(--danger) 45%, var(--line));
-  background: color-mix(in srgb, var(--danger) 7%, var(--panel));
-}
-
-.approval-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 0.5rem;
-}
-
-.approval-head h3 {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 650;
-}
-
-.approval-tool {
-  border-radius: 999px;
-  background: var(--tool);
-  padding: 0.08rem 0.45rem;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 11px;
-}
-
-.approval-note {
-  margin: 0.35rem 0 0;
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.approval-input {
-  overflow: auto;
-  max-height: 10rem;
-  margin: 0.45rem 0;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--bg);
-  padding: 0.45rem;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 11px;
-  line-height: 1.4;
-}
-
-.approval-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.4rem;
-}
-
-.approval-countdown {
-  margin-left: auto;
-  color: var(--muted);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-}
-
-.approval-result {
-  color: var(--muted);
-  font-size: 12px;
 }
 
 .composer {

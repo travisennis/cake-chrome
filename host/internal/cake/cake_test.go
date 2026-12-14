@@ -174,6 +174,22 @@ func TestPromptSkipsCompletelyEmptyPage(t *testing.T) {
 	}
 }
 
+func TestWithoutLegacyApprovalStripsOnlyBridgeVariables(t *testing.T) {
+	environment := []string{
+		"PATH=/bin",
+		"CAKE_CHROME_APPROVAL_SOCKET=/tmp/sock",
+		"CAKE_CHROME_APPROVAL_TOKEN=secret",
+		"CAKE_CHROME_APPROVAL_TURN=turn-1",
+		"CAKE_CHROME_APPROVAL_TIMEOUT_MS=45000",
+		"KEEP=value",
+	}
+	got := withoutLegacyApproval(environment)
+	want := []string{"PATH=/bin", "KEEP=value"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("filtered environment = %v, want %v", got, want)
+	}
+}
+
 func TestArgumentsKeepPageModeRestricted(t *testing.T) {
 	args := arguments(false, "")
 	for _, flag := range []string{"--no-tools", "--no-skills", "--no-project-config"} {

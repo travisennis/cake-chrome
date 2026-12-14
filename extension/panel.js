@@ -54,6 +54,7 @@ const PAGE_EDIT_NOTE = "Every field below is sent as shown. Clear a field to rem
 const PAGE_EMPTY_NOTE = "Add page text or selected text, or remove the page.";
 const MAX_SESSIONS = 100;
 const REASONING_STATUS_DELAY_MS = 3000;
+const PROJECT_TOOLS_CAPABILITY = "project-tools";
 const SETUP_COMMANDS = "cake-chrome-host install\ncake-chrome-host doctor";
 const GROUP_COLORS = {
   grey: "#8a8f98",
@@ -94,6 +95,12 @@ const ui = {
   errorDetailText: document.getElementById("error-detail-text"),
   workspace: document.getElementById("workspace"),
   workspaceMode: document.getElementById("workspace-mode"),
+  authority: document.getElementById("authority"),
+  authorityMode: document.getElementById("authority-mode"),
+  authorityWorkspace: document.getElementById("authority-workspace"),
+  authorityName: document.getElementById("authority-name"),
+  authorityPath: document.getElementById("authority-path"),
+  authorityDetail: document.getElementById("authority-detail"),
   newSession: document.getElementById("new-session"),
   historyBanner: document.getElementById("history-banner"),
   historySession: document.getElementById("history-session"),
@@ -152,7 +159,6 @@ const ui = {
   capturedClose: document.getElementById("captured-close"),
   capturedRemove: document.getElementById("captured-remove"),
   capturedSave: document.getElementById("captured-save"),
-  approvals: document.getElementById("approvals"),
   transcript: document.getElementById("transcript"),
   jumpLatest: document.getElementById("jump-latest"),
   prompt: document.getElementById("prompt"),
@@ -199,6 +205,7 @@ let pageDraft = null;
 let pageDraftIsNew = false;
 let pageEditIndex = null;
 let hasPagesCapability = false;
+let hasProjectToolsCapability = false;
 let pickerTabs = [];
 let pickerGroups = [];
 let pickerWindowOrder = [];
@@ -216,7 +223,6 @@ let assistantNode = null;
 let assistantItem = null;
 let assistantByItem = new Map();
 let toolNodes = new Map();
-let approvalCards = new Map();
 let markdownFrame = 0;
 let markdownPending = new Set();
 let sawAssistantFinal = false;
@@ -445,11 +451,13 @@ function refreshWorkspacesIfPending() {
 }
 
 function updateSend() {
+  const projectUnsupported = Boolean(selectedWorkspace) && hadHello && !hasProjectToolsCapability;
   const gate = sendGate({
     connected: hadHello,
     busy,
     replaying,
     mode: viewMode,
+    projectUnsupported,
     prompt: ui.prompt.value,
   });
   ui.send.disabled = gate.disabled;
@@ -593,7 +601,9 @@ function renderWorkspaces() {
   for (const workspace of workspaces) {
     const option = document.createElement("option");
     option.value = workspace.path;
-    option.textContent = workspace.name;
+    option.textContent = workspace.name === workspace.path
+      ? workspace.path
+      : `${workspace.name} — ${workspace.path}`;
     option.title = workspace.path;
     ui.workspace.append(option);
   }
@@ -619,12 +629,39 @@ function renderWorkspaces() {
 
 function renderWorkspaceMode() {
   const selected = workspaces.find((workspace) => workspace.path === selectedWorkspace);
-  ui.workspaceMode.textContent = selected ? "Project · tools on" : "Page only";
-  ui.workspaceMode.dataset.mode = selected ? "project" : "page";
-  ui.workspaceMode.title = selected
+  const project = Boolean(selected);
+  const checking = project && !hadHello;
+  const supported = project && hasProjectToolsCapability;
+  const state = !project ? "page" : checking ? "checking" : supported ? "project" : "unsupported";
+
+  ui.workspaceMode.textContent = project ? "Project" : "Page only";
+  ui.workspaceMode.dataset.mode = state;
+  ui.workspaceMode.title = project
     ? selected.path
     : "Page-only mode: no tools or project configuration.";
+
+  ui.authority.dataset.mode = state;
+  ui.authorityWorkspace.hidden = !project;
+  ui.authorityName.textContent = selected?.name || "";
+  ui.authorityPath.textContent = selected?.path || "";
+  if (!project) {
+    ui.authorityMode.textContent = "No tools · no project config";
+    ui.authorityDetail.textContent =
+      "Page text is untrusted reference data. Cake cannot run tools or use project configuration.";
+  } else if (checking) {
+    ui.authorityMode.textContent = "Project · checking host";
+    ui.authorityDetail.textContent = "Connect to the local host to confirm the project tool authority.";
+  } else if (!supported) {
+    ui.authorityMode.textContent = "Project unavailable · update host";
+    ui.authorityDetail.textContent =
+      "This host still requires per-tool Chrome approvals. Update cake-chrome-host, run cake-chrome-host install, then reconnect. Page mode still works.";
+  } else {
+    ui.authorityMode.textContent = "Tools on · Cake policy";
+    ui.authorityDetail.textContent =
+      "Cake can edit files and run commands in this workspace under your Cake trust, sandbox, hooks, and configured gates. Chrome does not prompt for each tool.";
+  }
   updateEmptyState();
+  updateSend();
 }
 
 function emptyStateText() {
@@ -633,9 +670,12 @@ function emptyStateText() {
   }
   const selected = workspaces.find((workspace) => workspace.path === selectedWorkspace);
   if (selected) {
-    return `New project session in ${selected.name}. Ask Cake anything; tool use needs approval.`;
+    if (!hasProjectToolsCapability) {
+      return "Project tools need an updated host. Update cake-chrome-host and reconnect; page mode still works.";
+    }
+    return `New project session in ${selected.name}. Cake can edit files and run commands under your Cake policy.`;
   }
-  return "Page-only session. Attach this page for context, then ask Cake.";
+  return "Page-only session. No tools or project config. Attach this page for context, then ask Cake.";
 }
 
 function updateEmptyState() {
@@ -674,7 +714,6 @@ function setViewMode(next) {
 }
 
 function beginNewView({focus = true, clearError: clear = true, transition = null} = {}) {
-  clearApprovals();
   clearAttachmentNotice();
   if (clear) {
     clearError();
@@ -885,7 +924,6 @@ function loadSelectedSession() {
   replayResumeCommand = "";
   currentTurn = null;
   currentRequest = null;
-  clearApprovals();
   setReplaying(true);
   setStatus("Loading session…", "streaming");
   const message = {
@@ -918,6 +956,8 @@ function connect() {
   }
   hadHello = false;
   hasPagesCapability = false;
+  hasProjectToolsCapability = false;
+  renderWorkspaceMode();
   setStatus("Connecting…", "connecting");
   ui.setupRetry.disabled = true;
   updateMenuControls();
@@ -949,7 +989,9 @@ function hostUnavailable(error) {
   client = null;
   hadHello = false;
   hasPagesCapability = false;
+  hasProjectToolsCapability = false;
   workspacesRefreshPending = false;
+  renderWorkspaceMode();
   setBusy(false);
   replayRequest = null;
   replaySession = "";
@@ -968,8 +1010,9 @@ function handleDisconnect(error) {
   client = null;
   hadHello = false;
   hasPagesCapability = false;
+  hasProjectToolsCapability = false;
   workspacesRefreshPending = false;
-  disableApprovals("Host disconnected. Reconnect to answer.");
+  renderWorkspaceMode();
   replayRequest = null;
   replaySession = "";
   replayResumeCommand = "";
@@ -1015,6 +1058,8 @@ function handleNativeMessage(message) {
       hadHello = true;
       hasPagesCapability =
         Array.isArray(message.capabilities) && message.capabilities.includes(PAGES_CAPABILITY);
+      hasProjectToolsCapability =
+        Array.isArray(message.capabilities) && message.capabilities.includes(PROJECT_TOOLS_CAPABILITY);
       attachedOnce = true;
       workspacesRefreshPending = false;
       if (!viewStartInitialized) {
@@ -1025,6 +1070,7 @@ function handleNativeMessage(message) {
       }
       clearError();
       hideSetup();
+      renderWorkspaceMode();
       setStatus("Connected", "connected");
       updateWorkspaceControls();
       updateMenuControls();
@@ -1041,11 +1087,6 @@ function handleNativeMessage(message) {
     case "sessions":
       if (message.request_id === sessionsRequest) {
         setSessionsMessage(message);
-      }
-      break;
-    case "approval.pending":
-      for (const event of message.events || []) {
-        addApprovalRequest(event);
       }
       break;
     case "pong":
@@ -1068,9 +1109,6 @@ function handleNativeMessage(message) {
       if ((code === "busy" || code === "no_active_turn") && (!currentTurn || requestID === currentRequest)) {
         setBusy(false);
       }
-      if (code.startsWith("approval_") && message.request_id) {
-        settleApproval(message.request_id, "deny", text);
-      }
       if (code === "session_not_found") {
         liveSession = "";
       }
@@ -1081,7 +1119,6 @@ function handleNativeMessage(message) {
           "sessions_unavailable",
           "session_not_found",
           "environment_unavailable",
-          "approval_unavailable",
           "invalid_message",
         ].includes(code) &&
         !currentTurn
@@ -1119,7 +1156,6 @@ function resetStream(message) {
   viewStartSeq = next.viewStartSeq;
   viewStartInitialized = next.viewStartInitialized;
   saveViewStartSeq();
-  clearApprovals();
   clearTranscript();
   replayRequest = null;
   replaySession = next.replaySession;
@@ -1143,7 +1179,6 @@ function resetStream(message) {
 function applyEvent(event) {
   switch (event.type) {
     case "turn.accepted":
-      finishPendingApprovals("Previous turn ended.");
       currentTurn = event.turn_id || null;
       currentRequest = event.request_id || currentRequest;
       currentWorkspace = String(event.workspace || "");
@@ -1184,13 +1219,6 @@ function applyEvent(event) {
       break;
     case "usage":
       showUsage(event);
-      break;
-    case "approval.request":
-      resetModelWait();
-      addApprovalRequest(event);
-      break;
-    case "approval.resolved":
-      settleApproval(event.approval_id, event.decision, event.reason);
       break;
     case "session.replay.started":
       startSessionReplay(event);
@@ -1330,225 +1358,6 @@ function showUsage(event) {
   }
 }
 
-function addApprovalRequest(event) {
-  const id = String(event.approval_id || "");
-  if (!id) {
-    return;
-  }
-  const existing = approvalCards.get(id);
-  if (existing) {
-    existing.event = event;
-    if (!existing.resolved) {
-      existing.allow.disabled = false;
-      existing.deny.disabled = false;
-      startApprovalCountdown(existing);
-    }
-    ui.approvals.hidden = false;
-    return;
-  }
-
-  const root = document.createElement("section");
-  root.className = "approval";
-  root.dataset.state = "pending";
-  root.setAttribute("role", "group");
-  root.setAttribute("aria-label", "Tool approval required");
-
-  const head = document.createElement("div");
-  head.className = "approval-head";
-  const title = document.createElement("h3");
-  title.textContent = "Approval required";
-  const tool = document.createElement("span");
-  tool.className = "approval-tool";
-  tool.textContent = String(event.tool_name || "tool");
-  head.append(title, tool);
-
-  const note = document.createElement("p");
-  note.className = "approval-note";
-  const workspacePath = String(event.workspace || currentWorkspace || "");
-  const workspace = workspaces.find((item) => item.path === workspacePath);
-  note.textContent = `Cake wants to use this tool in ${workspace?.name || workspacePath || "the project workspace"}.`;
-  if (event.call_id) {
-    note.textContent += ` Call ${event.call_id}.`;
-  }
-
-  const input = document.createElement("pre");
-  input.className = "approval-input";
-  input.textContent = formatApprovalInput(event.tool_input);
-
-  const actions = document.createElement("div");
-  actions.className = "approval-actions";
-  const allow = document.createElement("button");
-  allow.type = "button";
-  allow.className = "approval-allow";
-  allow.textContent = "Allow once";
-  const deny = document.createElement("button");
-  deny.type = "button";
-  deny.className = "approval-deny danger";
-  deny.textContent = "Deny";
-  const countdown = document.createElement("span");
-  countdown.className = "approval-countdown";
-  const result = document.createElement("span");
-  result.className = "approval-result";
-  result.hidden = true;
-  actions.append(allow, deny, countdown, result);
-  root.append(head, note, input, actions);
-
-  const card = {
-    id,
-    root,
-    allow,
-    deny,
-    countdown,
-    result,
-    event,
-    resolved: false,
-    timer: null,
-  };
-  allow.addEventListener("click", () => answerApproval(card, "allow"));
-  deny.addEventListener("click", () => answerApproval(card, "deny"));
-  approvalCards.set(id, card);
-  ui.approvals.append(root);
-  ui.approvals.hidden = false;
-  ui.approvals.scrollTop = ui.approvals.scrollHeight;
-  setStatus("Approval needed", "streaming");
-  startApprovalCountdown(card);
-  scrollToBottom();
-  announce(`Approval required for ${String(event.tool_name || "a tool")}.`);
-  if (!ui.pageDialog.open && !ui.historyDialog.open) {
-    allow.focus({preventScroll: true});
-  }
-}
-
-function formatApprovalInput(value) {
-  const raw = String(value || "");
-  if (!raw.trim()) {
-    return "No arguments";
-  }
-  try {
-    return JSON.stringify(JSON.parse(raw), null, 2);
-  } catch {
-    return raw;
-  }
-}
-
-function approvalDeadline(event) {
-  const parsed = Date.parse(String(event.expires_at || ""));
-  if (Number.isFinite(parsed)) {
-    return parsed;
-  }
-  const timeout = Number(event.timeout_ms);
-  return Date.now() + (timeout > 0 ? timeout : 45000);
-}
-
-function startApprovalCountdown(card) {
-  if (card.timer) {
-    clearInterval(card.timer);
-  }
-  const deadline = approvalDeadline(card.event);
-  const tick = () => {
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) {
-      card.countdown.textContent = "Timed out; waiting for host";
-      card.allow.disabled = true;
-      card.deny.disabled = true;
-      if (card.timer) {
-        clearInterval(card.timer);
-        card.timer = null;
-      }
-      return;
-    }
-    card.countdown.textContent = `Denies in ${Math.ceil(remaining / 1000)}s`;
-  };
-  tick();
-  card.timer = setInterval(tick, 500);
-}
-
-function answerApproval(card, decision) {
-  if (card.resolved) {
-    return;
-  }
-  card.allow.disabled = true;
-  card.deny.disabled = true;
-  card.countdown.textContent = "Sending…";
-  if (!post({
-    v: PROTOCOL_VERSION,
-    type: "approval",
-    approval_id: card.id,
-    decision,
-  })) {
-    card.allow.disabled = false;
-    card.deny.disabled = false;
-    card.countdown.textContent = "Not sent";
-  }
-}
-
-function settleApproval(id, decision, reason) {
-  const card = approvalCards.get(String(id || ""));
-  if (!card || card.resolved) {
-    return;
-  }
-  card.resolved = true;
-  if (card.timer) {
-    clearInterval(card.timer);
-    card.timer = null;
-  }
-  const state = ["allow", "deny", "timeout"].includes(decision) ? decision : "deny";
-  card.root.dataset.state = state;
-  card.allow.hidden = true;
-  card.deny.hidden = true;
-  card.countdown.hidden = true;
-  card.result.hidden = false;
-  if (state === "allow") {
-    card.result.textContent = "Allowed once. Cake continued.";
-  } else if (state === "timeout") {
-    card.result.textContent = "Denied: no answer before the timeout.";
-  } else {
-    card.result.textContent = "Denied.";
-  }
-  const detail = String(reason || "").trim();
-  if (detail && state !== "allow" && !detail.startsWith("Denied")) {
-    card.result.textContent += ` ${detail}`;
-  }
-  if (busy) {
-    const pending = [...approvalCards.values()].some((item) => !item.resolved);
-    setStatus(pending ? "Approval needed" : "Streaming", "streaming");
-  }
-}
-
-function disableApprovals(reason) {
-  for (const card of approvalCards.values()) {
-    if (card.resolved) {
-      continue;
-    }
-    if (card.timer) {
-      clearInterval(card.timer);
-      card.timer = null;
-    }
-    card.allow.disabled = true;
-    card.deny.disabled = true;
-    card.countdown.textContent = reason;
-  }
-}
-
-function finishPendingApprovals(reason) {
-  for (const card of approvalCards.values()) {
-    if (!card.resolved) {
-      settleApproval(card.id, "deny", reason);
-    }
-  }
-}
-
-function clearApprovals() {
-  for (const card of approvalCards.values()) {
-    if (card.timer) {
-      clearInterval(card.timer);
-    }
-  }
-  approvalCards.clear();
-  ui.approvals.replaceChildren();
-  ui.approvals.hidden = true;
-}
-
 function startSessionReplay(event) {
   resetModelWait();
   const next = historyEntryView({
@@ -1570,7 +1379,6 @@ function startSessionReplay(event) {
   toolNodes.clear();
   sawAssistantFinal = false;
   ui.usage.textContent = "";
-  clearApprovals();
   viewStartSeq = next.viewStartSeq;
   viewStartInitialized = next.viewStartInitialized;
   saveViewStartSeq();
@@ -1630,7 +1438,6 @@ function failSessionReplay(event) {
 }
 
 function completeTurn(event) {
-  finishPendingApprovals("Turn ended before an answer.");
   setBusy(false);
   setStatus("Connected", "connected");
   const interrupted = event.subtype === "interrupted" || event.error === "stopped by user";
@@ -1669,7 +1476,6 @@ function completeTurn(event) {
 }
 
 function failTurn(event) {
-  finishPendingApprovals("Turn ended before an answer.");
   setBusy(false);
   setStatus("Connected", "connected");
   const message = event.error || "Cake failed.";
@@ -3174,6 +2980,10 @@ function sendPrompt() {
   if (!prompt || busy || replaying || viewMode === "history" || !hadHello) {
     return;
   }
+  if (selectedWorkspace && !hasProjectToolsCapability) {
+    showError("Update cake-chrome-host before using project tools; page mode still works.");
+    return;
+  }
   const pages = includedPages(activePages());
   if (pages.some((page) => !pageHasContent(page))) {
     showError("An attached page has no content for its mode. Edit or remove it before sending.");
@@ -3217,7 +3027,6 @@ function sendPrompt() {
   }
   currentRequest = requestId;
   currentTurn = null;
-  clearApprovals();
   assistantNode = null;
   assistantItem = null;
   assistantByItem.clear();

@@ -47,13 +47,14 @@ the wire shape, or the page-first boundary.
   and discards `session_meta`, `prompt_context`, and reasoning so the system
   prompt never reaches the extension. Hydration is read-only; the completion
   command is `cd '<workspace>' && cake --resume '<uuid>'`.
-- Project-mode tool calls use the user-level `PreToolUse` approval bridge. Install
-  it only through `cake-chrome-host approval install`; the entry is tagged and
-  inert without the per-turn `CAKE_CHROME_APPROVAL_*` environment. The daemon
-  refuses a project prompt before `turn.accepted` when the tagged entry is
-  missing, unreadable, or points at a different host binary. It also validates
-  the token and turn, and a missing, disconnected, stopped, or timed-out
-  approval denies the tool. Do not make approval sticky or bypass it in the host.
+- Project mode uses Cake's configured trust, sandbox, hooks, configured gates,
+  and tools; Chrome adds no per-tool approval. The panel must show the selected
+  workspace's full canonical path and **Tools on · Cake policy** before sending.
+  The `project-tools` capability gates this: a host without it must keep project
+  sends disabled and page mode usable. Every Cake environment strips the retired
+  `CAKE_CHROME_APPROVAL_*` variables. `install` and `uninstall` remove only the
+  recognizable tagged approval-hook entry, preserving unrelated hooks and user
+  edits; never create a hooks file on a clean install.
 - Never pass `--model`, `--profile`, or `--reasoning-effort` to Cake on the
   user's behalf.
 - A slow first page turn is usually model reasoning, not host cold start.
@@ -73,16 +74,16 @@ the wire shape, or the page-first boundary.
   into a Cellar version. It defaults to the key-pinned Chrome Web Store
   extension ID and accepts `--extension-id` for a differently keyed build. It
   validates the exact 32-character ID, writes mode `0644` atomically, and is
-  idempotent. The same command rewrites an installed approval hook that names
-  another host binary and stops a stale daemon, so it is the one repair command
-  after an upgrade. `uninstall` removes only Cake Chrome's manifest for that
-  browser. Run install from the installed host path, not `dist`, so the
-  manifest does not pin a build.
+  idempotent. The same command removes the retired tagged approval hook and
+  stops a stale daemon, so it is the one repair command after an upgrade.
+  `uninstall` removes Cake Chrome's manifest for that browser and the same
+  legacy hook entry. Run install from the installed host path, not `dist`, so
+  the manifest does not pin a build.
   `doctor` derives the extension ID from the manifest `key` when present, or
   from `dist/extension` otherwise (or uses `--extension-id`), and fails on an
   origin mismatch or a host path that is not the current binary. It warns when
-  the daemon or approval hook names another build and points at
-  `cake-chrome-host install` as the repair. It also runs
+  the daemon names another build and points at `cake-chrome-host install` as the
+  repair. It also runs
   `cake debug config --json` with page-mode flags and reports the selected model
   and whether its credential is present in the process environment or the
   private env file, never the value. A shell-only credential is a warning; an
@@ -124,9 +125,6 @@ cake-chrome-host env path
 cake-chrome-host workspace list [--json]
 cake-chrome-host workspace add <path> [--name NAME]
 cake-chrome-host workspace remove <path>
-cake-chrome-host approval install
-cake-chrome-host approval status [--json]
-cake-chrome-host approval uninstall
 cake-chrome-host install [--extension-id ID] [--browser NAME]
 cake-chrome-host uninstall [--browser NAME]
 cake-chrome-host doctor [--json] [--extension-id ID]
@@ -134,8 +132,8 @@ cake-chrome-host doctor [--json] [--extension-id ID]
 
 `just smoke` is the explicit end-to-end developer check. It downloads Chrome
 for Testing, launches a throwaway profile, asks a real model, and exercises a
-fake project approval turn; run it from a normal terminal because Chrome cannot
-start inside Cake's sandbox. `just smoke-installed` builds and installs the host
+fake project-policy turn with the visible authority strip; run it from a
+normal terminal because Chrome cannot start inside Cake's sandbox. `just smoke-installed` builds and installs the host
 into `~/bin` first, then runs the same turn flow against that installed host
 with a temporary state/config directory. Only the page turn calls a model;
 the project turn uses the fake project Cake. Unit and integration tests in

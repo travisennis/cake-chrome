@@ -38,6 +38,16 @@
         </select>
         <span id="workspace-mode" class="mode-badge" data-mode="page">Page only</span>
       </div>
+      <section id="authority" class="authority" data-mode="page" aria-live="polite" aria-labelledby="authority-mode">
+        <div class="authority-head">
+          <span id="authority-mode" class="authority-mode">No tools · no project config</span>
+          <span id="authority-workspace" class="authority-workspace" hidden>
+            <span id="authority-name"></span>
+            <code id="authority-path"></code>
+          </span>
+        </div>
+        <p id="authority-detail" class="authority-detail">Page text is untrusted reference data. Cake cannot run tools or use project configuration.</p>
+      </section>
     </header>
 
     <main class="app-shell">
@@ -105,8 +115,6 @@
       </div>
 
       <div class="compose-dock">
-        <section id="approvals" class="approvals" aria-label="Tool approvals" hidden></section>
-
         <section class="composer" aria-label="Ask Cake">
           <div id="attachment-chip" class="attachment-chip" hidden>
             <button id="attachment-preview" class="attachment-main" type="button" title="Preview and edit the attached page">

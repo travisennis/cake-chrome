@@ -118,18 +118,6 @@ func doctor(extensionID string) (doctorReport, bool) {
 		add("workspaces", status, detail)
 	}
 
-	approvalStatus, approvalErr := config.ReadApprovalHookStatus()
-	switch {
-	case approvalErr != nil:
-		add("approvals", "fail", approvalErr.Error())
-	case !approvalStatus.Installed:
-		add("approvals", "warn", "not installed; project mode is disabled; run cake-chrome-host approval install")
-	case !approvalStatus.MatchesCurrent:
-		add("approvals", "warn", fmt.Sprintf("installed for a different host binary (%s); project mode is disabled; run cake-chrome-host install", approvalStatus.Command))
-	default:
-		add("approvals", "ok", fmt.Sprintf("installed in %s", approvalStatus.Path))
-	}
-
 	extension, extensionErr := findExtensionManifest()
 	if extensionErr != nil {
 		add("extension", "warn", extensionErr.Error())

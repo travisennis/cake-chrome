@@ -11,13 +11,14 @@ verifies the short error/action/detail mapping, and copies a workspace path and
 setup commands. It previews and attaches the page, asks a real question, starts
 a second turn, scrolls the transcript up to verify forced autoscroll stops and
 **Jump to latest** returns, and clicks **Stop**. It then selects a fake project
-workspace and checks that the approval card stays visible above the composer,
-**Allow once** is sent, a generated code block copies, and the project turn
-completes. It verifies the fixture phrase, the attachment dialog and chip, the
-Settings workspaces and page-mode environment response, the Markdown-rendered
-assistant body, a copyable session footer, New session, `Stopped.`, `Allowed
-once`, a read-only history drawer, workspace persistence across a panel reload,
-and that the smoke daemon has no active Cake child afterward. The Markdown
+workspace and checks that the authority strip shows the full path and **Tools on
+· Cake policy**, that a project tool call streams without an approval tray, that
+a generated code block copies, and that the project turn completes. It verifies
+the fixture phrase, the attachment dialog and chip, the Settings workspaces and
+page-mode environment response, the Markdown-rendered assistant body, a
+copyable session footer, New session, `Stopped.`, a read-only history drawer,
+workspace and authority persistence across a panel reload, and that the smoke
+daemon has no active Cake child afterward. The Markdown
 renderer's escaping and URL rules have dependency-free unit tests in
 `scripts/markdown.test.mjs`, the shared native client's hello, chunk
 reassembly, disconnect, and post-disconnect behavior is covered in
@@ -28,10 +29,10 @@ gate, near-bottom check, and error guidance are covered in
 `just smoke-installed` runs `just install` first and repeats the same checks
 against `~/bin/cake-chrome-host`. It uses the same disposable profile and
 temporary state/config directories, and additionally verifies that the native
-manifest, daemon, and approval hook point at the installed host. Only the page
-turn calls a model; the project turn uses the fake project Cake. The temporary
-config links the real `cake/settings.toml` so page mode sees the user's model
-and provider choices while the approval hook stays isolated.
+manifest and daemon point at the installed host. Only the page turn calls a
+model; the project turn uses the fake project Cake. The temporary config links
+the real `cake/settings.toml` so page mode sees the user's model and provider
+choices while the hook file stays isolated.
 
 On macOS, run it from inside or outside Cake's sandbox with the provider
 environment exported: the script uses a signed LaunchServices helper app to
@@ -46,15 +47,15 @@ and `.smoke/chrome.log` hold the run output. `CHROME_FOR_TESTING` selects an
 existing browser, `CAKE_BIN` selects Cake, and `CAKE_CHROME_SMOKE_PHRASE`
 overrides the fixture phrase. `CAKE_CHROME_SMOKE_HOST_BIN` overrides the host
 binary; `just smoke-installed` sets `CAKE_CHROME_SMOKE_INSTALLED=1`, which
-selects `~/bin/cake-chrome-host`. The full manual matrix, including deny,
-timeout, lifecycle recovery, and install boundaries, is in
-[manual-qa.md](manual-qa.md).
+selects `~/bin/cake-chrome-host`. The full manual matrix, including lifecycle
+recovery, workspace/tool authority, hook migration, and install boundaries, is
+in [manual-qa.md](manual-qa.md).
 
 ## Manual workflow
 
-Run the checks in [manual-qa.md](manual-qa.md) for lifecycle, approval, and
-install-boundary QA. The rest of this document covers the Chrome setup and
-side-panel debugging details.
+Run the checks in [manual-qa.md](manual-qa.md) for lifecycle, workspace/tool
+authority, hook migration, and install-boundary QA. The rest of this document
+covers the Chrome setup and side-panel debugging details.
 
 For a desktop-Chrome development profile, run:
 
@@ -82,22 +83,23 @@ The smoke covers page mode. To exercise project mode, allowlist a disposable
 project and select it in the side panel:
 
 ```sh
-cake-chrome-host approval install
 cake-chrome-host workspace add /path/to/project --name project
 ```
 
 Open **Menu → Workspaces** and choose **Refresh** if the panel is already open;
 the refresh also updates the panel selector. Project mode runs Cake in that
-directory without the page-mode restrictions; Cake's
-normal trust decision, configured sandbox, tools, and project configuration
-apply. Each tool call opens an approval card showing the tool name, call id, and
-bounded tool input. **Allow once** runs that call; **Deny** blocks it. No answer
-within 45 seconds denies it. Stop, turn end, daemon shutdown, and hook disconnect
-also deny outstanding approvals. Project prompts are rejected with
-`approval_unavailable` before Cake starts when the tagged hook is missing,
-unreadable, or points at another host binary. `cake-chrome-host approval status`
-checks the installed hook; `cake-chrome-host doctor` warns when it is missing or
-stale. Select **Page only** to return to the page-first default.
+directory without the page-mode restrictions; Cake's normal trust decision,
+configured sandbox, hooks, configured gates, tools, and project configuration
+apply. The authority strip shows the display name and full canonical path,
+**Tools on · Cake policy**, and that Chrome does not prompt per tool. There is
+no approval tray; use Cake's own trust, hook, and sandbox policy to constrain
+what project mode may do. Select **Page only** to return to the page-first
+default.
+
+If the panel is connected to an older host that lacks the `project-tools`
+capability, it keeps page mode usable and shows **Project unavailable · update
+host**. Update the host and run `cake-chrome-host install`; that command also
+removes any retired tagged approval hook.
 
 ## Chrome for Testing
 

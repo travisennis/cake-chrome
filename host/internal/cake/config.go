@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os/exec"
-
-	"github.com/travisennis/cake-chrome/host/internal/approval"
 )
 
 const maxConfigBytes = 1 << 20
@@ -45,7 +43,7 @@ func InspectConfig(ctx context.Context, opts Options) (ModelReport, error) {
 	}
 	cmd := exec.CommandContext(ctx, opts.Binary, args...)
 	cmd.Dir = opts.Workspace
-	cmd.Env = approval.WithoutTurn(environment(opts.Environment))
+	cmd.Env = withoutLegacyApproval(environment(opts.Environment))
 	stdout := &limitedBuffer{limit: maxConfigBytes}
 	stderr := &tailBuffer{limit: stderrLimit}
 	cmd.Stdout = stdout

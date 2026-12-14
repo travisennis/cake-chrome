@@ -111,10 +111,17 @@ export function sendGate({
   busy = false,
   replaying = false,
   mode = VIEW_COMPOSE,
+  projectUnsupported = false,
   prompt = "",
 } = {}) {
   if (!connected) {
     return {disabled: true, reason: "Connect to the local Cake host first."};
+  }
+  if (projectUnsupported) {
+    return {
+      disabled: true,
+      reason: "Update cake-chrome-host before using project tools; page mode still works.",
+    };
   }
   if (busy) {
     return {disabled: true, reason: "Cake is running. Stop the current turn before asking again."};
@@ -159,12 +166,6 @@ const ERROR_GUIDANCE = {
     action: "settings",
     section: "environment",
     command: "cake-chrome-host doctor",
-  },
-  approval_unavailable: {
-    message: "The project approval hook is missing or stale.",
-    action: "settings",
-    section: "environment",
-    command: "cake-chrome-host approval install",
   },
   sessions_unavailable: {
     message: "Cake could not list saved sessions for this workspace.",

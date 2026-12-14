@@ -711,16 +711,10 @@ function shellQuote(value) {
 function prepareProjectCake(realCake) {
   mkdirSync(projectDir, {recursive: true});
   const project = realpathSync(projectDir);
-  const hookPayload = JSON.stringify({
-    hook_event_name: "PreToolUse",
-    tool_name: "Bash",
-    tool_use_id: "call-project-1",
-    tool_input_json: JSON.stringify({command: "echo project-approved"}),
-  });
-  const projectAllowedMessage = shellQuote(JSON.stringify({
+  const projectMessage = shellQuote(JSON.stringify({
     type: "message",
     role: "assistant",
-    content: "Project approval allowed\n\n```sh\necho project-approved\n```",
+    content: "Project policy allowed\n\n```sh\necho project-policy\n```",
   }));
   const projectCake = join(project, "cake");
   writeFileSync(
@@ -728,7 +722,7 @@ function prepareProjectCake(realCake) {
     `#!/bin/sh
 set -eu
 if [ "$1" = "sessions" ]; then
-  printf '%s\n' '{"schema_version":1,"command":"sessions list","status":"ok","summary":{"count":1},"checks":[],"data":{"sessions":[{"session_id":"55555555-5555-5555-5555-555555555555","timestamp":"2026-12-10T18:00:00Z","first_prompt":"Project approval smoke"}]}}'
+  printf '%s\n' '{"schema_version":1,"command":"sessions list","status":"ok","summary":{"count":1},"checks":[],"data":{"sessions":[{"session_id":"55555555-5555-5555-5555-555555555555","timestamp":"2026-12-10T18:00:00Z","first_prompt":"Project policy smoke"}]}}'
   exit 0
 fi
 if [ "$1" = "--version" ]; then
@@ -742,22 +736,17 @@ fi
 case " $* " in
   *" replay "*)
     printf '%s\n' '{"type":"session_meta","session_id":"55555555-5555-5555-5555-555555555555"}'
-    printf '%s\n' '{"type":"message","role":"user","content":"Project approval smoke"}'
-    printf '%s\n' '{"type":"message","role":"assistant","content":"Project approval allowed"}'
+    printf '%s\n' '{"type":"message","role":"user","content":"Project policy smoke"}'
+    printf '%s\n' '{"type":"message","role":"assistant","content":"Project policy allowed"}'
     exit 0
     ;;
 esac
 cat >/dev/null
 printf '%s\n' '{"type":"task_start","session_id":"55555555-5555-5555-5555-555555555555","task_id":"t5"}'
-decision=$(printf '%s' ${shellQuote(hookPayload)} | "$CAKE_CHROME_HOST" approval-hook)
-case "$decision" in
-  *'"permission":"allow"'*) result="Project approval allowed" ;;
-  *) result="Project approval denied" ;;
-esac
-if [ "$result" = "Project approval allowed" ]; then
-  printf '%s\n' ${projectAllowedMessage}
-fi
-printf '{"type":"task_complete","task_id":"t5","session_id":"55555555-5555-5555-5555-555555555555","subtype":"success","is_error":false,"duration_ms":5,"turn_count":1,"result":"%s"}\n' "$result"
+printf '%s\n' '{"type":"function_call","id":"call-1","call_id":"call-1","name":"Bash","arguments":"{\"command\":\"echo project-policy\"}"}'
+printf '%s\n' '{"type":"function_call_output","call_id":"call-1","output":"project-policy"}'
+printf '%s\n' ${projectMessage}
+printf '%s\n' '{"type":"task_complete","task_id":"t5","session_id":"55555555-5555-5555-5555-555555555555","subtype":"success","is_error":false,"duration_ms":5,"turn_count":1,"result":"Project policy allowed"}'
 `,
     {mode: 0o700},
   );
@@ -773,7 +762,7 @@ exec ${shellQuote(realCake)} "$@"
   return {project, wrapper: wrapperPath};
 }
 
-async function runProjectApprovalSmoke(evaluate, statusText, transcriptText, panelError, project) {
+async function runProjectPolicySmoke(evaluate, statusText, transcriptText, panelError, project, sessionId) {
   await waitFor("workspace option", async () => {
     const error = await panelError();
     if (error) {
@@ -789,63 +778,79 @@ async function runProjectApprovalSmoke(evaluate, statusText, transcriptText, pan
     select.dispatchEvent(new Event('change', {bubbles: true}));
     return select.value;
   `));
+  const authority = await waitFor("project authority", async () => {
+    return await evaluate(panelExpression(`
+      const mode = document.getElementById('authority-mode')?.textContent || '';
+      const path = document.getElementById('authority-path')?.textContent || '';
+      const detail = document.getElementById('authority-detail')?.textContent || '';
+      return mode.includes('Tools on') && path === ${JSON.stringify(project)} &&
+        detail.includes('edit files') && detail.includes('does not prompt')
+        ? {mode, path, detail}
+        : false;
+    `));
+  }, 10_000);
+  if (await evaluate("Boolean(document.getElementById('approvals'))")) {
+    throw new Error("the panel still has an approval tray");
+  }
+  note(`Project authority: ${oneLine(authority.mode)} at ${authority.path}`);
+
+  await cdp.send("Emulation.setDeviceMetricsOverride", {
+    width: 280,
+    height: 760,
+    deviceScaleFactor: 1,
+    mobile: false,
+  }, sessionId);
+  const narrowAuthority = await evaluate(panelExpression(`
+    const root = document.documentElement;
+    const strip = document.getElementById('authority');
+    const path = document.getElementById('authority-path');
+    const rect = strip.getBoundingClientRect();
+    const style = getComputedStyle(path);
+    return {
+      width: innerWidth,
+      overflow: root.scrollWidth > root.clientWidth + 1,
+      left: rect.left,
+      right: rect.right,
+      path: path.textContent,
+      overflowWrap: style.overflowWrap,
+      whiteSpace: style.whiteSpace,
+    };
+  `));
+  await cdp.send("Emulation.clearDeviceMetricsOverride", {}, sessionId);
+  if (
+    narrowAuthority.width > 280 ||
+    narrowAuthority.overflow ||
+    narrowAuthority.left < 0 ||
+    narrowAuthority.right > narrowAuthority.width + 1 ||
+    narrowAuthority.path !== project ||
+    narrowAuthority.overflowWrap !== "anywhere" ||
+    narrowAuthority.whiteSpace !== "normal"
+  ) {
+    throw new Error(`narrow project authority failed: ${JSON.stringify(narrowAuthority)}`);
+  }
+  note(`Authority layout: ${narrowAuthority.width}px, full path visible, wraps without horizontal overflow`);
+
   await waitFor("project prompt", async () => {
     return await evaluate(panelExpression(`
       const prompt = document.getElementById('prompt');
-      prompt.value = 'Use the project approval smoke tool.';
+      prompt.value = 'Use the project policy smoke tool.';
       prompt.dispatchEvent(new Event('input', {bubbles: true}));
       return !document.getElementById('send').disabled;
     `));
   }, 5_000);
   await evaluate("document.getElementById('send').click()");
 
-  const card = await waitFor("approval card", async () => {
+  await waitFor("project policy completion", async () => {
     const error = await panelError();
     if (error) {
-      throw new Error(`project approval failed: ${error}`);
-    }
-    const text = String(await evaluate("document.querySelector('#approvals .approval')?.innerText || ''"));
-    return text.includes("Bash") && text.includes("echo project-approved") ? text : false;
-  }, 30_000);
-  note(`Approval card: ${oneLine(card).slice(0, 240)}`);
-  const approvalLayout = await evaluate(panelExpression(`
-    const transcript = document.getElementById('transcript');
-    transcript.scrollTop = 0;
-    transcript.dispatchEvent(new Event('scroll'));
-    const card = document.querySelector('#approvals .approval');
-    const dock = document.querySelector('.compose-dock');
-    const cardRect = card.getBoundingClientRect();
-    const dockRect = dock.getBoundingClientRect();
-    return {
-      cardTop: cardRect.top,
-      cardBottom: cardRect.bottom,
-      dockBottom: dockRect.bottom,
-      viewport: innerHeight,
-    };
-  `));
-  if (
-    approvalLayout.cardTop < 0 ||
-    approvalLayout.cardBottom > approvalLayout.viewport + 1 ||
-    approvalLayout.dockBottom > approvalLayout.viewport + 1
-  ) {
-    throw new Error(`pending approval scrolled out of the tray: ${JSON.stringify(approvalLayout)}`);
-  }
-  note("Approvals: pending card stayed visible above the composer");
-  await evaluate("document.querySelector('#approvals .approval .approval-allow').click()");
-
-  await waitFor("project approval completion", async () => {
-    const error = await panelError();
-    if (error) {
-      throw new Error(`project approval completion failed: ${error}`);
+      throw new Error(`project policy turn failed: ${error}`);
     }
     const text = await transcriptText();
-    const result = String(await evaluate("document.querySelector('#approvals .approval')?.innerText || ''"));
-    return text.includes("Project approval allowed") &&
+    return text.includes("Project policy allowed") &&
       text.includes("Done") &&
-      result.includes("Allowed once") &&
       (await statusText()) === "Connected";
   }, 30_000);
-  note("Project approval: allowed");
+  note("Project policy: tool events streamed without a Chrome approval card");
   const codeCopy = await waitFor("code block copy action", async () => {
     const value = await evaluate(panelExpression(`
       const block = document.querySelector('.message.assistant .md-code');
@@ -858,7 +863,7 @@ async function runProjectApprovalSmoke(evaluate, statusText, transcriptText, pan
           }
         : null;
     `));
-    return value?.code.includes("echo project-approved") && value.aria === "Copy code block" ? value : false;
+    return value?.code.includes("echo project-policy") && value.aria === "Copy code block" ? value : false;
   }, 10_000);
   await evaluate(panelExpression(`
     window.focus();
@@ -874,7 +879,7 @@ async function runProjectApprovalSmoke(evaluate, statusText, transcriptText, pan
     `));
   }, 5_000);
   note(`Copy: code block (${codeCopy.code.split("\n")[0]})`);
-  return oneLine(card);
+  return oneLine(authority.detail);
 }
 
 async function runSmoke() {
@@ -898,23 +903,6 @@ async function runSmoke() {
     stdio: "pipe",
   });
   note(`Project workspace: ${project.project}`);
-  const approvalEnv = {
-    ...process.env,
-    CAKE_CHROME_HOST_BIN: realpathSync(hostBin),
-    XDG_CONFIG_HOME: configDir,
-  };
-  execFileSync(hostBin, ["approval", "install"], {env: approvalEnv, stdio: "pipe"});
-  const approvalStatus = JSON.parse(execFileSync(hostBin, ["approval", "status", "--json"], {
-    env: approvalEnv,
-    encoding: "utf8",
-  }));
-  if (!approvalStatus.installed || !approvalStatus.matches_current) {
-    throw new Error(`approval hook is not current after install: ${approvalStatus.path}`);
-  }
-  if (!String(approvalStatus.command || "").includes(realpathSync(hostBin))) {
-    throw new Error(`approval hook does not target ${realpathSync(hostBin)}`);
-  }
-  note(`Approval hook: ${approvalStatus.path} (installed)`);
 
   const chromePath = await ensureChrome();
   note(`Chrome for Testing: ${chromePath}`);
@@ -1016,6 +1004,7 @@ async function runSmoke() {
     throw new Error("could not attach to the side-panel target");
   }
   const sessionId = attached.sessionId;
+  await cdp.send("Emulation.setFocusEmulationEnabled", {enabled: true}, sessionId).catch(() => {});
 
   const evaluate = async (expression) => {
     const result = await cdp.send(
@@ -1247,6 +1236,7 @@ async function runSmoke() {
   if (!optionsAttached.sessionId) {
     throw new Error("could not attach to the options target");
   }
+  await cdp.send("Emulation.setFocusEmulationEnabled", {enabled: true}, optionsAttached.sessionId).catch(() => {});
   const evaluateOptions = async (expression) => {
     const result = await cdp.send(
       "Runtime.evaluate",
@@ -1443,7 +1433,30 @@ async function runSmoke() {
   }, 5_000);
   note(`Error mapping: ${mappedError.text} (${mappedError.actionSection} / ${mappedError.copyCommand})`);
 
+  // Re-run the toolbar action on the fixture tab after the Settings tab was
+  // opened and closed, so activeTab is fresh for the page read.
+  await cdp.send("Target.activateTarget", {targetId: testTab.targetId}).catch(() => {});
+  await cdp.send("Extensions.triggerAction", {id: extensionId, targetId: testTab.targetId});
+  await delay(300);
   await evaluate("document.getElementById('attach').click()");
+  await delay(500);
+  const attachState = await evaluate(panelExpression(`
+    return {
+      open: document.getElementById('page-dialog')?.open === true,
+      disabled: document.getElementById('attach')?.disabled === true,
+      status: document.getElementById('status')?.textContent || '',
+      errorShown: document.getElementById('error')?.hidden === false,
+      error: document.getElementById('error-text')?.textContent || '',
+      reading: document.getElementById('attach')?.dataset.reading || '',
+      mode: document.getElementById('workspace-mode')?.textContent || '',
+      meta: document.getElementById('page-meta')?.textContent || '',
+      text: document.getElementById('page-text')?.value || '',
+      focused: document.activeElement?.id || '',
+    };
+  `));
+  if (!attachState.open || !attachState.text.includes(phrase) || attachState.focused !== "page-text") {
+    throw new Error(`page attachment dialog did not populate: ${JSON.stringify({...attachState, text: attachState.text.slice(0, 120)})}`);
+  }
   const attachedPage = await waitFor("page attachment dialog", async () => {
     const error = await panelError();
     if (error) {
@@ -1457,7 +1470,7 @@ async function runSmoke() {
         focused: document.activeElement?.id || '',
       };
     `));
-    if (state.open && state.meta.includes("Cake Chrome Smoke") && state.text.includes(phrase) && state.focused === "page-text") {
+    if (state.open && state.meta.includes("Full page") && state.text.includes(phrase) && state.focused === "page-text") {
       return {meta: state.meta, characters: state.text.length};
     }
     return false;
@@ -1651,6 +1664,9 @@ async function runSmoke() {
   if (heldScroll.scrollTop >= 40 || heldScroll.jumpHidden) {
     throw new Error(`streaming forced the transcript away from the reader: ${JSON.stringify(heldScroll)}`);
   }
+  await cdp.send("Emulation.setEmulatedMedia", {
+    features: [{name: "prefers-reduced-motion", value: "reduce"}],
+  }, sessionId);
   await evaluate("document.getElementById('jump-latest').click()");
   await waitFor("jump to latest", async () => {
     return await evaluate(panelExpression(`
@@ -1659,6 +1675,7 @@ async function runSmoke() {
       return distance <= 80 && document.getElementById('jump-latest').hidden;
     `));
   }, 5_000);
+  await cdp.send("Emulation.setEmulatedMedia", {features: []}, sessionId);
   note("Scrolling: reader position held; Jump to latest returned to the stream");
 
   await evaluate("document.getElementById('stop').click()");
@@ -1669,7 +1686,7 @@ async function runSmoke() {
   }, 30_000);
   note("Stop: Stopped.");
 
-  const approvalCard = await runProjectApprovalSmoke(evaluate, statusText, transcriptText, panelError, project.project);
+  const projectAuthority = await runProjectPolicySmoke(evaluate, statusText, transcriptText, panelError, project.project, sessionId);
 
   await evaluate(panelExpression(`
     document.getElementById('menu').open = true;
@@ -1712,7 +1729,7 @@ async function runSmoke() {
     if (
       state.banner &&
       !state.drawer &&
-      state.transcript.includes("Project approval allowed") &&
+      state.transcript.includes("Project policy allowed") &&
       state.composer === "none" &&
       state.sendDisabled &&
       state.focused === "history-new" &&
@@ -1780,11 +1797,18 @@ async function runSmoke() {
           status: document.getElementById('status')?.textContent || '',
           workspace: document.getElementById('workspace')?.value || '',
           mode: document.getElementById('workspace-mode')?.textContent || '',
+          authorityPath: document.getElementById('authority-path')?.textContent || '',
+          authorityMode: document.getElementById('authority-mode')?.textContent || '',
           messages: document.querySelectorAll('#transcript .message').length,
           empty: document.querySelector('#transcript .empty')?.textContent || '',
         };
       `));
-      return state.status === "Connected" && state.workspace === project.project ? state : false;
+      return state.status === "Connected" &&
+        state.workspace === project.project &&
+        state.authorityPath === project.project &&
+        state.authorityMode.includes("Tools on")
+        ? state
+        : false;
     } catch {
       return false;
     }
@@ -1815,8 +1839,8 @@ async function runSmoke() {
     phrase,
     answer: oneLine(answer),
     stopped: true,
-    approvalCard,
-    approvalVisible: true,
+    projectAuthority,
+    approvalTray: false,
     menu: "opaque, fully hit-tested, Workspaces/About clicked",
     layout: `${layout.width}px dark reduced-motion`,
     errorMapping: mappedError.text,
@@ -1827,13 +1851,12 @@ async function runSmoke() {
     hostMode: installedMode ? "installed" : "dist",
     hostBin: expectedHost,
     nativeManifest: nativeManifest.path,
-    approvalHook: approvalStatus.path,
     daemonPid: hostPid,
     completedAt: new Date().toISOString(),
   };
   writeFileSync(resultPath, `${JSON.stringify(result, null, 2)}\n`);
   success = true;
-  note(`PASS: ${installedMode ? "installed" : "dist"} host layout, error mapping, copy actions, page attachment, scrolling, page question, Stop, history, and project approval completed`);
+  note(`PASS: ${installedMode ? "installed" : "dist"} host layout, error mapping, copy actions, page attachment, scrolling, page question, Stop, history, and project policy completed`);
 }
 
 function childPids(pid) {

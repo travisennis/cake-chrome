@@ -60,7 +60,7 @@ doctor: build
     if [ -x "$HOME/bin/cake-chrome-host" ]; then CAKE_CHROME_HOST_BIN="$HOME/bin/cake-chrome-host" ./dist/cake-chrome-host doctor; else ./dist/cake-chrome-host doctor; fi
 
 # Real Chrome for Testing layout, error, copy, attachment, page-question,
-# scrolling, Stop, history, and project approval smoke. Not part of CI.
+# scrolling, Stop, history, and project policy smoke. Not part of CI.
 # On macOS it launches Chrome through LaunchServices, so it also runs inside Cake's sandbox.
 smoke: build
     node scripts/smoke-chrome.mjs

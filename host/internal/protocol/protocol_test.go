@@ -56,10 +56,10 @@ func TestSchemaIsJSON(t *testing.T) {
 	}
 }
 
-func TestHelloAdvertisesPagesCapability(t *testing.T) {
+func TestHelloAdvertisesCapabilities(t *testing.T) {
 	hello := Hello("dev")
-	if len(hello.Capabilities) != 1 || hello.Capabilities[0] != CapabilityPages {
-		t.Fatalf("hello capabilities = %v, want [%s]", hello.Capabilities, CapabilityPages)
+	if !reflect.DeepEqual(hello.Capabilities, []string{CapabilityPages, CapabilityProjectTools}) {
+		t.Fatalf("hello capabilities = %v", hello.Capabilities)
 	}
 	raw, err := json.Marshal(hello)
 	if err != nil {
@@ -67,6 +67,16 @@ func TestHelloAdvertisesPagesCapability(t *testing.T) {
 	}
 	if !containsJSONField(t, raw, "capabilities") {
 		t.Fatalf("hello lost capabilities: %s", raw)
+	}
+}
+
+func TestRetiredApprovalMessageIsRejected(t *testing.T) {
+	var message ClientMessage
+	if err := json.Unmarshal([]byte(`{"v":1,"type":"approval","approval_id":"approval-1","decision":"allow"}`), &message); err != nil {
+		t.Fatal(err)
+	}
+	if err := message.Validate(); err == nil || !strings.Contains(err.Error(), "unknown client message type") {
+		t.Fatalf("retired approval message error = %v", err)
 	}
 }
 
