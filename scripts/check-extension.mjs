@@ -356,6 +356,8 @@ for (const marker of [
   "historyEntryView",
   "resetView",
   "sendGate",
+  "stateApplies",
+  "applyState",
   "errorGuidance",
   "jumpToLatest",
   "showSetup",
@@ -502,6 +504,7 @@ for (const marker of [
   "export function historyEntryView",
   "export function resetView",
   "export function sendGate",
+  "export function stateApplies",
   "export function errorGuidance",
   "export function isNearBottom",
 ]) {

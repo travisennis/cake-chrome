@@ -718,6 +718,176 @@ test("follow-ups resume until New session, workspace switch, or mode change", as
   await complete("session-4", afterMode.request_id);
 });
 
+test("state snapshot restores Stop and Send after reconnecting mid-turn", async () => {
+  const {elements} = installDom();
+  const {port} = installChrome([], {local: {viewStartSeq: 3}});
+  const panelURL = new URL("../extension/panel.js?case=006-state-turn", import.meta.url).href;
+  await import(panelURL);
+  for (let i = 0; i < 4; i += 1) await flush();
+
+  port.emit({
+    v: 1,
+    type: "hello",
+    protocol_version: 1,
+    capabilities: ["pages", "project-tools"],
+    latest_seq: 4,
+  });
+  for (let i = 0; i < 3; i += 1) await flush();
+  elements.get("new-session").click();
+  await flush();
+  elements.get("prompt").value = "Next question";
+  elements.get("prompt").emit("input");
+  await flush();
+
+  port.emit({
+    v: 1,
+    type: "event",
+    seq: 4,
+    event: {type: "assistant.delta", turn_id: "turn-1", text: "Partial answer", item_id: "msg-1"},
+  });
+  await flush();
+  const transcriptCount = elements.get("transcript").children.length;
+  assert.equal(elements.get("stop").hidden, true);
+  assert.equal(elements.get("send").disabled, false);
+
+  port.emit({
+    v: 1,
+    type: "state",
+    as_of_seq: 3,
+    operation: {
+      kind: "turn",
+      turn_id: "stale-turn",
+      request_id: "stale-request",
+      workspace: "/tmp/page",
+      mode: "page",
+    },
+  });
+  await flush();
+  assert.equal(elements.get("stop").hidden, true, "stale state must not show Stop");
+  assert.equal(elements.get("send").disabled, false, "stale state must not disable Send");
+  assert.equal(elements.get("status").textContent, "Connected");
+
+  port.emit({
+    v: 1,
+    type: "state",
+    as_of_seq: 4,
+    operation: {
+      kind: "turn",
+      turn_id: "turn-1",
+      request_id: "request-1",
+      workspace: "/tmp/page",
+      mode: "page",
+      session_id: "session-1",
+    },
+  });
+  await flush();
+  assert.equal(elements.get("stop").hidden, false);
+  assert.equal(elements.get("stop").disabled, false);
+  assert.equal(elements.get("send").disabled, true);
+  assert.match(elements.get("send-note").textContent, /running/i);
+  assert.match(elements.get("status").textContent, /Reconnecting to active turn/);
+  assert.equal(elements.get("transcript").children.length, transcriptCount);
+
+  port.emit({
+    v: 1,
+    type: "event",
+    seq: 5,
+    event: {type: "assistant.delta", turn_id: "turn-1", text: " more", item_id: "msg-1"},
+  });
+  await flush();
+  assert.equal(elements.get("status").textContent, "Streaming");
+  assert.equal(elements.get("transcript").children.length, transcriptCount);
+
+  port.emit({v: 1, type: "state", as_of_seq: 5, operation: {kind: "idle"}});
+  await flush();
+  assert.equal(elements.get("stop").hidden, true);
+  assert.equal(elements.get("send").disabled, false);
+  assert.equal(elements.get("status").textContent, "Connected");
+});
+
+test("state replay restores the history banner without clearing messages", async () => {
+  const {elements, document} = installDom();
+  const {port} = installChrome([], {local: {viewStartSeq: 2}});
+  const panelURL = new URL("../extension/panel.js?case=006-state-replay", import.meta.url).href;
+  await import(panelURL);
+  for (let i = 0; i < 4; i += 1) await flush();
+
+  port.emit({v: 1, type: "hello", protocol_version: 1, capabilities: ["pages"], latest_seq: 3});
+  for (let i = 0; i < 3; i += 1) await flush();
+  port.emit({
+    v: 1,
+    type: "event",
+    seq: 3,
+    event: {type: "session.message", session_id: "abcd-1234", role: "user", text: "Existing message"},
+  });
+  await flush();
+  const transcriptCount = elements.get("transcript").children.length;
+  assert.ok(transcriptCount > 0);
+  assert.equal(elements.get("history-banner").hidden, true);
+
+  const command = "cd '/tmp/project' && cake --resume 'abcd-1234'";
+  port.emit({
+    v: 1,
+    type: "state",
+    as_of_seq: 2,
+    operation: {
+      kind: "replay",
+      request_id: "replay-stale",
+      session_id: "stale-session",
+      workspace: "/tmp/project",
+      mode: "project",
+      resume_command: "stale command",
+    },
+  });
+  await flush();
+  assert.equal(elements.get("history-banner").hidden, true, "stale replay state is ignored");
+  assert.equal(elements.get("status").textContent, "Connected");
+
+  port.emit({
+    v: 1,
+    type: "state",
+    as_of_seq: 3,
+    operation: {
+      kind: "replay",
+      request_id: "replay-1",
+      session_id: "abcd-1234",
+      workspace: "/tmp/project",
+      mode: "project",
+      resume_command: command,
+    },
+  });
+  await flush();
+  assert.equal(elements.get("history-banner").hidden, false);
+  assert.equal(elements.get("history-session").textContent, "abcd");
+  assert.equal(elements.get("history-copy").disabled, false);
+  assert.equal(elements.get("history-copy").dataset.resumeCommand, command);
+  assert.match(elements.get("status").textContent, /Reconnecting to active replay/);
+  assert.equal(elements.get("stop").hidden, true);
+  assert.equal(elements.get("send").disabled, true);
+  assert.equal(document.body.classList.contains("view-history"), true);
+  assert.equal(elements.get("transcript").children.length, transcriptCount, "state replay must not clear messages");
+
+  port.emit({v: 1, type: "state", as_of_seq: 3, operation: {kind: "idle"}});
+  await flush();
+  assert.equal(elements.get("history-banner").hidden, false);
+  assert.equal(elements.get("history-session").textContent, "abcd");
+  assert.equal(elements.get("history-copy").dataset.resumeCommand, command);
+  assert.equal(document.body.classList.contains("view-history"), true);
+  assert.equal(elements.get("transcript").children.length, transcriptCount);
+  assert.equal(elements.get("status").textContent, "Connected");
+
+  port.emit({
+    v: 1,
+    type: "event",
+    seq: 4,
+    event: {type: "session.replay.completed", session_id: "abcd-1234", resume_command: command},
+  });
+  await flush();
+  assert.equal(elements.get("history-banner").hidden, false);
+  assert.equal(elements.get("history-copy").dataset.resumeCommand, command);
+  assert.equal(elements.get("transcript").children.length, transcriptCount);
+});
+
 test("multi-page preview marks a refreshed source stale when its tab moved", async () => {
   const {elements} = installDom();
   const {port, tabs} = installChrome([

@@ -30,6 +30,14 @@ export function helloCursor({latestSeq = 0, fallback = 0} = {}) {
   return latest > 0 ? latest : normalizeSeq(fallback);
 }
 
+export function stateApplies({asOfSeq, lastSeq = 0} = {}) {
+  const asOf = Number(asOfSeq);
+  if (!Number.isFinite(asOf) || asOf < 0) {
+    return false;
+  }
+  return Math.floor(asOf) >= normalizeSeq(lastSeq);
+}
+
 export function newSessionView({lastSeq = 0, workspace = ""} = {}) {
   return {
     mode: VIEW_COMPOSE,

@@ -74,6 +74,44 @@
       },
       "additionalProperties": true
     },
+    "operation": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": {"const": "idle"}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["kind", "turn_id", "request_id", "workspace", "mode"],
+          "properties": {
+            "kind": {"const": "turn"},
+            "turn_id": {"type": "string", "minLength": 1},
+            "request_id": {"type": "string", "minLength": 1},
+            "workspace": {"type": "string", "minLength": 1, "maxLength": 4096},
+            "mode": {"enum": ["page", "project"]},
+            "session_id": {"type": "string", "minLength": 1, "maxLength": 128}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["kind", "request_id", "session_id", "workspace", "mode", "resume_command"],
+          "properties": {
+            "kind": {"const": "replay"},
+            "request_id": {"type": "string", "minLength": 1},
+            "session_id": {"type": "string", "minLength": 1, "maxLength": 128},
+            "workspace": {"type": "string", "minLength": 1, "maxLength": 4096},
+            "mode": {"enum": ["page", "project"]},
+            "resume_command": {"type": "string", "minLength": 1}
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
     "client": {
       "oneOf": [
         {
@@ -453,6 +491,17 @@
             "oldest_seq": {"type": "integer", "minimum": 0},
             "latest_seq": {"type": "integer", "minimum": 0},
             "reason": {"type": "string"}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["v", "type", "as_of_seq", "operation"],
+          "properties": {
+            "v": {"const": 1},
+            "type": {"const": "state"},
+            "as_of_seq": {"type": "integer", "minimum": 0},
+            "operation": {"$ref": "#/$defs/operation"}
           },
           "additionalProperties": true
         },

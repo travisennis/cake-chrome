@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -110,6 +111,18 @@ esac
 exit 3
 `
 
+const gatedTurnCake = `#!/bin/sh
+set -eu
+cat >/dev/null
+printf 'started\n' > "$CAKE_CHROME_TEST_CHILD_STARTED"
+while [ ! -f "$CAKE_CHROME_TEST_RELEASE_START" ]; do sleep 0.02; done
+printf '%s\n' '{"type":"task_start","session_id":"44444444-4444-4444-4444-444444444444","task_id":"t1"}'
+printf 'started\n' > "$CAKE_CHROME_TEST_TASK_STARTED"
+while [ ! -f "$CAKE_CHROME_TEST_RELEASE_END" ]; do sleep 0.02; done
+printf '%s\n' '{"type":"message","task_id":"t1","role":"assistant","content":"Gated answer","id":"msg-1"}'
+printf '%s\n' '{"type":"task_complete","task_id":"t1","session_id":"44444444-4444-4444-4444-444444444444","subtype":"success","is_error":false,"duration_ms":5,"turn_count":1,"result":"Gated answer"}'
+`
+
 func TestTurnStreamsAndReplays(t *testing.T) {
 	root := t.TempDir()
 	promptFile := filepath.Join(root, "prompt.txt")
@@ -121,14 +134,14 @@ func TestTurnStreamsAndReplays(t *testing.T) {
 
 	conn := dial(t, socket)
 	defer conn.Close()
-	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(uint64(0))})
-	hello := readServer(t, conn)
+	hello := sendHello(t, conn, 0)
 	if hello.Type != "hello" || hello.ProtocolVersion != 1 {
 		t.Fatalf("unexpected hello: %+v", hello)
 	}
 	if !slices.Contains(hello.Capabilities, protocol.CapabilityPages) {
 		t.Fatalf("hello lacks the pages capability: %+v", hello)
 	}
+	expectIdleState(t, conn, ptr(uint64(0)))
 	sendClient(t, conn, protocol.ClientMessage{
 		V:         1,
 		Type:      "prompt",
@@ -235,8 +248,8 @@ func TestFollowUpResumesSession(t *testing.T) {
 
 	conn := dial(t, socket)
 	defer conn.Close()
-	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(uint64(0))})
-	readServer(t, conn)
+	sendHello(t, conn, 0)
+	expectIdleState(t, conn, nil)
 
 	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "prompt", RequestID: "req-first", Prompt: "First question."})
 	completed := readCompletedTurn(t, conn)
@@ -296,8 +309,8 @@ func TestNewSessionStartsFreshCakeSession(t *testing.T) {
 
 	conn := dial(t, socket)
 	defer conn.Close()
-	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(uint64(0))})
-	readServer(t, conn)
+	sendHello(t, conn, 0)
+	expectIdleState(t, conn, nil)
 
 	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "prompt", RequestID: "req-resume", Prompt: "Continue.", SessionID: sessionID})
 	readCompletedTurn(t, conn)
@@ -343,8 +356,8 @@ func TestPromptRejectsSessionOutsideWorkspace(t *testing.T) {
 
 	conn := dial(t, socket)
 	defer conn.Close()
-	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(uint64(0))})
-	readServer(t, conn)
+	sendHello(t, conn, 0)
+	expectIdleState(t, conn, nil)
 
 	sendClient(t, conn, protocol.ClientMessage{
 		V:         1,
@@ -391,11 +404,11 @@ func TestMultiPagePromptReachesCake(t *testing.T) {
 
 	conn := dial(t, socket)
 	defer conn.Close()
-	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(uint64(0))})
-	hello := readServer(t, conn)
+	hello := sendHello(t, conn, 0)
 	if !slices.Contains(hello.Capabilities, protocol.CapabilityPages) {
 		t.Fatalf("hello lacks the pages capability: %+v", hello)
 	}
+	expectIdleState(t, conn, nil)
 	sendClient(t, conn, protocol.ClientMessage{
 		V:         1,
 		Type:      "prompt",
@@ -469,8 +482,8 @@ func TestProjectMode(t *testing.T) {
 
 	conn := dial(t, socket)
 	defer conn.Close()
-	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(uint64(0))})
-	readServer(t, conn)
+	sendHello(t, conn, 0)
+	expectIdleState(t, conn, nil)
 	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "workspaces", RequestID: "ws-1"})
 	list := readServer(t, conn)
 	if list.Type != "workspaces" || list.Workspaces == nil || len(*list.Workspaces) != 1 {
@@ -588,8 +601,8 @@ func TestSessionListAndReplay(t *testing.T) {
 
 	conn := dial(t, socket)
 	defer conn.Close()
-	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(uint64(0))})
-	readServer(t, conn)
+	sendHello(t, conn, 0)
+	expectIdleState(t, conn, nil)
 
 	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "sessions", RequestID: "sessions-project", Workspace: allowed.Path})
 	projectList := readServer(t, conn)
@@ -694,8 +707,7 @@ func TestSessionListAndReplay(t *testing.T) {
 
 	replayConn := dial(t, socket)
 	defer replayConn.Close()
-	sendClient(t, replayConn, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(uint64(0))})
-	readServer(t, replayConn)
+	sendHello(t, replayConn, 0)
 	var replayed []string
 	for {
 		message := readServer(t, replayConn)
@@ -710,6 +722,7 @@ func TestSessionListAndReplay(t *testing.T) {
 	if strings.Join(replayed, ",") != strings.Join(wantTypes, ",") {
 		t.Fatalf("replayed session history = %v, want %v", replayed, wantTypes)
 	}
+	expectIdleState(t, replayConn, ptr(uint64(6)))
 }
 
 func TestReplayRejectsUnlistedAndBusy(t *testing.T) {
@@ -728,8 +741,8 @@ func TestReplayRejectsUnlistedAndBusy(t *testing.T) {
 
 	conn := dial(t, socket)
 	defer conn.Close()
-	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(uint64(0))})
-	readServer(t, conn)
+	sendHello(t, conn, 0)
+	expectIdleState(t, conn, nil)
 
 	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "replay", RequestID: "replay-missing", SessionID: "cccccccc-cccc-4ccc-8ccc-cccccccccccc"})
 	missing := readServer(t, conn)
@@ -774,8 +787,8 @@ func TestReplayFailureIsReported(t *testing.T) {
 
 	conn := dial(t, socket)
 	defer conn.Close()
-	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(uint64(0))})
-	readServer(t, conn)
+	sendHello(t, conn, 0)
+	expectIdleState(t, conn, nil)
 	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "replay", RequestID: "replay-fail", SessionID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"})
 	var failed *protocol.Event
 	for {
@@ -845,8 +858,8 @@ func TestStopInterruptsTurn(t *testing.T) {
 
 	conn := dial(t, socket)
 	defer conn.Close()
-	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(uint64(0))})
-	readServer(t, conn)
+	sendHello(t, conn, 0)
+	expectIdleState(t, conn, nil)
 	sendClient(t, conn, protocol.ClientMessage{
 		V:         1,
 		Type:      "prompt",
@@ -884,6 +897,311 @@ func TestStopInterruptsTurn(t *testing.T) {
 	}
 	cancel()
 	wait()
+}
+
+func TestAttachStateRestoresAcceptedAndStartedTurn(t *testing.T) {
+	root := shortTempDir(t)
+	childStarted := filepath.Join(root, "child-started")
+	taskStarted := filepath.Join(root, "task-started")
+	releaseStart := filepath.Join(root, "release-start")
+	releaseEnd := filepath.Join(root, "release-end")
+	t.Setenv("CAKE_CHROME_TEST_CHILD_STARTED", childStarted)
+	t.Setenv("CAKE_CHROME_TEST_TASK_STARTED", taskStarted)
+	t.Setenv("CAKE_CHROME_TEST_RELEASE_START", releaseStart)
+	t.Setenv("CAKE_CHROME_TEST_RELEASE_END", releaseEnd)
+	binary := writeCake(t, root, gatedTurnCake)
+	ctx, cancel := context.WithCancel(context.Background())
+	socket, wait := startDaemon(t, ctx, root, binary)
+	defer func() {
+		cancel()
+		wait()
+	}()
+	pageWorkspace := config.PageWorkspace(root)
+
+	conn := dial(t, socket)
+	defer conn.Close()
+	sendHello(t, conn, 0)
+	expectIdleState(t, conn, ptr(uint64(0)))
+	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "prompt", RequestID: "req-gated", Prompt: "Wait for the release file."})
+
+	var accepted protocol.Event
+	var acceptedSeq uint64
+	for acceptedSeq == 0 {
+		message := readServer(t, conn)
+		if message.Type == "error" {
+			t.Fatalf("server error: %+v", message)
+		}
+		if message.Type == "event" && message.Event != nil && message.Event.Type == "turn.accepted" {
+			accepted = *message.Event
+			acceptedSeq = message.Seq
+		}
+	}
+	readFileEventually(t, childStarted)
+
+	reconnected := dial(t, socket)
+	defer reconnected.Close()
+	sendHello(t, reconnected, 0)
+	replay := readServer(t, reconnected)
+	if replay.Type != "event" || replay.Event == nil || replay.Event.Type != "turn.accepted" || replay.Seq != acceptedSeq {
+		t.Fatalf("replayed before-state history = %+v, want turn.accepted seq %d", replay, acceptedSeq)
+	}
+	state := readState(t, reconnected)
+	if state.AsOfSeq == nil || *state.AsOfSeq != acceptedSeq {
+		t.Fatalf("state as_of_seq = %v, want %d", state.AsOfSeq, acceptedSeq)
+	}
+	operation := *state.Operation
+	if operation.Kind != protocol.OperationTurn || operation.TurnID != accepted.TurnID || operation.RequestID != "req-gated" || operation.Workspace != pageWorkspace || operation.Mode != "page" || operation.SessionID != "" {
+		t.Fatalf("accepted state operation = %+v", operation)
+	}
+
+	if err := os.WriteFile(releaseStart, []byte("release"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var started protocol.Event
+	for started.TurnID == "" {
+		message := readServer(t, conn)
+		if message.Type == "error" {
+			t.Fatalf("server error after release: %+v", message)
+		}
+		if message.Type == "event" && message.Event != nil && message.Event.Type == "turn.started" {
+			started = *message.Event
+		}
+	}
+	if started.SessionID != "44444444-4444-4444-4444-444444444444" {
+		t.Fatalf("turn.started session = %q", started.SessionID)
+	}
+	if got := readFileEventually(t, taskStarted); got != "started" {
+		t.Fatalf("task-started marker = %q", got)
+	}
+	live := readServer(t, reconnected)
+	if live.Type != "event" || live.Event == nil || live.Event.Type != "turn.started" || live.Seq != acceptedSeq+1 {
+		t.Fatalf("live event after state = %+v, want turn.started seq %d", live, acceptedSeq+1)
+	}
+
+	third := dial(t, socket)
+	defer third.Close()
+	sendHello(t, third, 0)
+	first := readServer(t, third)
+	second := readServer(t, third)
+	if first.Type != "event" || first.Event == nil || first.Event.Type != "turn.accepted" {
+		t.Fatalf("third replay event 1 = %+v", first)
+	}
+	if second.Type != "event" || second.Event == nil || second.Event.Type != "turn.started" {
+		t.Fatalf("third replay event 2 = %+v", second)
+	}
+	thirdState := readState(t, third)
+	if thirdState.AsOfSeq == nil || *thirdState.AsOfSeq != second.Seq {
+		t.Fatalf("third state as_of_seq = %v, want %d", thirdState.AsOfSeq, second.Seq)
+	}
+	startedOp := *thirdState.Operation
+	if startedOp.Kind != protocol.OperationTurn || startedOp.TurnID != accepted.TurnID || startedOp.RequestID != "req-gated" || startedOp.Workspace != pageWorkspace || startedOp.Mode != "page" || startedOp.SessionID != started.SessionID {
+		t.Fatalf("started state operation = %+v", startedOp)
+	}
+
+	if err := os.WriteFile(releaseEnd, []byte("release"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var completedSeq uint64
+	for completedSeq == 0 {
+		message := readServer(t, conn)
+		if message.Type == "error" {
+			t.Fatalf("server error after turn: %+v", message)
+		}
+		if message.Type == "event" && message.Event != nil && message.Event.Type == "turn.completed" {
+			completedSeq = message.Seq
+		}
+	}
+
+	after := dial(t, socket)
+	defer after.Close()
+	sendHello(t, after, 0)
+	for {
+		message := readServer(t, after)
+		if message.Type == "state" {
+			t.Fatalf("state arrived before the turn terminal event: %+v", message)
+		}
+		if message.Type == "event" && message.Event != nil && message.Event.Type == "turn.completed" {
+			break
+		}
+	}
+	afterState := readState(t, after)
+	if afterState.AsOfSeq == nil || *afterState.AsOfSeq != completedSeq || afterState.Operation == nil || afterState.Operation.Kind != protocol.OperationIdle {
+		t.Fatalf("post-completion state = %+v, want idle at seq %d", afterState, completedSeq)
+	}
+}
+
+func TestAttachStateRestoresActiveReplay(t *testing.T) {
+	root := shortTempDir(t)
+	t.Setenv("CAKE_CHROME_TEST_SESSION_CWD", filepath.Join(root, "session-cwd"))
+	t.Setenv("CAKE_CHROME_TEST_SESSION_ARGS", filepath.Join(root, "session-args"))
+	t.Setenv("CAKE_CHROME_TEST_REPLAY_CWD", filepath.Join(root, "replay-cwd"))
+	t.Setenv("CAKE_CHROME_TEST_REPLAY_ARGS", filepath.Join(root, "replay-args"))
+	t.Setenv("CAKE_CHROME_TEST_REPLAY_DELAY", "1")
+	binary := writeCake(t, root, sessionCake)
+	ctx, cancel := context.WithCancel(context.Background())
+	socket, wait := startDaemon(t, ctx, root, binary)
+	defer func() {
+		cancel()
+		wait()
+	}()
+	pageWorkspace := config.PageWorkspace(root)
+
+	conn := dial(t, socket)
+	defer conn.Close()
+	sendHello(t, conn, 0)
+	expectIdleState(t, conn, ptr(uint64(0)))
+	sessionID := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "replay", RequestID: "replay-active", SessionID: sessionID})
+	startedMessage := readServer(t, conn)
+	if startedMessage.Type != "event" || startedMessage.Event == nil || startedMessage.Event.Type != "session.replay.started" {
+		t.Fatalf("replay start = %+v", startedMessage)
+	}
+	started := *startedMessage.Event
+
+	reconnected := dial(t, socket)
+	defer reconnected.Close()
+	sendHello(t, reconnected, 0)
+	replay := readServer(t, reconnected)
+	if replay.Type != "event" || replay.Event == nil || replay.Event.Type != "session.replay.started" || replay.Seq != startedMessage.Seq {
+		t.Fatalf("replayed replay start = %+v", replay)
+	}
+	state := readState(t, reconnected)
+	if state.AsOfSeq == nil || *state.AsOfSeq != startedMessage.Seq {
+		t.Fatalf("replay state as_of_seq = %v, want %d", state.AsOfSeq, startedMessage.Seq)
+	}
+	operation := *state.Operation
+	if operation.Kind != protocol.OperationReplay || operation.RequestID != "replay-active" || operation.SessionID != sessionID || operation.Workspace != pageWorkspace || operation.Mode != "page" || operation.ResumeCommand != started.ResumeCommand || operation.ResumeCommand == "" {
+		t.Fatalf("replay state operation = %+v", operation)
+	}
+
+	var completedSeq uint64
+	for completedSeq == 0 {
+		message := readServer(t, conn)
+		if message.Type == "error" {
+			t.Fatalf("replay error: %+v", message)
+		}
+		if message.Type == "event" && message.Event != nil && message.Event.Type == "session.replay.completed" {
+			completedSeq = message.Seq
+		}
+	}
+
+	after := dial(t, socket)
+	defer after.Close()
+	sendHello(t, after, 0)
+	for {
+		message := readServer(t, after)
+		if message.Type == "state" {
+			t.Fatalf("state arrived before replayed terminal event: %+v", message)
+		}
+		if message.Type == "event" && message.Event != nil && message.Event.Type == "session.replay.completed" {
+			break
+		}
+	}
+	afterState := readState(t, after)
+	if afterState.AsOfSeq == nil || *afterState.AsOfSeq != completedSeq {
+		t.Fatalf("completed state as_of_seq = %v, want %d", afterState.AsOfSeq, completedSeq)
+	}
+	if afterState.Operation.Kind != protocol.OperationIdle {
+		t.Fatalf("completed state operation = %+v, want idle", *afterState.Operation)
+	}
+}
+
+func TestAttachStateIgnoresPreAcceptTurn(t *testing.T) {
+	d := &Daemon{hub: newHub("test", nil, nil, 0)}
+	d.active = &activeTurn{
+		id:        "turn-pre",
+		requestID: "req-pre",
+		mode:      "page",
+		workspace: "/tmp/page",
+		accepted:  false,
+	}
+	client := &client{out: make(chan protocol.ServerMessage, 4)}
+	if !d.attach(client, 0) {
+		t.Fatal("attach failed")
+	}
+	if hello := <-client.out; hello.Type != "hello" {
+		t.Fatalf("expected hello, got %+v", hello)
+	}
+	state := <-client.out
+	if state.Type != "state" || state.AsOfSeq == nil || *state.AsOfSeq != 0 || state.Operation == nil || state.Operation.Kind != protocol.OperationIdle {
+		t.Fatalf("pre-accept state = %+v, want idle", state)
+	}
+}
+
+func TestAttachStateOrdersTerminalAroundAttach(t *testing.T) {
+	for iteration := 0; iteration < 100; iteration++ {
+		for _, replay := range []bool{false, true} {
+			hub := newHub("test", nil, nil, 0)
+			d := &Daemon{hub: hub}
+			wantKind := protocol.OperationTurn
+			var terminalType string
+			var finish func()
+			if replay {
+				d.replaying = true
+				d.replayRequestID = "replay-1"
+				d.replaySessionID = "session-1"
+				d.replayWorkspace = "/tmp/page"
+				d.replayMode = "page"
+				d.replayResumeCommand = "cd '/tmp/page' && cake --resume 'session-1'"
+				hub.broadcast(protocol.Event{Type: "session.replay.started", SessionID: "session-1", Workspace: "/tmp/page", Mode: "page", ResumeCommand: d.replayResumeCommand})
+				wantKind = protocol.OperationReplay
+				terminalType = "session.replay.completed"
+				finish = func() {
+					d.finishReplay(&protocol.Event{Type: "session.replay.completed", SessionID: "session-1"})
+				}
+			} else {
+				active := &activeTurn{id: "turn-1", requestID: "req-1", mode: "page", workspace: "/tmp/page", accepted: true, sessionID: "session-1"}
+				d.active = active
+				hub.broadcast(protocol.Event{Type: "turn.accepted", TurnID: "turn-1", RequestID: "req-1", Workspace: "/tmp/page", Mode: "page"})
+				terminalType = "turn.completed"
+				finish = func() {
+					d.finishWithEvents(active, []protocol.Event{{Type: "turn.completed", TurnID: "turn-1", Subtype: "success"}})
+				}
+			}
+			client := &client{out: make(chan protocol.ServerMessage, 8)}
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				<-start
+				d.attach(client, 0)
+			}()
+			go func() {
+				defer wg.Done()
+				<-start
+				finish()
+			}()
+			close(start)
+			wg.Wait()
+
+			messages := make([]protocol.ServerMessage, 4)
+			for index := range messages {
+				messages[index] = <-client.out
+			}
+			if messages[0].Type != "hello" || messages[1].Type != "event" || messages[1].Seq != 1 {
+				t.Fatalf("iteration %d replay=%v: unexpected prefix %+v", iteration, replay, messages[:2])
+			}
+			switch {
+			case messages[2].Type == "state":
+				if messages[2].Operation == nil || messages[2].Operation.Kind != wantKind || messages[2].AsOfSeq == nil || *messages[2].AsOfSeq != 1 {
+					t.Fatalf("iteration %d replay=%v: state before terminal = %+v", iteration, replay, messages[2])
+				}
+				if messages[3].Type != "event" || messages[3].Seq != 2 || messages[3].Event == nil || messages[3].Event.Type != terminalType {
+					t.Fatalf("iteration %d replay=%v: terminal after state = %+v", iteration, replay, messages[3])
+				}
+			case messages[2].Type == "event":
+				if messages[2].Seq != 2 || messages[2].Event == nil || messages[2].Event.Type != terminalType {
+					t.Fatalf("iteration %d replay=%v: terminal before state = %+v", iteration, replay, messages[2])
+				}
+				if messages[3].Type != "state" || messages[3].Operation == nil || messages[3].Operation.Kind != protocol.OperationIdle || messages[3].AsOfSeq == nil || *messages[3].AsOfSeq != 2 {
+					t.Fatalf("iteration %d replay=%v: idle state after terminal = %+v", iteration, replay, messages[3])
+				}
+			default:
+				t.Fatalf("iteration %d replay=%v: unexpected message order %+v", iteration, replay, messages)
+			}
+		}
+	}
 }
 
 func startDaemon(t *testing.T, ctx context.Context, root, binary string) (string, func()) {
@@ -976,6 +1294,37 @@ func sendClient(t *testing.T, conn *testClient, message protocol.ClientMessage) 
 	}
 }
 
+func sendHello(t *testing.T, conn *testClient, lastSeq uint64) protocol.ServerMessage {
+	t.Helper()
+	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(lastSeq)})
+	hello := readServer(t, conn)
+	if hello.Type != "hello" {
+		t.Fatalf("expected hello, got %+v", hello)
+	}
+	return hello
+}
+
+func expectIdleState(t *testing.T, conn *testClient, asOfSeq *uint64) protocol.ServerMessage {
+	t.Helper()
+	state := readState(t, conn)
+	if state.Operation.Kind != protocol.OperationIdle {
+		t.Fatalf("state operation = %+v, want idle", *state.Operation)
+	}
+	if asOfSeq != nil && (state.AsOfSeq == nil || *state.AsOfSeq != *asOfSeq) {
+		t.Fatalf("state as_of_seq = %v, want %d", state.AsOfSeq, *asOfSeq)
+	}
+	return state
+}
+
+func readState(t *testing.T, conn *testClient) protocol.ServerMessage {
+	t.Helper()
+	state := readServer(t, conn)
+	if state.Type != "state" || state.Operation == nil || state.AsOfSeq == nil {
+		t.Fatalf("expected state snapshot, got %+v", state)
+	}
+	return state
+}
+
 func readServer(t *testing.T, conn *testClient) protocol.ServerMessage {
 	t.Helper()
 	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
@@ -1046,8 +1395,8 @@ func TestPrivateEnvironmentReachesCake(t *testing.T) {
 
 	conn := dial(t, socket)
 	defer conn.Close()
-	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(uint64(0))})
-	readServer(t, conn)
+	sendHello(t, conn, 0)
+	expectIdleState(t, conn, nil)
 	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "prompt", RequestID: "req-env", Prompt: "Answer."})
 	for {
 		message := readServer(t, conn)
@@ -1084,13 +1433,20 @@ func TestInvalidPrivateEnvironmentRejectsBeforeCake(t *testing.T) {
 
 	conn := dial(t, socket)
 	defer conn.Close()
-	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(uint64(0))})
-	readServer(t, conn)
+	sendHello(t, conn, 0)
+	expectIdleState(t, conn, nil)
 	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "prompt", RequestID: "req-invalid-env", Prompt: "Answer."})
 	response := readServer(t, conn)
 	if response.Type != "error" || response.Code != "environment_unavailable" {
 		t.Fatalf("invalid env response = %+v, want environment_unavailable", response)
 	}
+	observer := dial(t, socket)
+	defer observer.Close()
+	hello := sendHello(t, observer, 0)
+	if hello.LatestSeq == nil || *hello.LatestSeq != 0 {
+		t.Fatalf("pre-accept rejection published history: latest_seq = %v, want 0", hello.LatestSeq)
+	}
+	expectIdleState(t, observer, ptr(uint64(0)))
 	time.Sleep(150 * time.Millisecond)
 	if _, err := os.Stat(started); err == nil {
 		t.Fatal("Cake started despite the invalid private environment")
@@ -1146,8 +1502,8 @@ func TestDiagnosticsReportsPageEnvironment(t *testing.T) {
 	socket, wait := startDaemon(t, ctx, root, binary)
 	conn := dial(t, socket)
 	defer conn.Close()
-	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(uint64(0))})
-	_ = readServer(t, conn)
+	sendHello(t, conn, 0)
+	expectIdleState(t, conn, nil)
 
 	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "diagnostics", RequestID: "diagnostics-1"})
 	response := readServer(t, conn)

@@ -335,6 +335,25 @@ func TestResetSequenceZero(t *testing.T) {
 	}
 }
 
+func TestStateMessageKeepsZeroSequenceAndOperation(t *testing.T) {
+	raw, err := json.Marshal(StateMessage(0, OperationSnapshot{Kind: OperationIdle}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"as_of_seq", "operation"} {
+		if !containsJSONField(t, raw, field) {
+			t.Fatalf("state lost %s: 0", field)
+		}
+	}
+	var decoded ServerMessage
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Operation == nil || decoded.Operation.Kind != OperationIdle {
+		t.Fatalf("decoded state operation = %+v", decoded.Operation)
+	}
+}
+
 func roundTrip(t *testing.T, raw json.RawMessage, target any) {
 	t.Helper()
 	if err := json.Unmarshal(raw, target); err != nil {

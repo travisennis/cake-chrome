@@ -43,6 +43,7 @@ import {
   newSessionView,
   resetView,
   sendGate,
+  stateApplies,
   workspaceSwitchView,
 } from "./view-state.js";
 
@@ -274,7 +275,7 @@ function resetModelWait() {
 
 function noteAssistantOutput() {
   assistantTextSeen = true;
-  if (ui.status.textContent === "Reasoning…") {
+  if (ui.status.textContent === "Reasoning…" || ui.status.textContent === "Reconnecting to active turn…") {
     setStatus("Streaming", "streaming");
   }
 }
@@ -1137,6 +1138,9 @@ function handleNativeMessage(message) {
     case "reset":
       resetStream(message);
       break;
+    case "state":
+      applyState(message);
+      break;
     case "event":
       if (!message.event || !Number.isInteger(message.seq) || message.seq <= lastSeq) {
         return;
@@ -1174,6 +1178,58 @@ function resetStream(message) {
   setStatus("Connected", "connected");
   updateTranscriptBusy();
   announce("The host trimmed older events. The retained conversation is showing.");
+}
+
+function applyState(message) {
+  if (!stateApplies({asOfSeq: message.as_of_seq, lastSeq})) {
+    return;
+  }
+  const operation = message.operation && typeof message.operation === "object"
+    ? message.operation
+    : {kind: "idle"};
+  switch (operation.kind) {
+    case "turn":
+      currentTurn = operation.turn_id ? String(operation.turn_id) : null;
+      currentRequest = operation.request_id ? String(operation.request_id) : null;
+      currentWorkspace = String(operation.workspace || "");
+      if (operation.session_id) {
+        liveSession = String(operation.session_id);
+      }
+      replayRequest = null;
+      replaySession = "";
+      replayResumeCommand = "";
+      setReplaying(false);
+      setViewMode("live");
+      setBusy(true);
+      startTurnTimer(operation.turn_id || "");
+      setStatus("Reconnecting to active turn…", "streaming");
+      announce("Reconnected to an active turn.");
+      break;
+    case "replay":
+      currentTurn = null;
+      currentRequest = null;
+      currentWorkspace = String(operation.workspace || "");
+      liveSession = "";
+      replayRequest = null;
+      replaySession = String(operation.session_id || "");
+      replayResumeCommand = String(operation.resume_command || "");
+      setBusy(false);
+      setViewMode("history");
+      setReplaying(true);
+      setStatus("Reconnecting to active replay…", "streaming");
+      announce("Reconnected to an active session replay.");
+      break;
+    case "idle":
+      currentTurn = null;
+      currentRequest = null;
+      replayRequest = null;
+      setBusy(false);
+      setReplaying(false);
+      setStatus("Connected", "connected");
+      break;
+    default:
+      break;
+  }
 }
 
 function applyEvent(event) {

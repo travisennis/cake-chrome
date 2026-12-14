@@ -138,13 +138,32 @@ group; Cake's normal interruption path emits `task_complete` with subtype
 ```
 
 `latest_seq` is the newest event sequence at attach time. Events with sequence
-numbers greater than the extension's `last_seq` follow, then live events.
-`capabilities` is optional. This host advertises `pages` and `project-tools`;
+numbers greater than the extension's `last_seq` follow, then a `state` snapshot,
+then live events. `capabilities` is optional. This host advertises `pages` and `project-tools`;
 an extension must treat a missing list or a missing `pages` entry as unsupported
 and keep the single-page path. `project-tools` means project turns use Cake's
 configured trust, sandbox, hooks, and tools without per-tool Chrome approval.
 A panel must not send a `workspace` prompt to a host that does not advertise
 `project-tools`; page mode still works. Unknown capabilities are ignored.
+
+```json
+{"v":1,"type":"state","as_of_seq":42,"operation":{"kind":"turn","turn_id":"turn-1","request_id":"req-1","workspace":"/Users/example/.local/state/cake-chrome/page-workspace","mode":"page","session_id":"7d444840-9dc0-11d1-b245-5ffdce74fad2"}}
+```
+
+After `hello` and any replayed events, the host sends one `state` message before
+registering the connection for live events. `as_of_seq` is the newest event
+sequence reflected by the snapshot. `operation.kind` is `idle`, `turn`, or
+`replay`. A `turn` operation carries `turn_id`, `request_id`, `workspace`, and
+`mode`, plus `session_id` once `turn.started` has been seen; it is reported only
+after `turn.accepted` has been published. A `replay` operation carries
+`request_id`, `session_id`, `workspace`, `mode`, and `resume_command`. An `idle`
+operation has no other fields. `state` is not sequenced or persisted in event
+history. The daemon captures the snapshot under the same lock order as operation
+completion, so a terminal event is either in the replayed history or delivered
+after `state`, never between them. The extension applies a snapshot only when
+`as_of_seq` is at least its highest rendered sequence; it restores control state
+(Stop/Send, current ids, workspace, and replay banner) without rebuilding or
+clearing the transcript.
 
 ```json
 {"v":1,"type":"workspaces","request_id":"ws-1","workspaces":[{"path":"/Users/example/Projects/cake","name":"cake"}]}

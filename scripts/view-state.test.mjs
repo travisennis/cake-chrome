@@ -10,6 +10,7 @@ import {
   newSessionView,
   resetView,
   sendGate,
+  stateApplies,
   workspaceSwitchView,
 } from "../extension/view-state.js";
 
@@ -87,6 +88,16 @@ test("elapsed formatting keeps a stable clock across minutes and hours", () => {
   assert.equal(formatElapsed(3_723_000), "1:02:03");
   assert.equal(formatElapsed(-500), "0:00");
   assert.equal(formatElapsed(Number.NaN), "0:00");
+});
+
+test("state snapshots apply only when as_of_seq is not stale", () => {
+  assert.equal(stateApplies({asOfSeq: 5, lastSeq: 5}), true);
+  assert.equal(stateApplies({asOfSeq: 6, lastSeq: 5}), true);
+  assert.equal(stateApplies({asOfSeq: 4, lastSeq: 5}), false);
+  assert.equal(stateApplies({asOfSeq: 0, lastSeq: 0}), true);
+  assert.equal(stateApplies({asOfSeq: -1, lastSeq: 0}), false);
+  assert.equal(stateApplies({asOfSeq: undefined, lastSeq: 0}), false);
+  assert.equal(stateApplies({asOfSeq: "bad", lastSeq: 0}), false);
 });
 
 test("send gate explains every disabled state", () => {

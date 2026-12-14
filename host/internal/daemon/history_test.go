@@ -24,8 +24,8 @@ func TestHistoryPersistsAcrossDaemonRestart(t *testing.T) {
 	firstCtx, stopFirst := context.WithCancel(context.Background())
 	socket, waitFirst := startDaemon(t, firstCtx, root, binary)
 	conn := dial(t, socket)
-	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(uint64(0))})
-	readServer(t, conn)
+	sendHello(t, conn, 0)
+	expectIdleState(t, conn, ptr(uint64(0)))
 	sendClient(t, conn, protocol.ClientMessage{
 		V:         1,
 		Type:      "prompt",
@@ -66,8 +66,7 @@ func TestHistoryPersistsAcrossDaemonRestart(t *testing.T) {
 	}()
 
 	replay := dial(t, socket)
-	sendClient(t, replay, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(uint64(0))})
-	hello := readServer(t, replay)
+	hello := sendHello(t, replay, 0)
 	if hello.LatestSeq == nil || *hello.LatestSeq != firstLatest {
 		t.Fatalf("restarted daemon latest_seq = %v, want %d", hello.LatestSeq, firstLatest)
 	}
@@ -84,15 +83,16 @@ func TestHistoryPersistsAcrossDaemonRestart(t *testing.T) {
 	if replayed != firstLatest {
 		t.Fatalf("replay ended at %d, want %d", replayed, firstLatest)
 	}
+	expectIdleState(t, replay, ptr(firstLatest))
 	_ = replay.Close()
 
 	resumed := dial(t, socket)
 	defer resumed.Close()
-	sendClient(t, resumed, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(firstLatest)})
-	hello = readServer(t, resumed)
+	hello = sendHello(t, resumed, firstLatest)
 	if hello.LatestSeq == nil || *hello.LatestSeq != firstLatest {
 		t.Fatalf("resumed daemon latest_seq = %v, want %d", hello.LatestSeq, firstLatest)
 	}
+	expectIdleState(t, resumed, ptr(firstLatest))
 	sendClient(t, resumed, protocol.ClientMessage{V: 1, Type: "ping", RequestID: "ping-after-restart"})
 	if pong := readServer(t, resumed); pong.Type != "pong" {
 		t.Fatalf("up-to-date reconnect replayed an event instead of the pong: %+v", pong)
@@ -387,7 +387,7 @@ func TestHistoryResetsAheadSequence(t *testing.T) {
 	defer func() { _ = store.close() }()
 	hub := newHub("test", store, history, latest)
 	client := &client{out: make(chan protocol.ServerMessage, 4)}
-	if !hub.attach(client, 10) {
+	if !hub.attach(client, 10, protocol.OperationSnapshot{Kind: protocol.OperationIdle}) {
 		t.Fatal("attach failed")
 	}
 	if hello := <-client.out; hello.Type != "hello" || hello.LatestSeq == nil || *hello.LatestSeq != 0 {
@@ -396,6 +396,85 @@ func TestHistoryResetsAheadSequence(t *testing.T) {
 	reset := <-client.out
 	if reset.Type != "reset" || reset.Reason != "sequence_ahead" {
 		t.Fatalf("unexpected reset: %+v", reset)
+	}
+	state := <-client.out
+	if state.Type != "state" || state.AsOfSeq == nil || *state.AsOfSeq != 0 || state.Operation == nil || state.Operation.Kind != protocol.OperationIdle {
+		t.Fatalf("unexpected state after reset: %+v", state)
+	}
+}
+
+func TestHistoryAttachStateAfterTrimmedReplay(t *testing.T) {
+	root := t.TempDir()
+	store, history, latest, err := openHistoryStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.close() }()
+	if len(history) != 0 || latest != 0 {
+		t.Fatalf("unexpected fresh history: len=%d latest=%d", len(history), latest)
+	}
+	hub := newHub("test", nil, []protocol.ServerMessage{
+		protocol.EventMessage(10, protocol.Event{Type: "assistant.delta", TurnID: "turn-1", Text: "a"}),
+		protocol.EventMessage(11, protocol.Event{Type: "assistant.delta", TurnID: "turn-1", Text: "b"}),
+	}, 11)
+	client := &client{out: make(chan protocol.ServerMessage, 8)}
+	if !hub.attach(client, 0, protocol.OperationSnapshot{Kind: protocol.OperationIdle}) {
+		t.Fatal("attach failed")
+	}
+	messages := make([]protocol.ServerMessage, 5)
+	for index := range messages {
+		messages[index] = <-client.out
+	}
+	if messages[0].Type != "hello" || messages[0].LatestSeq == nil || *messages[0].LatestSeq != 11 {
+		t.Fatalf("hello = %+v", messages[0])
+	}
+	if messages[1].Type != "reset" || messages[1].Reason != "history_expired" || messages[1].OldestSeq == nil || *messages[1].OldestSeq != 10 {
+		t.Fatalf("reset = %+v", messages[1])
+	}
+	if messages[2].Type != "event" || messages[2].Seq != 10 || messages[3].Type != "event" || messages[3].Seq != 11 {
+		t.Fatalf("replayed events = %+v", messages[2:4])
+	}
+	if messages[4].Type != "state" || messages[4].AsOfSeq == nil || *messages[4].AsOfSeq != 11 || messages[4].Operation == nil || messages[4].Operation.Kind != protocol.OperationIdle {
+		t.Fatalf("state after trimmed replay = %+v", messages[4])
+	}
+	if len(hub.history) != 2 {
+		t.Fatalf("state changed retained history: len=%d", len(hub.history))
+	}
+}
+
+func TestHistoryRestartRecoveryReplaysTerminalBeforeIdleState(t *testing.T) {
+	root := shortTempDir(t)
+	messages := []protocol.ServerMessage{
+		protocol.EventMessage(1, protocol.Event{Type: "turn.accepted", TurnID: "turn-1", RequestID: "req-1", Workspace: "/tmp/page", Mode: "page"}),
+	}
+	if _, err := writeHistory(config.HistoryPath(root), messages); err != nil {
+		t.Fatal(err)
+	}
+	binary := writeCake(t, root, normalCake)
+	ctx, cancel := context.WithCancel(context.Background())
+	socket, wait := startDaemon(t, ctx, root, binary)
+	defer func() {
+		cancel()
+		wait()
+	}()
+
+	conn := dial(t, socket)
+	defer conn.Close()
+	hello := sendHello(t, conn, 0)
+	if hello.LatestSeq == nil || *hello.LatestSeq != 2 {
+		t.Fatalf("recovered latest_seq = %v, want 2", hello.LatestSeq)
+	}
+	first := readServer(t, conn)
+	second := readServer(t, conn)
+	if first.Type != "event" || first.Event == nil || first.Event.Type != "turn.accepted" {
+		t.Fatalf("recovery replay event 1 = %+v", first)
+	}
+	if second.Type != "event" || second.Event == nil || second.Event.Type != "turn.failed" || !strings.Contains(second.Event.Error, "restarted") {
+		t.Fatalf("recovery replay event 2 = %+v", second)
+	}
+	state := readState(t, conn)
+	if state.AsOfSeq == nil || *state.AsOfSeq != 2 || state.Operation == nil || state.Operation.Kind != protocol.OperationIdle {
+		t.Fatalf("recovery state = %+v", state)
 	}
 }
 

@@ -32,6 +32,9 @@ const (
 	MaxDiagnosticText      = 2_000
 	CapabilityPages        = "pages"
 	CapabilityProjectTools = "project-tools"
+	OperationIdle          = "idle"
+	OperationTurn          = "turn"
+	OperationReplay        = "replay"
 )
 
 const (
@@ -73,6 +76,16 @@ type DiagnosticsReport struct {
 	Checks    []DiagnosticCheck `json:"checks"`
 }
 
+type OperationSnapshot struct {
+	Kind          string `json:"kind"`
+	TurnID        string `json:"turn_id,omitempty"`
+	RequestID     string `json:"request_id,omitempty"`
+	Workspace     string `json:"workspace,omitempty"`
+	Mode          string `json:"mode,omitempty"`
+	SessionID     string `json:"session_id,omitempty"`
+	ResumeCommand string `json:"resume_command,omitempty"`
+}
+
 type ClientMessage struct {
 	V         int     `json:"v"`
 	Type      string  `json:"type"`
@@ -93,6 +106,8 @@ type ServerMessage struct {
 	Capabilities    []string           `json:"capabilities,omitempty"`
 	DaemonVersion   string             `json:"daemon_version,omitempty"`
 	LatestSeq       *uint64            `json:"latest_seq,omitempty"`
+	AsOfSeq         *uint64            `json:"as_of_seq,omitempty"`
+	Operation       *OperationSnapshot `json:"operation,omitempty"`
 	Seq             uint64             `json:"seq,omitempty"`
 	Event           *Event             `json:"event,omitempty"`
 	RequestID       string             `json:"request_id,omitempty"`
@@ -179,6 +194,15 @@ func ResetMessage(oldest, latest uint64, reason string) ServerMessage {
 		OldestSeq: &oldest,
 		LatestSeq: &latest,
 		Reason:    reason,
+	}
+}
+
+func StateMessage(asOfSeq uint64, operation OperationSnapshot) ServerMessage {
+	return ServerMessage{
+		V:         Version,
+		Type:      "state",
+		AsOfSeq:   &asOfSeq,
+		Operation: &operation,
 	}
 }
 

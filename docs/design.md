@@ -362,7 +362,13 @@ The important invariants:
 
 - Every host event has a persistent `seq`.
 - The extension stores the highest rendered `seq` and sends it in `hello`.
-- The daemon replays retained events after that `seq`.
+- The daemon replays retained events after that `seq`, then sends one
+  unsequenced `state` snapshot at `as_of_seq` with the active `turn`, `replay`,
+  or `idle` operation. The panel applies it only when `as_of_seq >= lastSeq`.
+  It restores control state only—Stop/Send, turn and request ids, live session
+  id, workspace, view mode, and replay banner/session—with **Reconnecting to
+  active turn…** or **Reconnecting to active replay…** status. It never
+  rebuilds or clears the transcript, and a stale snapshot is ignored.
 - If the requested sequence is ahead or older than the retained buffer, the
   daemon sends `reset` and replays the retained range. The extension clears the
   transcript and continues from `oldest_seq - 1`.
@@ -510,8 +516,8 @@ to `http`, `https`, and `mailto`; unsafe schemes are rendered as plain text.
 | Cake missing | `cake.Start` fails; `turn.failed` names `CAKE_BIN` and PATH. |
 | Cake exits before `task_start` | `turn.failed` includes the bounded stderr tail. |
 | Provider failure after `task_start` | Cake's `task_complete` carries the error subtype; the panel shows it. |
-| Panel closes mid-turn | The daemon and Cake continue; a new panel replays from its saved sequence. |
-| Daemon dies | The shim disconnects; the panel reconnects and auto-starts a new daemon, which loads the persisted history and replays by sequence. An unfinished turn is closed with `turn.failed`. |
+| Panel closes mid-turn | The daemon and Cake continue; a new panel replays from its saved sequence and reconciles Stop/Send and current ids from the `state` snapshot without clearing its transcript. |
+| Daemon dies | The shim disconnects; the panel reconnects and auto-starts a new daemon, which loads the persisted history and replays by sequence. An unfinished turn is closed with `turn.failed` and the reconnect snapshot is idle. |
 | History missing or trimmed | The daemon sends `reset`; the panel clears the transcript and continues from the retained range. |
 | History file unsafe or unreadable | The daemon fails to start and names `history.jsonl`; fix or remove the file. A corrupt or partial suffix is discarded instead. |
 | Session list unavailable | The panel shows a short `sessions_unavailable` message with **Retry**, a copyable `cake-chrome-host doctor`, and collapsed detail; page and project prompts still work. |
