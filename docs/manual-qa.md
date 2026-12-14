@@ -127,7 +127,8 @@ store-installed run was possible; that gap is follow-up #040.
 
 | Check | Result | Detail |
 | --- | --- | --- |
-| Release identity | Pass | Host reported `cake-chrome-host 0.2.0`; extension reported v0.2.0 and the key-pinned ID; extension code digest matched the release package; the profile-local native manifest connected. |
+| Release identity | Pass | Host reported `cake-chrome-host 0.2.0`; extension reported v0.2.0 and the key-pinned ID; extension code digest matched the release package. |
+| Desktop Chrome and native messaging | Pass | Google Chrome 159.0.8154.58 launched through LaunchServices; the panel reached **Connected** through the profile-local native manifest and the release host. |
 | Optional permission denial | Pass | The panel showed **Chrome did not grant access to tab titles and groups. Attach page still works.**; the picker did not open. |
 | Single-page path after denial | Pass | **Attach page** still opened the active-tab preview with `Picker Base`, its URL, the fixture marker, and a 31-character count. |
 | No read before Read | Pass | The picker showed 15 rows with the active tab selected. `executeScript` count stayed 0 and no captured dialog or attachment chip appeared. |
