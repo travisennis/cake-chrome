@@ -30,8 +30,9 @@ const smokeDir = resolve(process.env.CAKE_CHROME_SMOKE_DIR || join(root, ".smoke
 const profileDir = join(smokeDir, "profile");
 const stateDir = join(smokeDir, "state");
 const configDir = join(smokeDir, "config");
-const projectDir = join(smokeDir, "project");
-const refreshProjectDir = join(smokeDir, "project-two");
+const projectsDir = join(smokeDir, "projects-with-a-very-long-directory-name-for-narrow-panels");
+const projectDir = join(projectsDir, "example-project");
+const refreshProjectDir = join(projectsDir, "example-project-two");
 const wrapperPath = join(smokeDir, "cake-wrapper");
 const browsersDir = join(smokeDir, "browsers");
 const launcherDir = join(smokeDir, "launcher");
@@ -321,8 +322,7 @@ async function prepare() {
   rmSync(profileDir, {recursive: true, force: true, maxRetries: 3, retryDelay: 100});
   rmSync(stateDir, {recursive: true, force: true, maxRetries: 3, retryDelay: 100});
   rmSync(configDir, {recursive: true, force: true, maxRetries: 3, retryDelay: 100});
-  rmSync(projectDir, {recursive: true, force: true, maxRetries: 3, retryDelay: 100});
-  rmSync(refreshProjectDir, {recursive: true, force: true, maxRetries: 3, retryDelay: 100});
+  rmSync(projectsDir, {recursive: true, force: true, maxRetries: 3, retryDelay: 100});
   mkdirSync(profileDir, {recursive: true});
   mkdirSync(stateDir, {recursive: true});
   mkdirSync(join(configDir, "cake"), {recursive: true});
@@ -902,7 +902,7 @@ async function runSmoke() {
     env: {...process.env, CAKE_CHROME_STATE_DIR: stateDir},
     stdio: "pipe",
   });
-  note(`Project workspace: ${project.project}`);
+  note(`Project workspace: ${project.project} (${project.project.length} chars)`);
 
   const chromePath = await ensureChrome();
   note(`Chrome for Testing: ${chromePath}`);
@@ -1914,8 +1914,7 @@ async function cleanup() {
   rmSync(join(stateDir, "env"), {force: true});
   if (success) {
     rmSync(profileDir, {recursive: true, force: true, maxRetries: 3, retryDelay: 100});
-    rmSync(projectDir, {recursive: true, force: true, maxRetries: 3, retryDelay: 100});
-    rmSync(refreshProjectDir, {recursive: true, force: true, maxRetries: 3, retryDelay: 100});
+    rmSync(projectsDir, {recursive: true, force: true, maxRetries: 3, retryDelay: 100});
     rmSync(wrapperPath, {force: true});
     if (daemonPid && isAlive(daemonPid)) {
       note(`Smoke daemon ${daemonPid} is still running; state kept at ${stateDir}`);
