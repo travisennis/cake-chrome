@@ -105,6 +105,48 @@ not as current expected behavior. The current matrix above replaces those
 approval checks with workspace/tool authority, old-host gating, hook migration,
 and long-path layout.
 
+### 2026-12-14 — macOS desktop Chrome multi-page picker
+
+| Field | Value |
+| --- | --- |
+| OS | macOS 27.2.1 (arm64) |
+| Browser | Google Chrome 159.0.8154.58 |
+| Host | `.smoke/qa-039/release/cake-chrome-host` (`cake-chrome-host 0.2.0`; release tarball SHA-256 `73cf8d7d…`) |
+| Extension | `gaddbngefogempjehahjimdphmedijnb` v0.2.0; 0.2.0 release code, code digest `1b04079e…` |
+| Mode | Desktop Chrome stable, disposable profile/state/config, native manifest, deterministic fake Cake, no model calls |
+
+The run used the 0.2.0 release host and the 0.2.0 release extension bytes from
+the release tarball. Chrome loaded a test copy of the release extension whose
+optional `tabGroups` and HTTP(S) host declarations were promoted to required
+permissions; every other extension file was byte-identical to the release
+package. This keeps the picker executable without a native permission prompt,
+which is outside Chrome's CDP page surface. The denied-request branch was
+exercised by injecting a false `chrome.permissions.request` result. The Chrome
+Web Store listing currently resolves to an empty-title/draft page, so no
+store-installed run was possible; that gap is follow-up #040.
+
+| Check | Result | Detail |
+| --- | --- | --- |
+| Release identity | Pass | Host reported `cake-chrome-host 0.2.0`; extension reported v0.2.0 and the key-pinned ID; extension code digest matched the release package; the profile-local native manifest connected. |
+| Optional permission denial | Pass | The panel showed **Chrome did not grant access to tab titles and groups. Attach page still works.**; the picker did not open. |
+| Single-page path after denial | Pass | **Attach page** still opened the active-tab preview with `Picker Base`, its URL, the fixture marker, and a 31-character count. |
+| No read before Read | Pass | The picker showed 15 rows with the active tab selected. `executeScript` count stayed 0 and no captured dialog or attachment chip appeared. |
+| This window and checked subset | Pass | Default scope was this window, with the second-window tabs absent. Selecting only `Picker One` and `Picker Two` produced exactly two cards and two extraction calls. |
+| All windows | Pass | Switching scope to all windows showed three window/group sections; `Picker One` plus `Window Two A` produced two cards across windows. |
+| Tab group | Pass | A real tab group named `QA Group` was created; **Select group** selected 2 / 10 and produced two cards with the group source badge. |
+| Restricted and discarded tabs | Pass | The Chrome Web Store and the extension settings tab were disabled with their reasons; a discarded tab was disabled with **Discarded tab** and did not fail the picker. |
+| Closed tab | Pass | Closing a selected tab before **Read 1 page** still opened the preview with the healthy page; the failures block read `Not read: Closed Tab (No tab with id: …)` and the meta counted one unread tab. |
+| Cancel batch | Pass | Selecting three large tabs, clicking **Read**, then **Cancel reading** left `Reading cancelled. No pages were kept.`, no captured dialog, and no chip. |
+| Budget and trim | Pass | Three 60,000-byte pages showed `180,000 / 150,000 text bytes · over budget`; **Use pages** was disabled. **Trim to fit** clipped the last page by 30,000 characters, enabled the save, and committed exactly 150,000 text bytes. |
+| Project reattach | Pass | Switching from the attached page set to the project cleared it with the scope notice; attaching again in project mode committed two pages under the project workspace. |
+| Project approval unchanged | Pass | The project fake Cake received the indexed `PAGES JSON` block and its `PreToolUse` hook produced the 0.2.0 approval card; **Allow** completed the turn with **Project approval allowed**. |
+| Native optional prompt | Not run | Chrome's native extension permission prompt cannot be clicked through the CDP page surface. The grant path used the test manifest; the denial branch used an injected false result. Follow-up #040 covers a manual click-through. |
+| Web Store-installed package | Not run | The Web Store listing is not live (empty-title/draft page). Follow-up #040 installs the approved package and repeats the picker smoke. |
+
+14 recorded checks passed, 0 failed, and 2 external gaps were recorded with
+follow-up #040. Results: `.smoke/qa-039/run/result.json`. The run made no model
+calls; the fake Cake is deterministic and no page turn was sent.
+
 ### 2026-12-13 — macOS desktop Chrome attachment lifetime
 
 | Field | Value |
