@@ -11,8 +11,9 @@ events, and survives a Chrome service-worker restart or a daemon restart.
 > restart, a host-managed workspace allowlist, explicit project mode, per-call
 > tool approval, session listing and replay hydration, native-messaging
 > manifest install, doctor model/credential checks, and offline install QA work.
-> Screenshot input and signed packaging are not implemented yet; the host and
-> extension install from the `travisennis/tap` Homebrew formula.
+> Screenshot input and signed packaging are not implemented yet. The host
+> installs from the `travisennis/tap` Homebrew formula; the extension installs
+> from the Chrome Web Store, and load-unpacked remains the development path.
 
 ## How it works
 
@@ -156,21 +157,35 @@ allowlist entry.
 brew install travisennis/tap/cake-chrome-host
 ```
 
-The formula installs the host binary and the extension files. Register the
-native host for Chrome once; Homebrew does not do this in `post_install`
-because its sandbox has no write access to the per-user manifest directory:
+The formula installs the host binary. Install the extension from the Chrome
+Web Store, then register the native host for Chrome once. Homebrew does not
+write the per-user manifest in `post_install` because its sandbox has no access
+to that directory:
+
+1. Add [Cake for Chrome](https://chromewebstore.google.com/detail/gaddbngefogempjehahjimdphmedijnb)
+   to Chrome. The store package updates through Chrome; **Load unpacked** is a
+   development path only.
+2. Register the host and restart Chrome so it reads the manifest:
 
 ```sh
 cake-chrome-host install --browser chrome
 ```
 
-Load the extension once:
+3. Click the Cake toolbar icon on a page and choose **Attach page** in the
+   composer.
 
-1. Open `chrome://extensions`, enable Developer mode, choose **Load unpacked**,
-   and select
-   `$(brew --prefix cake-chrome-host)/share/cake-chrome-host/extension`.
-2. Restart Chrome so it reads the native-messaging manifest, then click the
-   Cake toolbar icon on a page and choose **Attach page** in the composer.
+To upgrade:
+
+```sh
+brew upgrade travisennis/tap/cake-chrome-host
+```
+
+The manifest and approval hook record the stable `cake-chrome-host` path, so a
+Homebrew upgrade can replace the Cellar version underneath them. The next
+Chrome connection stops a daemon started by the previous build and starts the
+new one. If an older install still names a Cellar path, run
+`cake-chrome-host install` once: it repairs the manifest and an installed
+approval hook, and stops a stale daemon.
 
 For a browser other than Chrome, or on Linux, use its browser name:
 
@@ -227,17 +242,22 @@ cake-chrome-host approval uninstall
 
 `cake-chrome-host install` writes the native-messaging manifest for one browser
 and the host binary that runs it; repeating the same install leaves the file
-unchanged. `uninstall` removes only Cake Chrome's manifest. `--browser` defaults
-to `chrome`; use `chromium`, `edge`, or `brave`, or a Chrome channel name on
-macOS. Run the command from the installed host path so the manifest does not
-pin a build in `dist`.
+unchanged. It keeps the launch path it was invoked through instead of resolving
+a Homebrew symlink into the Cellar. The same command repairs an installed
+approval hook whose command names a different host and stops a daemon left by
+an older build. `uninstall` removes only Cake Chrome's manifest. `--browser`
+defaults to `chrome`; use `chromium`, `edge`, or `brave`, or a Chrome channel
+name on macOS. Run the command from the installed host path so the manifest
+does not pin a build in `dist`.
 
 `cake-chrome-host doctor` derives the extension ID from the manifest `key` when
 present, or from the unpacked extension path otherwise (or accepts
 `--extension-id`), then fails when an installed manifest names a different
 origin, more than one origin, a non-extension origin, or a host path that is not
-the current binary. `just doctor` checks `~/bin/cake-chrome-host`
-when it exists. Doctor also runs `cake debug config --json` with page-mode flags
+the current binary. It also reports a daemon or approval hook left by another
+build and names `cake-chrome-host install` as the repair. `just doctor` checks
+`~/bin/cake-chrome-host` when it exists. Doctor also runs
+`cake debug config --json` with page-mode flags
 and reports the selected model and whether its credential is present in the
 process environment or the private host environment file. It fails on an
 unsafe private env file and warns when a credential exists only in the shell,
@@ -249,9 +269,10 @@ build, a version check, and the offline install QA. CI tests use a fake Cake
 binary and never call a model. Extension tests also cover the pure view-state
 helpers for new sessions, workspace switches, history entry, reset, send gating,
 near-bottom scrolling, and error guidance. `just install-qa` alone exercises
-install, repeat install, origin mismatch, stale host path, scoped uninstall, and
-repeated uninstall under a temporary `HOME`; it starts no browser and makes no
-model calls.
+install, repeat install, stable-symlink installation, repair of a legacy Cellar
+manifest and approval hook, stale-daemon detection and replacement, origin
+mismatch, stale host path, scoped uninstall, and repeated uninstall under a
+temporary `HOME`; it starts no browser and makes no model calls.
 
 `just smoke` is a separate developer check that drives a real Chrome for
 Testing side panel through Settings workspace/environment checks, narrow dark
@@ -327,16 +348,14 @@ Remove `.dev-chrome/` to reset the profile and state.
 
 For the installed desktop-Chrome flow:
 
-1. `just build`
-2. Open `chrome://extensions`, enable Developer mode, choose **Load unpacked**,
-   and select `dist/extension`.
-3. Run `cake-chrome-host install --browser chrome`. It defaults to the
+1. Install the extension from the Chrome Web Store.
+2. Run `cake-chrome-host install --browser chrome`. It defaults to the
    key-pinned Chrome Web Store ID; use `--extension-id ID` only for a
    differently keyed build. Use the installed host (`~/bin/cake-chrome-host`
    after `just install`) so the manifest does not point into `dist`.
    `cake-chrome-host uninstall` removes only that manifest. See
    [packaging/README.md](packaging/README.md).
-4. Store any provider variable named by `settings.toml` in the host's private
+3. Store any provider variable named by `settings.toml` in the host's private
    environment file:
    ```sh
    printf '%s' "$OPENCODE_ZEN_API_TOKEN" | \
@@ -346,27 +365,28 @@ For the installed desktop-Chrome flow:
    `<state>/env`, written `0600`; the daemon reads it before every turn, and a
    value in it overrides the same name inherited from Chrome. See
    [GUI environment](#gui-environment).
-5. Click the Cake toolbar icon on a page. The action click grants one-tab
+4. Click the Cake toolbar icon on a page. The action click grants one-tab
    access and opens the side panel; choose **Attach page** in the composer,
    review or edit the URL, title, text, and selection, and choose **Use page**.
    To compare several tabs, choose **Attach pages…**, grant the optional access,
    select up to 10 tabs, and edit, reorder, or trim the capture before
    **Use pages**.
-6. Ask a question. Use **Stop** to interrupt; close and reopen the panel to test
+5. Ask a question. Use **Stop** to interrupt; close and reopen the panel to test
    reconnect. **Menu → History** lists saved sessions for the selected
    workspace; **View** hydrates one through read-only `cake replay` and shows
    the command to continue it in the terminal. **New session** clears the view
    and keeps the workspace and attached page. Changing the workspace or
    page/project mode clears the attached set with a notice.
-7. For project mode, run `cake-chrome-host approval install` and add a workspace
+6. For project mode, run `cake-chrome-host approval install` and add a workspace
    with the host CLI. Open **Menu → Workspaces**, refresh, then choose the
    project in the panel's **Workspace** selector. Project mode uses Cake's
    normal trust, sandbox, and tools; each tool call asks for approval, and page
    mode remains the default.
 
 The native host starts on the first extension connection. `CAKE_BIN` overrides
-Cake discovery for a GUI-launched Chrome. After replacing the host binary, run
-`cake-chrome-host daemon stop`; the next panel connection starts the new daemon.
+Cake discovery for a GUI-launched Chrome. After a host upgrade, the next panel
+connection detects the old daemon and replaces it automatically; run
+`cake-chrome-host daemon stop` only to stop it manually.
 
 ### GUI environment
 

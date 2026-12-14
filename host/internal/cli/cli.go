@@ -11,12 +11,8 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"os"
 	"sort"
-	"strconv"
 	"strings"
-	"syscall"
-	"time"
 
 	"github.com/travisennis/cake-chrome/host/internal/approval"
 	"github.com/travisennis/cake-chrome/host/internal/config"
@@ -166,40 +162,17 @@ func runDaemonForeground(root string, args []string, stderr io.Writer) int {
 }
 
 func stopDaemon(root string, stdout, stderr io.Writer) int {
-	pidPath := config.PIDPath(root)
-	raw, err := os.ReadFile(pidPath)
-	if errors.Is(err, os.ErrNotExist) {
-		fmt.Fprintln(stdout, "The host daemon is not running.")
-		return 0
-	}
+	pid, stopped, err := config.StopDaemon(root, config.DefaultDaemonTimeout)
 	if err != nil {
 		fmt.Fprintf(stderr, "cake-chrome-host: %v\n", err)
 		return 1
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-	if err != nil || pid <= 0 {
-		fmt.Fprintf(stderr, "cake-chrome-host: invalid pid file %s\n", pidPath)
-		return 1
+	if !stopped {
+		fmt.Fprintln(stdout, "The host daemon is not running.")
+		return 0
 	}
-	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
-		if errors.Is(err, syscall.ESRCH) {
-			_ = os.Remove(pidPath)
-			fmt.Fprintln(stdout, "The host daemon is not running.")
-			return 0
-		}
-		fmt.Fprintf(stderr, "cake-chrome-host: stop daemon: %v\n", err)
-		return 1
-	}
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
-			fmt.Fprintf(stdout, "Stopped the host daemon (pid %d).\n", pid)
-			return 0
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	fmt.Fprintf(stderr, "cake-chrome-host: daemon pid %d did not stop within 5 seconds\n", pid)
-	return 1
+	fmt.Fprintf(stdout, "Stopped the host daemon (pid %d).\n", pid)
+	return 0
 }
 
 type doctorReport struct {
@@ -577,6 +550,39 @@ func runInstall(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "Native-messaging manifest for %s is already installed\n", status.Browser)
 	}
 	fmt.Fprintf(stdout, "  manifest: %s\n  host: %s\n  extension: %s\n", status.Path, status.HostPath, config.ExtensionOrigin(status.ExtensionID))
+	return repairInstalledHost(stdout, stderr)
+}
+
+// repairInstalledHost makes install the one command that repairs the paths and
+// the daemon left by a previous host build. The approval hook stays opt-in: it
+// is rewritten only when an existing Cake Chrome entry is present.
+func repairInstalledHost(stdout, stderr io.Writer) int {
+	hook, err := config.ReadApprovalHookStatus()
+	switch {
+	case err != nil:
+		fmt.Fprintf(stderr, "cake-chrome-host: warning: inspect approval hook: %v\n", err)
+	case hook.Installed && !hook.MatchesCurrent:
+		repaired, err := config.InstallApprovalHook()
+		if err != nil {
+			fmt.Fprintf(stderr, "cake-chrome-host: repair approval hook: %v\n", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "Repaired the approval hook in %s\n", repaired.Path)
+	}
+
+	root, err := config.Root()
+	if err != nil {
+		fmt.Fprintf(stderr, "cake-chrome-host: warning: inspect daemon: %v\n", err)
+		return 0
+	}
+	pid, stopped, err := config.StopDaemonIfStale(root, version.Value, config.DefaultDaemonTimeout)
+	if err != nil {
+		fmt.Fprintf(stderr, "cake-chrome-host: stop stale daemon: %v\n", err)
+		return 1
+	}
+	if stopped {
+		fmt.Fprintf(stdout, "Stopped the stale host daemon (pid %d); the next connection starts this build.\n", pid)
+	}
 	return 0
 }
 

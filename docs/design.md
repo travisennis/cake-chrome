@@ -44,15 +44,23 @@ side panel ──connectNative──▶ native shim ──0600 Unix socket──
 
 The daemon starts on the first native connection. `CAKE_CHROME_NO_AUTOSTART=1`
 disables that for debugging. A lock file prevents two daemons; the socket is
-created after the lock and removed on shutdown.
+created after the lock and removed on shutdown. At startup the daemon records
+its PID, host version, protocol, launch path, resolved binary, and binary size
+and modification time in `<state>/daemon.json` (`0600`). Before forwarding a
+message, the shim compares that record with its own build. A missing or
+different record means the socket belongs to an older daemon: the shim stops it
+and starts the current binary. This keeps a Homebrew upgrade from leaving the
+extension attached to stale code.
 
 ## Native-messaging manifest
 
 Chrome finds the host through one manifest per browser profile. The manifest
-name is `com.travisennis.cake_chrome`, its `path` is the absolute current host
-binary, and `allowed_origins` contains exactly one
+name is `com.travisennis.cake_chrome`, its `path` is the absolute launch path
+used for the install, and `allowed_origins` contains exactly one
 `chrome-extension://<id>/` origin. The extension ID must be 32 characters in
-`a-p`; wildcards and arbitrary origins are rejected before writing.
+`a-p`; wildcards and arbitrary origins are rejected before writing. The launch
+path keeps a symlink instead of resolving it, so a Homebrew `bin` or `opt` link
+continues to point at the current Cellar version after an upgrade.
 
 ```sh
 cake-chrome-host install [--extension-id ID] [--browser chrome]
@@ -65,15 +73,20 @@ Chrome channels on macOS). `--extension-id` defaults to the key-pinned Chrome
 Web Store ID; use it only for a differently keyed build. Install writes mode
 `0644` through a temporary file and rename. Repeating the same install leaves
 the existing file untouched; changing the host binary or extension ID replaces
-it atomically. Uninstall removes only that manifest path and is idempotent. Run
-install from the installed host path so the manifest does not pin a build under
-`dist`.
+it atomically. The same command rewrites an installed approval hook that still
+names another host binary and stops a daemon whose recorded build is stale.
+Uninstall removes only that manifest path and is idempotent. Run install from
+the installed host path so the manifest does not pin a build under `dist`;
+prefer the PATH entry or Homebrew symlink over the versioned Cellar path.
 
 `cake-chrome-host doctor` derives the unpacked extension ID from the extension
 directory, or from the manifest `key` when present. `--extension-id ID`
 overrides that when the extension was packaged or installed elsewhere. It fails
 when an installed manifest has a different origin, more than one origin, a
-non-extension origin, or a `path` that is not the current host binary. `just
+non-extension origin, or a `path` that is not the current host binary. It also
+reports a daemon whose recorded build does not match, and names
+`cake-chrome-host install` as the one repair command for a stale manifest,
+approval hook, or daemon. `just
 doctor` sets the expected host to `~/bin/cake-chrome-host` when that file
 exists, so it checks the installation Chrome will launch rather than the freshly
 built copy under `dist`. Doctor also runs `cake debug config --json` with
@@ -87,9 +100,10 @@ environment file that is not owner-only, malformed, or unreadable.
 
 `just install-qa` is the offline check for this flow. It uses a temporary
 `HOME`, installs the built host and a fixed extension ID, and verifies the
-first install, an idempotent repeat, browser scoping, an origin mismatch, a
-stale host path, and both uninstall paths. It starts no browser and makes no
-model calls. `just smoke-installed` is the real-browser counterpart for an
+first install, an idempotent repeat, stable-symlink installation, repair of a
+legacy Cellar manifest and approval hook, stale-daemon detection and automatic
+replacement, browser scoping, an origin mismatch, a stale host path, and both
+uninstall paths. It starts no browser and makes no model calls. `just smoke-installed` is the real-browser counterpart for an
 installed host: it installs the host into `~/bin`, launches Chrome for Testing
 with a disposable profile, and drives a page question, Stop, and project
 approval. Only the page turn calls a model; the project turn uses a fake Cake.
@@ -453,6 +467,9 @@ new session. The session picker lists sessions through
   host-managed and read into the Cake child environment. The extension never
   receives its names or values.
 - Socket: `host.sock` under the state directory; `0600`.
+- Daemon identity: `daemon.json` under the state directory; `0600`. It records
+  the pid, host version, protocol, launch path, resolved binary, size, and
+  modification time so the shim can replace a daemon from another build.
 - Log and pid files: `0600`.
 - Native host message limit: 1 MiB outbound; chunk raw size is 512 KiB before
   base64 encoding.

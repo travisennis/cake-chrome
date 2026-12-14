@@ -4,6 +4,7 @@ package cli
 
 import (
 	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -103,6 +104,66 @@ func TestDoctorValidatesNativeManifest(t *testing.T) {
 	if nativeCheck.Status != "fail" || !strings.Contains(nativeCheck.Detail, "is stale") {
 		t.Fatalf("stale host path check = %+v", nativeCheck)
 	}
+}
+
+func TestCheckDaemonDetectsStaleBuild(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "state")
+	t.Setenv("CAKE_CHROME_STATE_DIR", root)
+	if err := config.EnsureRoot(root); err != nil {
+		t.Fatal(err)
+	}
+	host := filepath.Join(t.TempDir(), "cake-chrome-host")
+	if err := os.WriteFile(host, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CAKE_CHROME_HOST_BIN", host)
+
+	socketFile, err := os.CreateTemp("/tmp", "cake-chrome-doctor-*.sock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	socket := socketFile.Name()
+	_ = socketFile.Close()
+	_ = os.Remove(socket)
+	t.Setenv("CAKE_CHROME_SOCKET", socket)
+	t.Cleanup(func() { _ = os.Remove(socket) })
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+
+	state, err := config.NewDaemonState("stale-build")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := config.WriteDaemonState(root, state); err != nil {
+		t.Fatal(err)
+	}
+	check := daemonCheck(t, root)
+	if check.Status != "warn" || !strings.Contains(check.Detail, "does not match this host") || !strings.Contains(check.Detail, "cake-chrome-host install") {
+		t.Fatalf("stale daemon check = %+v", check)
+	}
+
+	if err := config.RemoveDaemonState(root); err != nil {
+		t.Fatal(err)
+	}
+	check = daemonCheck(t, root)
+	if check.Status != "warn" || !strings.Contains(check.Detail, "without build metadata") || !strings.Contains(check.Detail, "cake-chrome-host install") {
+		t.Fatalf("metadata-free daemon check = %+v", check)
+	}
+}
+
+func daemonCheck(t *testing.T, root string) doctorCheck {
+	t.Helper()
+	var check doctorCheck
+	checkDaemon(root, func(name, status, detail string) {
+		check = doctorCheck{Name: name, Status: status, Detail: detail}
+	})
+	if check.Name != "daemon" {
+		t.Fatalf("daemon check name = %q", check.Name)
+	}
+	return check
 }
 
 func TestDoctorReportsCakeEnvironment(t *testing.T) {

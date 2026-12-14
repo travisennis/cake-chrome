@@ -141,6 +141,14 @@ func Run(ctx context.Context, opts Options) error {
 		_ = conn.Close()
 		return errors.New("cake-chrome host is already running")
 	}
+	state, err := config.NewDaemonState(opts.Version)
+	if err != nil {
+		return fmt.Errorf("identify host binary: %w", err)
+	}
+	if err := config.WriteDaemonState(opts.Root, state); err != nil {
+		return fmt.Errorf("write daemon state: %w", err)
+	}
+	defer func() { _ = config.RemoveDaemonState(opts.Root) }()
 	_ = os.Remove(socket)
 	listener, err := net.Listen("unix", socket)
 	if err != nil {

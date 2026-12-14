@@ -64,17 +64,25 @@ the wire shape, or the page-first boundary.
   signal.
 - The native host is Unix-only. The socket is `0600` under a `0700` state
   directory; the daemon starts detached and outlives the shim and service
-  worker.
+  worker. The daemon records its build in `<state>/daemon.json` (`0600`). The
+  shim compares that record before forwarding, stops a daemon from another
+  build, and starts the current binary so an upgrade does not leave stale code.
 - `cake-chrome-host install` writes one native-messaging manifest for one
-  browser and the current host binary. It defaults to the key-pinned Chrome Web
-  Store extension ID and accepts `--extension-id` for a differently keyed
-  build. It validates the exact 32-character ID, writes mode `0644` atomically,
-  and is idempotent. `uninstall` removes only Cake Chrome's manifest for that
+  browser and the current host binary. It preserves the launch path it was
+  invoked through, including a stable Homebrew symlink, instead of resolving it
+  into a Cellar version. It defaults to the key-pinned Chrome Web Store
+  extension ID and accepts `--extension-id` for a differently keyed build. It
+  validates the exact 32-character ID, writes mode `0644` atomically, and is
+  idempotent. The same command rewrites an installed approval hook that names
+  another host binary and stops a stale daemon, so it is the one repair command
+  after an upgrade. `uninstall` removes only Cake Chrome's manifest for that
   browser. Run install from the installed host path, not `dist`, so the
   manifest does not pin a build.
   `doctor` derives the extension ID from the manifest `key` when present, or
   from `dist/extension` otherwise (or uses `--extension-id`), and fails on an
-  origin mismatch or a host path that is not the current binary. It also runs
+  origin mismatch or a host path that is not the current binary. It warns when
+  the daemon or approval hook names another build and points at
+  `cake-chrome-host install` as the repair. It also runs
   `cake debug config --json` with page-mode flags and reports the selected model
   and whether its credential is present in the process environment or the
   private env file, never the value. A shell-only credential is a warning; an

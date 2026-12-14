@@ -16,7 +16,15 @@ extension_source="$root/dist/extension"
 }
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/cake-chrome-install-qa.XXXXXX")
-cleanup() { rm -rf "$tmp"; }
+tmp=$(cd "$tmp" && pwd -P)
+daemon_root="/tmp/cake-chrome-install-qa.$$"
+rm -rf "$daemon_root"
+cleanup() {
+  if [ -n "${host_bin:-}" ] && [ -x "$host_bin" ]; then
+    CAKE_CHROME_STATE_DIR="$daemon_root" "$host_bin" daemon stop >/dev/null 2>&1 || true
+  fi
+  rm -rf "$tmp" "$daemon_root"
+}
 trap cleanup EXIT
 
 home="$tmp/home"
@@ -25,6 +33,13 @@ mkdir -p "$home/bin" "$tmp/config" "$tmp/state" "$work/dist"
 cp "$host_source" "$home/bin/cake-chrome-host"
 chmod 700 "$home/bin/cake-chrome-host"
 cp -R "$extension_source" "$work/dist/extension"
+
+# A second build exercises a real Homebrew-style upgrade: the stable symlink is
+# retargeted and the next native connection must replace the daemon.
+next_source="$tmp/cake-chrome-host-next"
+(cd "$root" && go build -trimpath \
+  -ldflags '-X github.com/travisennis/cake-chrome/host/internal/version.Value=qa-next' \
+  -o "$next_source" ./host/cmd/cake-chrome-host)
 
 cat >"$home/bin/cake" <<'EOF'
 #!/bin/sh
@@ -95,7 +110,8 @@ host_path=$(printf '%s\n' "$install_output" | sed -n 's/^  host: //p')
 [ -n "$host_path" ] || fail "install did not print a host path"
 [ -f "$manifest" ] || fail "manifest $manifest was not written"
 host_real=$(resolve_path "$host_bin")
-[ "$host_path" = "$host_real" ] || fail "manifest host path is $host_path, want $host_real"
+[ "$host_path" = "$host_bin" ] || fail "manifest host path is $host_path, want the launch path $host_bin"
+[ "$(resolve_path "$host_path")" = "$host_real" ] || fail "manifest host path does not resolve to the installed host"
 grep -Fq "\"name\": \"com.travisennis.cake_chrome\"" "$manifest" ||
   fail "manifest name is missing"
 grep -Fq "\"path\": \"$host_path\"" "$manifest" ||
@@ -190,6 +206,89 @@ if run_doctor >"$tmp/doctor-stale.json" 2>&1; then
 fi
 grep -Fq "is stale; expected $host_path" "$tmp/doctor-stale.json" ||
   fail "doctor did not explain the stale host path"
+
+# A stable symlink is the Homebrew upgrade path: install must record the link,
+# not the Cellar target, in both the manifest and the approval hook.
+stable_host="$home/opt/bin/cake-chrome-host"
+mkdir -p "$(dirname "$stable_host")"
+ln -s "$host_bin" "$stable_host"
+stable_output=$("$stable_host" install --extension-id "$extension_id" --browser chrome)
+stable_host_path=$(printf '%s\n' "$stable_output" | sed -n 's/^  host: //p')
+[ "$stable_host_path" = "$stable_host" ] ||
+  fail "install resolved the stable symlink to $stable_host_path, want $stable_host"
+[ "$(resolve_path "$stable_host")" = "$host_real" ] ||
+  fail "the stable symlink does not resolve to the installed host"
+grep -Fq "\"path\": \"$stable_host\"" "$manifest" ||
+  fail "manifest did not keep the stable symlink"
+
+"$stable_host" approval install >/dev/null
+hooks="$tmp/config/cake/hooks.json"
+grep -Fq "exec '$stable_host' approval-hook" "$hooks" ||
+  fail "approval hook did not keep the stable symlink"
+
+# Simulate an upgrade from the former Cellar-pinned layout. One install from the
+# stable path must repair both the manifest and the installed approval hook.
+legacy_host="$tmp/Cellar/cake-chrome-host/0.2.0/bin/cake-chrome-host"
+mkdir -p "$(dirname "$legacy_host")"
+cp "$host_bin" "$legacy_host"
+chmod 700 "$legacy_host"
+sed "s|\"path\": \"$stable_host\"|\"path\": \"$legacy_host\"|" "$manifest" >"$manifest.tmp"
+mv "$manifest.tmp" "$manifest"
+CAKE_CHROME_HOST_BIN="$legacy_host" "$host_bin" approval install >/dev/null
+repair_output=$("$stable_host" install --extension-id "$extension_id" --browser chrome)
+grep -Fq "Repaired the approval hook" <<<"$repair_output" ||
+  fail "install did not repair the legacy approval hook"
+grep -Fq "\"path\": \"$stable_host\"" "$manifest" ||
+  fail "install did not repair the legacy manifest path"
+grep -Fq "exec '$stable_host' approval-hook" "$hooks" ||
+  fail "install did not rewrite the legacy approval hook"
+
+# A daemon left by another build is detected by doctor and replaced by the shim.
+CAKE_CHROME_STATE_DIR="$daemon_root" "$host_bin" daemon run >"$tmp/daemon.log" 2>&1 &
+daemon_old=$!
+for _ in $(seq 1 100); do
+  [ -f "$daemon_root/daemon.json" ] && [ -S "$daemon_root/host.sock" ] && break
+  sleep 0.05
+done
+[ -f "$daemon_root/daemon.json" ] || fail "daemon did not write daemon.json"
+[ -S "$daemon_root/host.sock" ] || fail "daemon did not create its socket"
+old_pid=$(sed -n 's/^  "pid": \([0-9][0-9]*\),$/\1/p' "$daemon_root/daemon.json")
+[ -n "$old_pid" ] || fail "daemon state has no pid"
+sed 's/"host_version": "dev"/"host_version": "stale-build"/' "$daemon_root/daemon.json" >"$daemon_root/daemon.tmp"
+mv "$daemon_root/daemon.tmp" "$daemon_root/daemon.json"
+grep -Fq '"host_version": "stale-build"' "$daemon_root/daemon.json" ||
+  fail "could not mark the daemon state stale"
+CAKE_CHROME_STATE_DIR="$daemon_root" "$host_bin" doctor --json --extension-id "$extension_id" >"$tmp/doctor-daemon.json" 2>&1 || {
+  cat "$tmp/doctor-daemon.json" >&2
+  fail "doctor failed while the stale daemon was running"
+}
+grep -Fq '"name": "daemon"' "$tmp/doctor-daemon.json" ||
+  fail "doctor did not report the daemon"
+grep -Fq 'does not match this host' "$tmp/doctor-daemon.json" ||
+  fail "doctor did not detect the stale daemon"
+grep -Fq 'cake-chrome-host install' "$tmp/doctor-daemon.json" ||
+  fail "doctor did not name the daemon repair command"
+
+# Retarget the stable link as brew upgrade does, then connect through it.
+ln -sfn "$next_source" "$stable_host"
+[ "$(resolve_path "$stable_host")" = "$(resolve_path "$next_source")" ] ||
+  fail "stable symlink did not move to the next build"
+CAKE_CHROME_STATE_DIR="$daemon_root" "$stable_host" native </dev/null >/dev/null 2>&1 ||
+  fail "native connection did not replace the stale daemon"
+new_pid=""
+for _ in $(seq 1 100); do
+  new_pid=$(sed -n 's/^  "pid": \([0-9][0-9]*\),$/\1/p' "$daemon_root/daemon.json" 2>/dev/null || true)
+  if [ -n "$new_pid" ] && [ "$new_pid" != "$old_pid" ] && grep -Fq '"host_version": "qa-next"' "$daemon_root/daemon.json"; then
+    break
+  fi
+  sleep 0.05
+done
+[ -n "$new_pid" ] && [ "$new_pid" != "$old_pid" ] ||
+  fail "the shim did not start a new daemon"
+grep -Fq '"host_version": "qa-next"' "$daemon_root/daemon.json" ||
+  fail "the new daemon did not record the upgraded build"
+CAKE_CHROME_STATE_DIR="$daemon_root" "$stable_host" daemon stop >/dev/null
+wait "$daemon_old" 2>/dev/null || true
 
 uninstall_output=$("$host_bin" uninstall --browser chrome)
 grep -Fq "Removed the native-messaging manifest" <<<"$uninstall_output" ||

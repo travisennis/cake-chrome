@@ -25,6 +25,7 @@ import (
 
 	"github.com/travisennis/cake-chrome/host/internal/config"
 	"github.com/travisennis/cake-chrome/host/internal/protocol"
+	"github.com/travisennis/cake-chrome/host/internal/version"
 )
 
 const daemonStartTimeout = 5 * time.Second
@@ -64,9 +65,23 @@ func Ensure(ctx context.Context, root string) (string, error) {
 	socket := config.SocketPath(root)
 	if conn, err := net.DialTimeout("unix", socket, 250*time.Millisecond); err == nil {
 		_ = conn.Close()
-		return socket, nil
-	}
-	if os.Getenv("CAKE_CHROME_NO_AUTOSTART") == "1" {
+		if daemonCurrent(root) {
+			return socket, nil
+		}
+		if os.Getenv("CAKE_CHROME_NO_AUTOSTART") == "1" {
+			return "", errors.New("the running cake-chrome host daemon is a different build and autostart is disabled; run cake-chrome-host daemon stop")
+		}
+		_, stopped, err := config.StopDaemon(root, config.DefaultDaemonTimeout)
+		if err != nil {
+			return "", fmt.Errorf("stop stale host daemon: %w", err)
+		}
+		if !stopped {
+			if conn, err := net.DialTimeout("unix", socket, 250*time.Millisecond); err == nil {
+				_ = conn.Close()
+				return "", errors.New("the running cake-chrome host daemon is a different build and did not stop; run cake-chrome-host daemon stop")
+			}
+		}
+	} else if os.Getenv("CAKE_CHROME_NO_AUTOSTART") == "1" {
 		return "", errors.New("cake-chrome host is not running and autostart is disabled")
 	}
 	if err := config.EnsureRoot(root); err != nil {
@@ -106,6 +121,14 @@ func Ensure(ctx context.Context, root string) (string, error) {
 	_ = cmd.Process.Kill()
 	_, _ = cmd.Process.Wait()
 	return "", fmt.Errorf("host did not start; see %s", config.LogPath(root))
+}
+
+func daemonCurrent(root string) bool {
+	state, err := config.ReadDaemonState(root)
+	if err != nil {
+		return false
+	}
+	return state.Matches(version.Value)
 }
 
 func pumpClient(in io.Reader, conn net.Conn) error {

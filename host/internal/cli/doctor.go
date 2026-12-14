@@ -74,12 +74,7 @@ func doctor(extensionID string) (doctorReport, bool) {
 	} else {
 		add("socket", "warn", "not present; the daemon starts on the first extension connection")
 	}
-	if conn, err := net.DialTimeout("unix", socket, 250*time.Millisecond); err == nil {
-		_ = conn.Close()
-		add("daemon", "ok", "running")
-	} else {
-		add("daemon", "warn", "not running")
-	}
+	checkDaemon(root, add)
 
 	cakeBin, err := config.ResolveCake()
 	if err != nil {
@@ -130,7 +125,7 @@ func doctor(extensionID string) (doctorReport, bool) {
 	case !approvalStatus.Installed:
 		add("approvals", "warn", "not installed; project mode is disabled; run cake-chrome-host approval install")
 	case !approvalStatus.MatchesCurrent:
-		add("approvals", "warn", fmt.Sprintf("installed for a different host binary (%s); project mode is disabled; run cake-chrome-host approval install", approvalStatus.Command))
+		add("approvals", "warn", fmt.Sprintf("installed for a different host binary (%s); project mode is disabled; run cake-chrome-host install", approvalStatus.Command))
 	default:
 		add("approvals", "ok", fmt.Sprintf("installed in %s", approvalStatus.Path))
 	}
@@ -197,7 +192,7 @@ func doctor(extensionID string) (doctorReport, bool) {
 		case !isExecutable(manifest.Path):
 			add("native-manifest", "fail", fmt.Sprintf("%s: host path is not executable", path))
 		case hostErr == nil && !sameFile(manifest.Path, hostBin):
-			add("native-manifest", "fail", fmt.Sprintf("%s: host path %s is stale; expected %s; run cake-chrome-host install again", path, manifest.Path, hostBin))
+			add("native-manifest", "fail", fmt.Sprintf("%s: host path %s is stale; expected %s; run cake-chrome-host install", path, manifest.Path, hostBin))
 		case len(manifest.AllowedOrigins) != 1:
 			add("native-manifest", "fail", fmt.Sprintf("%s: allowed_origins has %d entries; want exactly one extension origin", path, len(manifest.AllowedOrigins)))
 		case hasWildcard(manifest.AllowedOrigins):
@@ -208,7 +203,7 @@ func doctor(extensionID string) (doctorReport, bool) {
 			case err != nil:
 				add("native-manifest", "fail", fmt.Sprintf("%s: %v", path, err))
 			case expectedID != "" && originID != expectedID:
-				add("native-manifest", "fail", fmt.Sprintf("%s: origin %s does not match extension ID %s; run cake-chrome-host install again", path, manifest.AllowedOrigins[0], expectedID))
+				add("native-manifest", "fail", fmt.Sprintf("%s: origin %s does not match extension ID %s; run cake-chrome-host install", path, manifest.AllowedOrigins[0], expectedID))
 			default:
 				add("native-manifest", "ok", fmt.Sprintf("%s -> %s (origin %s)", path, manifest.Path, originID))
 			}
@@ -223,6 +218,27 @@ func doctor(extensionID string) (doctorReport, bool) {
 		add("autostart", "ok", "enabled on the first native connection")
 	}
 	return report, failed
+}
+
+func checkDaemon(root string, add func(name, status, detail string)) {
+	socket := config.SocketPath(root)
+	conn, err := net.DialTimeout("unix", socket, 250*time.Millisecond)
+	if err != nil {
+		add("daemon", "warn", "not running")
+		return
+	}
+	_ = conn.Close()
+	state, err := config.ReadDaemonState(root)
+	switch {
+	case err != nil && errors.Is(err, os.ErrNotExist):
+		add("daemon", "warn", "running without build metadata; the next connection restarts it; run cake-chrome-host install")
+	case err != nil:
+		add("daemon", "warn", fmt.Sprintf("running; cannot read %s: %v; run cake-chrome-host install", config.DaemonStatePath(root), err))
+	case !state.Matches(version.Value):
+		add("daemon", "warn", fmt.Sprintf("running %s from %s (pid %d); it does not match this host; the next connection restarts it; run cake-chrome-host install", state.Host, state.Executable, state.PID))
+	default:
+		add("daemon", "ok", fmt.Sprintf("running (pid %d, %s)", state.PID, state.Host))
+	}
 }
 
 func findExtensionManifest() (string, error) {

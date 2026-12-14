@@ -4,11 +4,17 @@ package native
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
+	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/travisennis/cake-chrome/host/internal/config"
 	"github.com/travisennis/cake-chrome/host/internal/protocol"
+	"github.com/travisennis/cake-chrome/host/internal/version"
 )
 
 func TestFrameRoundTrip(t *testing.T) {
@@ -34,6 +40,74 @@ func TestFrameRejectsOversize(t *testing.T) {
 	if _, err := ReadFrame(&buffer, 4); err == nil {
 		t.Fatal("expected an oversize error")
 	}
+}
+
+func TestEnsureAcceptsCurrentDaemon(t *testing.T) {
+	root, listener := daemonSocket(t)
+	defer func() { _ = listener.Close() }()
+	t.Setenv("CAKE_CHROME_NO_AUTOSTART", "1")
+
+	state, err := config.NewDaemonState(version.Value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := config.WriteDaemonState(root, state); err != nil {
+		t.Fatal(err)
+	}
+
+	socket, err := Ensure(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if socket != config.SocketPath(root) {
+		t.Fatalf("socket = %q, want %q", socket, config.SocketPath(root))
+	}
+}
+
+func TestEnsureRejectsStaleDaemonWhenAutostartIsDisabled(t *testing.T) {
+	root, listener := daemonSocket(t)
+	defer func() { _ = listener.Close() }()
+	t.Setenv("CAKE_CHROME_NO_AUTOSTART", "1")
+
+	state, err := config.NewDaemonState("old-build")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := config.WriteDaemonState(root, state); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = Ensure(context.Background(), root)
+	if err == nil || !strings.Contains(err.Error(), "different build") {
+		t.Fatalf("Ensure error = %v, want a stale-daemon error", err)
+	}
+}
+
+func daemonSocket(t *testing.T) (string, net.Listener) {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), "state")
+	if err := config.EnsureRoot(root); err != nil {
+		t.Fatal(err)
+	}
+	host := filepath.Join(t.TempDir(), "cake-chrome-host")
+	if err := os.WriteFile(host, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CAKE_CHROME_HOST_BIN", host)
+	socketFile, err := os.CreateTemp("/tmp", "cake-chrome-test-*.sock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	socket := socketFile.Name()
+	_ = socketFile.Close()
+	_ = os.Remove(socket)
+	t.Setenv("CAKE_CHROME_SOCKET", socket)
+	t.Cleanup(func() { _ = os.Remove(socket) })
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return root, listener
 }
 
 func TestChunkLineReassembles(t *testing.T) {

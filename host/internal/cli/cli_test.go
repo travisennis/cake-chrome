@@ -194,6 +194,49 @@ func TestNativeManifestCommands(t *testing.T) {
 	}
 }
 
+func TestInstallRepairsStaleApprovalHook(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("CAKE_CHROME_STATE_DIR", filepath.Join(home, "state"))
+
+	oldHost := filepath.Join(home, "old", "cake-chrome-host")
+	if err := os.MkdirAll(filepath.Dir(oldHost), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oldHost, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CAKE_CHROME_HOST_BIN", oldHost)
+	if _, err := config.InstallApprovalHook(); err != nil {
+		t.Fatal(err)
+	}
+
+	newHost := filepath.Join(home, "bin", "cake-chrome-host")
+	if err := os.MkdirAll(filepath.Dir(newHost), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(newHost, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CAKE_CHROME_HOST_BIN", newHost)
+
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"install", "--extension-id", strings.Repeat("a", 32), "--browser", "chrome"}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("install exit %d: %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "Repaired the approval hook") {
+		t.Fatalf("install output = %q", stdout.String())
+	}
+	status, err := config.ReadApprovalHookStatus()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !status.MatchesCurrent || status.Command != config.ApprovalHookCommand(newHost) {
+		t.Fatalf("approval status = %+v", status)
+	}
+}
+
 func TestChromeOriginSelectsNativeMode(t *testing.T) {
 	t.Setenv("CAKE_CHROME_NO_AUTOSTART", "1")
 	t.Setenv("CAKE_CHROME_STATE_DIR", t.TempDir())

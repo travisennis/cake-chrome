@@ -11,6 +11,9 @@ directory; signed packaging is still a later slice.
 
 ## 1. Build and load the extension
 
+This is the developer path. End users install the keyed package from the Chrome
+Web Store and receive extension updates there; they do not load unpacked.
+
 ```sh
 just build
 ```
@@ -31,7 +34,9 @@ just install
 
 `install` defaults to the key-pinned Chrome Web Store ID
 (`gaddbngefogempjehahjimdphmedijnb`); use `--extension-id ID` only for a
-differently keyed build.
+differently keyed build. The manifest records the absolute launch path, but it
+keeps the path it was invoked through instead of resolving a stable Homebrew
+symlink into a versioned Cellar directory.
 
 `--browser` defaults to `chrome`. Supported names are `chrome`, `chromium`,
 `edge`, and `brave`, plus `chrome-beta`, `chrome-dev`, and `chrome-canary` on
@@ -90,10 +95,11 @@ cake-chrome-host approval install
 cake-chrome-host approval status
 ```
 
-The hook points at the absolute host path used for the install. Project prompts
-are rejected with `approval_unavailable` until this entry is installed and
-matches the running host. If you rebuild or move the host, run `approval
-install` again so the command matches; `doctor` warns when it is stale.
+The hook points at the stable absolute host path used for the install. Project
+prompts are rejected with `approval_unavailable` until this entry is installed
+and matches the running host. If you move the host to a different launch path,
+run `cake-chrome-host install`; it rewrites an installed hook and stops a stale
+daemon. `doctor` warns when the hook is stale.
 
 ## 4. Verify
 
@@ -103,9 +109,11 @@ just doctor
 ```
 
 `just install-qa` builds and checks the manifest flow with a temporary `HOME`:
-first install, idempotent repeat, browser selection, origin mismatch, stale host
-path, scoped uninstall, and repeated uninstall. It starts no browser and spends
-no model quota. `just doctor` uses `~/bin/cake-chrome-host` as the expected
+first install, idempotent repeat, stable-symlink installation, repair of a
+legacy Cellar manifest and approval hook, stale-daemon detection and automatic
+replacement, browser selection, origin mismatch, stale host path, scoped
+uninstall, and repeated uninstall. It starts no browser and spends no model
+quota. `just doctor` uses `~/bin/cake-chrome-host` as the expected
 host when that binary exists, so run `just install` first after changing the
 host.
 
@@ -127,6 +135,7 @@ printf '%s' "$OPENCODE_ZEN_API_TOKEN" | \
 
 The file is `<state>/env`, written `0600`, read before every turn, and never
 exposed to the extension. A file value overrides the same inherited name. After
-replacing the host binary, run `"$HOME/bin/cake-chrome-host" daemon stop`; the
-next connection starts the new daemon. Doctor reports an unsafe or malformed
-file as a failure and a shell-only credential as a warning.
+a host upgrade, the next connection detects the old daemon build and replaces
+it automatically; `"$HOME/bin/cake-chrome-host" daemon stop` only stops it
+manually. Doctor reports an unsafe or malformed file as a failure and a
+shell-only credential as a warning.

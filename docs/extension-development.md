@@ -189,5 +189,6 @@ cake-chrome-host env list
 
 The file is `<state>/env`, written `0600`, read before every turn, and the
 extension never sees its values. A file value overrides the same name inherited
-from Chrome. `CAKE_BIN` selects the Cake binary. After installing a new host
-binary, run `cake-chrome-host daemon stop` so Chrome starts the new daemon.
+from Chrome. `CAKE_BIN` selects the Cake binary. After replacing the host
+binary, the next native connection detects the old daemon build and replaces
+it automatically; run `cake-chrome-host daemon stop` only to stop it manually.
