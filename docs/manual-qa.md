@@ -106,6 +106,36 @@ not as current expected behavior. The current matrix above replaces those
 approval checks with workspace/tool authority, old-host gating, hook migration,
 and long-path layout.
 
+### 2026-12-15 — macOS desktop Chrome rows 4 and 30 reopen QA
+
+| Field | Value |
+| --- | --- |
+| OS | macOS 27.2.1 (arm64) |
+| Browser | Google Chrome 159.0.8154.59 |
+| Host | `/Users/travisennis/Projects/cake/cake-chrome/dist/cake-chrome-host` (`dev`) |
+| Extension | `gaddbngefogempjehahjimdphmedijnb` |
+| Mode | Desktop Chrome stable, disposable profile/state/config, LaunchServices helper, deterministic fake Cake |
+
+The run used the real extension, host, native manifest, and desktop Chrome,
+loaded through the DevTools `Extensions.loadUnpacked` development path in a
+disposable profile. A deterministic fake Cake paused before `task_start` and
+again before completion for row 30 and paused a saved-session `cake replay`
+after its first message. The fake never called a model.
+
+| Check | Result | Detail |
+| --- | --- | --- |
+| Row 4 initial state | Pass | Page-only mode reached Connected with the expected empty transcript placeholder. |
+| Row 4 live turns | Pass | Two live turns produced user, assistant, and Done footer entries in order. |
+| Row 4 close/reopen transcript | Pass | Reopening rebuilt both questions once from `turn.accepted` in order with their answers and Done footers; the persisted view start was unchanged. |
+| Row 4 attachment restore | Pass | The edited fixture attachment set restored from `chrome.storage.session` after reopen, then reattached the page and answered a new prompt; page text, title, and markers stayed out of `chrome.storage.local` and host history. |
+| Row 4 New session | Pass | New session cleared the transcript, persisted the latest view start, and remained empty after reopen. |
+| Rows 4 and 30 saved-session replay reconnect | Pass | View paused after the first replay message; reopen showed **Reconnecting to active replay…**, kept the saved question and read-only banner, and completion added the answer and resume command. A later reopen rebuilt the read-only view with one question, one answer, and the banner. |
+| Row 30 active-turn reconnect | Pass | With fake Cake paused before `task_start` and before completion, reopening after `turn.accepted` and after `turn.started` showed **Reconnecting to active turn…**, restored Stop, disabled Send with the running note, and displayed the active question once (and the partial answer once). Releasing completion during the reconnect left one sent bubble, one answer, one Done footer, and normal controls. |
+
+7 checks, 0 failures. Results: `.smoke/qa-008/run/result.json`. The run made
+no model calls; the fixture page and all turns used the deterministic fake
+Cake.
+
 ### 2026-12-14 — macOS desktop Chrome multi-page picker
 
 | Field | Value |
@@ -437,5 +467,5 @@ missing/restored, and the shell-only and missing credential states); no desktop
 Chrome run was recorded for that row. Rows 25-27 have automated Chrome for
 Testing coverage for scrolling, copy actions, error mapping, layout, focus
 restoration, and the non-live transcript; no manual screen-reader pass or
-desktop-browser run was recorded for those rows. Row 28 now has a desktop
-Chrome stable run above.
+desktop-browser run was recorded for those rows. Rows 4 and 30 now have a
+desktop Chrome stable run above; row 28 has a desktop Chrome stable run above.
