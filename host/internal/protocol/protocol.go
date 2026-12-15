@@ -126,6 +126,7 @@ type Event struct {
 	Type                   string   `json:"type"`
 	TurnID                 string   `json:"turn_id,omitempty"`
 	RequestID              string   `json:"request_id,omitempty"`
+	Prompt                 string   `json:"prompt,omitempty"`
 	Workspace              string   `json:"workspace,omitempty"`
 	Mode                   string   `json:"mode,omitempty"`
 	SessionID              string   `json:"session_id,omitempty"`
@@ -372,6 +373,9 @@ func (e Event) Validate() error {
 		}
 		if e.Mode != "" && e.Mode != "page" && e.Mode != "project" {
 			return fmt.Errorf("turn.accepted has invalid mode %q", e.Mode)
+		}
+		if len(e.Prompt) > MaxPrompt {
+			return fmt.Errorf("turn.accepted prompt exceeds %d bytes", MaxPrompt)
 		}
 	case "turn.started":
 		if e.TurnID == "" || e.SessionID == "" {

@@ -223,6 +223,74 @@ func TestTurnStreamsAndReplays(t *testing.T) {
 	wait()
 }
 
+func TestAcceptedPromptByteBound(t *testing.T) {
+	root := shortTempDir(t)
+	t.Setenv("CAKE_CHROME_TEST_PROMPT", filepath.Join(root, "prompt.txt"))
+	binary := writeCake(t, root, normalCake)
+	ctx, cancel := context.WithCancel(context.Background())
+	socket, wait := startDaemon(t, ctx, root, binary)
+	defer func() {
+		cancel()
+		wait()
+	}()
+
+	conn := dial(t, socket)
+	defer conn.Close()
+	sendHello(t, conn, 0)
+	expectIdleState(t, conn, ptr(uint64(0)))
+
+	prompt := strings.Repeat("é", protocol.MaxPrompt/2)
+	if len(prompt) != protocol.MaxPrompt {
+		t.Fatalf("prompt bytes = %d, want %d", len(prompt), protocol.MaxPrompt)
+	}
+	sendClient(t, conn, protocol.ClientMessage{
+		V:         1,
+		Type:      "prompt",
+		RequestID: "req-max-prompt",
+		Prompt:    prompt,
+	})
+	var accepted *protocol.Event
+	for {
+		message := readServer(t, conn)
+		if message.Type == "error" {
+			t.Fatalf("server error: %+v", message)
+		}
+		if message.Type != "event" || message.Event == nil {
+			continue
+		}
+		switch message.Event.Type {
+		case "turn.accepted":
+			copy := *message.Event
+			accepted = &copy
+		case "turn.completed":
+			goto completed
+		}
+	}
+
+completed:
+	if accepted == nil || accepted.Prompt != prompt {
+		t.Fatalf("maximum prompt acceptance = %+v", accepted)
+	}
+	raw, err := os.ReadFile(config.HistoryPath(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), prompt) {
+		t.Fatal("history did not retain the exact maximum prompt")
+	}
+
+	sendClient(t, conn, protocol.ClientMessage{
+		V:         1,
+		Type:      "prompt",
+		RequestID: "req-over-prompt",
+		Prompt:    prompt + "a",
+	})
+	response := readServer(t, conn)
+	if response.Type != "error" || response.Code != "invalid_message" || !strings.Contains(response.Message, "prompt exceeds 120000 bytes") {
+		t.Fatalf("oversized prompt response = %+v", response)
+	}
+}
+
 func TestFollowUpResumesSession(t *testing.T) {
 	root := shortTempDir(t)
 	sessionID := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"

@@ -40,7 +40,10 @@ and continues that Cake session with `--resume`. **New session**, a workspace
 switch, or a page/project mode change clears the id and starts fresh. Stop sends
 SIGINT to the Cake process group. The daemon keeps a bounded event history in
 `<state>/history.jsonl` (`0600`), so a reconnecting panel can replay what it
-missed, including after a daemon restart.
+missed, including after a daemon restart. The history also retains each accepted
+turn's typed question in `turn.accepted.prompt` (never raw page attachments), so
+reopening the panel rebuilds questions and answers in order without duplicating
+the immediate local send.
 
 The extension has no provider keys and makes no model calls. It cannot choose
 an arbitrary directory, model, profile, or sandbox. Page mode runs in the
@@ -443,7 +446,9 @@ it.
 
 - The socket is owner-only (`0600`) under an owner-only state directory.
 - The event history is owner-only (`0600`) in the owner-only state directory
-  and is bounded by event count and bytes.
+  and is bounded by event count and bytes. It records the typed question in
+  `turn.accepted.prompt` but never page attachments, URLs, titles, page text,
+  selections, or attachment labels.
 - Session listing is scoped to the selected host-resolved workspace. Hydration
   rechecks that scope with `cake sessions list --json`, runs only read-only
   `cake replay`, discards the stored system prompt and prompt context, and never

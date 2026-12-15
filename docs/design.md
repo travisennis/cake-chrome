@@ -369,6 +369,14 @@ The important invariants:
   id, workspace, view mode, and replay banner/session—with **Reconnecting to
   active turn…** or **Reconnecting to active replay…** status. It never
   rebuilds or clears the transcript, and a stale snapshot is ignored.
+- `turn.accepted` carries the typed question in optional `prompt`, bounded to
+  120,000 UTF-8 bytes. A current daemon always sets it for a newly accepted turn;
+  old hosts and persisted events may omit it. The panel renders the question from
+  the event when no local bubble for the same `request_id` is present, so a live
+  send appears once and reopening or a history reset rebuilds questions in turn
+  order alongside assistant, tool, and footer events. Page and `pages` data,
+  URLs, titles, page text, selections, and attachment labels are never included
+  in events or host history.
 - If the requested sequence is ahead or older than the retained buffer, the
   daemon sends `reset` and replays the retained range. The extension clears the
   transcript and continues from `oldest_seq - 1`.
@@ -461,7 +469,8 @@ new session. The session picker lists sessions through
   It is host-managed; the extension only receives the read-only list.
 - Event history: `history.jsonl` under the state directory; `0600`. It is
   compacted atomically and rewritten when it exceeds twice the retained count
-  or byte limit.
+  or byte limit. It retains each accepted turn's typed question in
+  `turn.accepted.prompt` but never page attachment data.
 - Private environment: `env` under the state directory; `0600`. It is
   host-managed and read into the Cake child environment. The extension never
   receives its names or values.
@@ -480,6 +489,8 @@ new session. The session picker lists sessions through
 - Selection: 20,000 UTF-8 bytes per page; 40,000 bytes across a `pages` set.
   Selection-only and page-plus-selection modes count selection.
 - Tool output displayed by the extension: 64,000 characters.
+- Accepted-turn question: 120,000 UTF-8 bytes in `turn.accepted.prompt`; page
+  attachment fields are not part of the event or host history.
 - Event history: 2,000 events or 8 MiB, whichever comes first.
 - Session list: at most 100 entries; first prompt 500 characters.
 - Follow-up session id: at most 128 characters. The host rechecks it against
@@ -516,7 +527,7 @@ to `http`, `https`, and `mailto`; unsafe schemes are rendered as plain text.
 | Cake missing | `cake.Start` fails; `turn.failed` names `CAKE_BIN` and PATH. |
 | Cake exits before `task_start` | `turn.failed` includes the bounded stderr tail. |
 | Provider failure after `task_start` | Cake's `task_complete` carries the error subtype; the panel shows it. |
-| Panel closes mid-turn | The daemon and Cake continue; a new panel replays from its saved sequence and reconciles Stop/Send and current ids from the `state` snapshot without clearing its transcript. |
+| Panel closes mid-turn | The daemon and Cake continue; a new panel replays from its saved sequence, including the typed question from `turn.accepted.prompt`, and reconciles Stop/Send and current ids from the `state` snapshot without clearing the replayed transcript. |
 | Daemon dies | The shim disconnects; the panel reconnects and auto-starts a new daemon, which loads the persisted history and replays by sequence. An unfinished turn is closed with `turn.failed` and the reconnect snapshot is idle. |
 | History missing or trimmed | The daemon sends `reset`; the panel clears the transcript and continues from the retained range. |
 | History file unsafe or unreadable | The daemon fails to start and names `history.jsonl`; fix or remove the file. A corrupt or partial suffix is discarded instead. |

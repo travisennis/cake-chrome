@@ -226,7 +226,8 @@
             "turn_id": {"type": "string"},
             "request_id": {"type": "string"},
             "workspace": {"type": "string"},
-            "mode": {"enum": ["page", "project"]}
+            "mode": {"enum": ["page", "project"]},
+            "prompt": {"type": "string", "maxLength": 120000}
           },
           "additionalProperties": true
         },

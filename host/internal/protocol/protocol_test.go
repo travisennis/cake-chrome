@@ -80,6 +80,29 @@ func TestRetiredApprovalMessageIsRejected(t *testing.T) {
 	}
 }
 
+func TestTurnAcceptedPromptIsOptionalAndBounded(t *testing.T) {
+	event := Event{
+		Type:      "turn.accepted",
+		TurnID:    "turn-1",
+		RequestID: "req-1",
+		Workspace: "/tmp/page",
+	}
+	if err := event.Validate(); err != nil {
+		t.Fatalf("turn.accepted without prompt rejected: %v", err)
+	}
+	event.Prompt = strings.Repeat("é", MaxPrompt/2)
+	if len(event.Prompt) != MaxPrompt {
+		t.Fatalf("prompt bytes = %d, want %d", len(event.Prompt), MaxPrompt)
+	}
+	if err := event.Validate(); err != nil {
+		t.Fatalf("exact UTF-8 prompt limit rejected: %v", err)
+	}
+	event.Prompt += "é"
+	if err := event.Validate(); err == nil || !strings.Contains(err.Error(), "turn.accepted prompt exceeds 120000 bytes") {
+		t.Fatalf("UTF-8 prompt overflow = %v", err)
+	}
+}
+
 func TestPromptAcceptsResumeSessionID(t *testing.T) {
 	message := ClientMessage{
 		V:         Version,

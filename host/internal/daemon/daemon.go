@@ -335,6 +335,7 @@ func (d *Daemon) prompt(client *client, message protocol.ClientMessage) {
 		Type:      "turn.accepted",
 		TurnID:    active.id,
 		RequestID: active.requestID,
+		Prompt:    message.Prompt,
 		Workspace: workspace,
 		Mode:      mode,
 	})

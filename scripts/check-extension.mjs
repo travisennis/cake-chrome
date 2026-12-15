@@ -347,6 +347,7 @@ for (const marker of [
   "viewStartSeq",
   "viewMode",
   "beginNewView",
+  "renderAcceptedPrompt",
   "addSessionFooter",
   "openHistory",
   "openSettings",
@@ -368,6 +369,10 @@ for (const marker of [
 for (const marker of ['"compose"', '"live"', '"history"']) {
   assert(panel.includes(marker), `panel.js must track the ${marker} view mode`);
 }
+assert(
+  panel.includes("localUserRequests"),
+  "panel.js must deduplicate locally sent questions against turn.accepted",
+);
 for (const marker of ['type: "approval"', '"approval.request"', '"approval.resolved"', '"approval.pending"', '"approval_unavailable"']) {
   assert(!panel.includes(marker), `panel.js must not handle retired ${marker}`);
 }

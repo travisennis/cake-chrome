@@ -179,6 +179,7 @@ let hadHello = false;
 let reconnectTimer = null;
 let currentRequest = null;
 let currentTurn = null;
+const localUserRequests = new Set();
 let turnTimerHandle = null;
 let turnTimerTurn = "";
 let turnStartedAt = 0;
@@ -1096,6 +1097,9 @@ function handleNativeMessage(message) {
       const requestID = String(message.request_id || "");
       const code = String(message.code || "");
       const text = String(message.message || code || "The host rejected the request.");
+      if (requestID) {
+        localUserRequests.delete(requestID);
+      }
       showError(text, {code});
       if (requestID && requestID === sessionsRequest) {
         resetSessions();
@@ -1232,9 +1236,21 @@ function applyState(message) {
   }
 }
 
+function renderAcceptedPrompt(event) {
+  const requestID = typeof event.request_id === "string" ? event.request_id : "";
+  const prompt = typeof event.prompt === "string" ? event.prompt : "";
+  if (requestID && localUserRequests.delete(requestID)) {
+    return;
+  }
+  if (prompt) {
+    addMessage("user", "You", prompt);
+  }
+}
+
 function applyEvent(event) {
   switch (event.type) {
     case "turn.accepted":
+      renderAcceptedPrompt(event);
       currentTurn = event.turn_id || null;
       currentRequest = event.request_id || currentRequest;
       currentWorkspace = String(event.workspace || "");
@@ -1494,6 +1510,9 @@ function failSessionReplay(event) {
 }
 
 function completeTurn(event) {
+  if (currentRequest) {
+    localUserRequests.delete(currentRequest);
+  }
   setBusy(false);
   setStatus("Connected", "connected");
   const interrupted = event.subtype === "interrupted" || event.error === "stopped by user";
@@ -1532,6 +1551,9 @@ function completeTurn(event) {
 }
 
 function failTurn(event) {
+  if (currentRequest) {
+    localUserRequests.delete(currentRequest);
+  }
   setBusy(false);
   setStatus("Connected", "connected");
   const message = event.error || "Cake failed.";
@@ -1701,6 +1723,7 @@ function removeEmpty() {
 
 function clearTranscript(text = "") {
   markdownPending.clear();
+  localUserRequests.clear();
   ui.transcript.replaceChildren();
   if (text) {
     const empty = document.createElement("div");
@@ -3057,6 +3080,7 @@ function sendPrompt() {
   currentWorkspace = selectedWorkspace;
   setViewMode("live");
   addMessage("user", "You", prompt);
+  localUserRequests.add(requestId);
   scrollToBottom({force: true});
   const pagePayloads = pages.map((page) => wirePage(page));
   if (pagePayloads.length === 1) {
@@ -3092,6 +3116,7 @@ function sendPrompt() {
   setStatus("Starting Cake…", "streaming");
   announce("Question sent.");
   if (!post(message)) {
+    localUserRequests.delete(requestId);
     setBusy(false);
     setStatus("Connected", "connected");
     return;

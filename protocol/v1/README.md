@@ -228,7 +228,7 @@ file is malformed, unreadable, or not owner-only; no Cake process starts.
 
 | Type | Required fields | Meaning |
 | --- | --- | --- |
-| `turn.accepted` | `turn_id`, `request_id`, `workspace` | The host accepted a prompt and is starting Cake. `mode` is `page` or `project`. |
+| `turn.accepted` | `turn_id`, `request_id`, `workspace` | The host accepted a prompt and is starting Cake. `mode` is `page` or `project`; `prompt` carries the typed question when the host provides it. |
 | `turn.started` | `turn_id`, `session_id` | Cake emitted `task_start`; `model` and `model_config` may be present. |
 | `assistant.delta` | `turn_id`, `text` | Incremental assistant text. `item_id` correlates the eventual message. |
 | `assistant.message` | `turn_id` | Completed assistant text. It replaces accumulated deltas. |
@@ -249,6 +249,15 @@ file is malformed, unreadable, or not owner-only; no Cake process starts.
 exist only to show context pressure. Session replay events are sequenced and
 persisted like turn events, so an attached panel can deduplicate and reconnect
 by `seq`.
+
+`turn.accepted.prompt` is the user's typed question exactly as accepted, bounded
+to 120,000 UTF-8 bytes. A current host always populates it for a newly accepted
+turn; it remains optional so older hosts and persisted history stay valid. Page
+and `pages` attachment data, URLs, titles, page text, selections, and attachment
+labels are never included in events or host history. A panel renders the typed
+question from `turn.accepted.prompt` unless it already has a local bubble for the
+same `request_id`, so reopening or resetting rebuilds questions in turn order
+without duplicating a live send.
 
 ## Retired approval bridge
 

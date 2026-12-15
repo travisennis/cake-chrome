@@ -124,6 +124,161 @@ func TestHistoryPersistsAcrossDaemonRestart(t *testing.T) {
 	}
 }
 
+func TestAcceptedPromptReplaysAndSurvivesRestartWithoutPageData(t *testing.T) {
+	root := shortTempDir(t)
+	promptFile := filepath.Join(root, "prompt.txt")
+	t.Setenv("CAKE_CHROME_TEST_PROMPT", promptFile)
+	binary := writeCake(t, root, normalCake)
+
+	page := protocol.Page{
+		URL:       "https://secret.example/unique-url-008",
+		Title:     "UNIQUE_PAGE_TITLE_008",
+		Text:      "UNIQUE_PAGE_TEXT_008",
+		Selection: "UNIQUE_SELECTION_008",
+	}
+	firstPrompt := "First typed question?"
+	secondPrompt := "Second typed question?"
+	pageMarkers := []string{page.URL, page.Title, page.Text, page.Selection}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	socket, wait := startDaemon(t, ctx, root, binary)
+	conn := dial(t, socket)
+	sendHello(t, conn, 0)
+	expectIdleState(t, conn, ptr(uint64(0)))
+
+	readTurn := func() (protocol.Event, uint64) {
+		t.Helper()
+		var accepted *protocol.Event
+		var completedSeq uint64
+		for completedSeq == 0 {
+			message := readServer(t, conn)
+			if message.Type == "error" {
+				t.Fatalf("server error: %+v", message)
+			}
+			if message.Type != "event" || message.Event == nil {
+				continue
+			}
+			switch message.Event.Type {
+			case "turn.accepted":
+				copy := *message.Event
+				accepted = &copy
+			case "turn.completed":
+				completedSeq = message.Seq
+			}
+		}
+		if accepted == nil {
+			t.Fatal("turn completed without turn.accepted")
+		}
+		return *accepted, completedSeq
+	}
+
+	sendClient(t, conn, protocol.ClientMessage{
+		V:         1,
+		Type:      "prompt",
+		RequestID: "req-008-first",
+		Prompt:    firstPrompt,
+		Page:      &page,
+	})
+	firstAccepted, _ := readTurn()
+	sendClient(t, conn, protocol.ClientMessage{
+		V:         1,
+		Type:      "prompt",
+		RequestID: "req-008-second",
+		Prompt:    secondPrompt,
+	})
+	secondAccepted, latest := readTurn()
+	if firstAccepted.Prompt != firstPrompt || secondAccepted.Prompt != secondPrompt {
+		t.Fatalf("live turn.accepted prompts = %q, %q; want %q, %q", firstAccepted.Prompt, secondAccepted.Prompt, firstPrompt, secondPrompt)
+	}
+	for index, accepted := range []protocol.Event{firstAccepted, secondAccepted} {
+		encoded, err := json.Marshal(accepted)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, marker := range pageMarkers {
+			if strings.Contains(string(encoded), marker) {
+				t.Fatalf("turn.accepted %d leaked page marker %q: %s", index+1, marker, encoded)
+			}
+		}
+	}
+	_ = conn.Close()
+	cancel()
+	wait()
+
+	raw, err := os.ReadFile(config.HistoryPath(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	historyText := string(raw)
+	for _, marker := range pageMarkers {
+		if strings.Contains(historyText, marker) {
+			t.Fatalf("history.jsonl leaked page marker %q", marker)
+		}
+	}
+	if strings.Contains(historyText, "Attached page") {
+		t.Fatal("history.jsonl leaked an attachment label")
+	}
+	for _, field := range []string{`"url":`, `"title":`, `"selection":`, `"page":`, `"pages":`} {
+		if strings.Contains(historyText, field) {
+			t.Fatalf("history.jsonl contains attachment field %s", field)
+		}
+	}
+	if !strings.Contains(historyText, firstPrompt) || !strings.Contains(historyText, secondPrompt) {
+		t.Fatal("history.jsonl did not retain both typed prompts")
+	}
+	loaded, _, err := readHistory(config.HistoryPath(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var persistedPrompts []string
+	for _, message := range loaded {
+		if message.Type == "event" && message.Event != nil && message.Event.Type == "turn.accepted" {
+			persistedPrompts = append(persistedPrompts, message.Event.Prompt)
+		}
+	}
+	if len(persistedPrompts) != 2 || persistedPrompts[0] != firstPrompt || persistedPrompts[1] != secondPrompt {
+		t.Fatalf("persisted turn.accepted prompts = %q, want [%q %q]", persistedPrompts, firstPrompt, secondPrompt)
+	}
+
+	secondCtx, stopSecond := context.WithCancel(context.Background())
+	socket, waitSecond := startDaemon(t, secondCtx, root, binary)
+	defer func() {
+		stopSecond()
+		waitSecond()
+	}()
+	replayed := dial(t, socket)
+	defer replayed.Close()
+	hello := sendHello(t, replayed, 0)
+	if hello.LatestSeq == nil || *hello.LatestSeq != latest {
+		t.Fatalf("replayed latest_seq = %v, want %d", hello.LatestSeq, latest)
+	}
+	var replayedPrompts []string
+	completions := 0
+	for {
+		message := readServer(t, replayed)
+		if message.Type == "reset" {
+			t.Fatalf("unexpected reset during prompt replay: %+v", message)
+		}
+		if message.Type == "event" && message.Event != nil {
+			switch message.Event.Type {
+			case "turn.accepted":
+				replayedPrompts = append(replayedPrompts, message.Event.Prompt)
+			case "turn.completed":
+				completions++
+			}
+		}
+		if message.Type == "state" {
+			break
+		}
+	}
+	if completions != 2 {
+		t.Fatalf("replayed turn completions = %d, want 2", completions)
+	}
+	if len(replayedPrompts) != 2 || replayedPrompts[0] != firstPrompt || replayedPrompts[1] != secondPrompt {
+		t.Fatalf("replayed prompts = %q, want [%q %q]", replayedPrompts, firstPrompt, secondPrompt)
+	}
+}
+
 func TestHistoryDiscardsCorruptSuffix(t *testing.T) {
 	tests := []struct {
 		name string

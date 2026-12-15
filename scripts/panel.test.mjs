@@ -208,6 +208,25 @@ function findByTabId(root, tabId) {
   return null;
 }
 
+function transcriptEntries(elements) {
+  return elements.get("transcript").children
+    .map((node) => {
+      const [kind, role] = String(node.className || "").split(" ");
+      if (kind === "message" && role === "system") {
+        return {kind: "system", text: String(node.textContent || "")};
+      }
+      if (kind === "message") {
+        const body = node.children[1];
+        const text = role === "assistant"
+          ? String(body?.innerHTML || body?.textContent || "")
+          : String(body?.textContent || "");
+        return {kind: role, text};
+      }
+      return {kind, text: String(node.textContent || "")};
+    })
+    .filter((entry) => entry.kind !== "empty");
+}
+
 test("page attachment edits are authoritative in save and send", async () => {
   const {elements} = installDom();
   const {port, sessionState} = installChrome();
@@ -565,6 +584,129 @@ test("turn timer starts on acceptance, survives turn.started, and clears on comp
   t.mock.timers.tick(2_000);
   assert.equal(elements.get("turn-timer").textContent, "");
   t.mock.timers.reset();
+});
+
+test("live send renders the accepted question once", async () => {
+  const {elements} = installDom();
+  const {port} = installChrome();
+  const panelURL = new URL("../extension/panel.js?case=008-live", import.meta.url).href;
+  await import(panelURL);
+  for (let i = 0; i < 3; i += 1) await flush();
+  port.emit({v: 1, type: "hello", protocol_version: 1, capabilities: ["pages"], latest_seq: 0});
+  for (let i = 0; i < 3; i += 1) await flush();
+
+  elements.get("prompt").value = "What is in the page?";
+  elements.get("prompt").emit("input");
+  elements.get("send").click();
+  await flush();
+  const sent = port.sent.findLast((message) => message.type === "prompt");
+  assert.ok(sent);
+  assert.deepEqual(transcriptEntries(elements), [
+    {kind: "user", text: "What is in the page?"},
+  ]);
+
+  const emit = async (seq, event) => {
+    port.emit({v: 1, type: "event", seq, event});
+    await flush();
+  };
+  await emit(1, {
+    type: "turn.accepted",
+    turn_id: "turn-1",
+    request_id: sent.request_id,
+    workspace: "",
+    mode: "page",
+    prompt: sent.prompt,
+  });
+  assert.deepEqual(transcriptEntries(elements), [
+    {kind: "user", text: "What is in the page?"},
+  ]);
+
+  await emit(2, {type: "assistant.message", turn_id: "turn-1", item_id: "msg-1", text: "Page answer."});
+  await emit(3, {
+    type: "turn.completed",
+    turn_id: "turn-1",
+    subtype: "success",
+    is_error: false,
+    session_id: "11111111-1111-1111-1111-111111111111",
+  });
+  const entries = transcriptEntries(elements);
+  assert.deepEqual(entries.map((entry) => entry.kind), ["user", "assistant", "session-footer"]);
+  assert.equal(entries.filter((entry) => entry.kind === "user").length, 1);
+});
+
+test("panel reopen replays questions and answers in turn order without duplicates", async () => {
+  const {elements} = installDom();
+  const {port} = installChrome([], {local: {viewStartSeq: 0}});
+  const panelURL = new URL("../extension/panel.js?case=008-reopen", import.meta.url).href;
+  await import(panelURL);
+  for (let i = 0; i < 3; i += 1) await flush();
+  port.emit({v: 1, type: "hello", protocol_version: 1, capabilities: ["pages"], latest_seq: 6});
+  for (let i = 0; i < 3; i += 1) await flush();
+
+  let seq = 0;
+  const emit = async (event) => {
+    seq += 1;
+    port.emit({v: 1, type: "event", seq, event});
+    await flush();
+  };
+  await emit({type: "turn.accepted", turn_id: "turn-1", request_id: "req-1", workspace: "", mode: "page", prompt: "First question?"});
+  await emit({type: "tool.call", turn_id: "turn-1", call_id: "call-1", name: "Read", arguments: "{}"});
+  await emit({type: "tool.output", turn_id: "turn-1", call_id: "call-1", output: "Page body"});
+  await emit({type: "assistant.message", turn_id: "turn-1", item_id: "msg-1", text: "First answer."});
+  await emit({type: "turn.completed", turn_id: "turn-1", subtype: "success", is_error: false, session_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"});
+  await emit({type: "turn.accepted", turn_id: "turn-2", request_id: "req-2", workspace: "", mode: "page", prompt: "Second question?"});
+  await emit({type: "assistant.message", turn_id: "turn-2", item_id: "msg-2", text: "Second answer."});
+  await emit({type: "turn.completed", turn_id: "turn-2", subtype: "success", is_error: false, session_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"});
+
+  let entries = transcriptEntries(elements);
+  assert.deepEqual(entries.map((entry) => entry.kind), ["user", "tool", "assistant", "session-footer", "user", "assistant", "session-footer"]);
+  assert.deepEqual(entries.filter((entry) => entry.kind === "user").map((entry) => entry.text), ["First question?", "Second question?"]);
+
+  port.emit({v: 1, type: "reset", oldest_seq: 6, latest_seq: 8, reason: "history_expired"});
+  await flush();
+  seq = 5;
+  await emit({type: "turn.accepted", turn_id: "turn-2", request_id: "req-2", workspace: "", mode: "page", prompt: "Second question?"});
+  await emit({type: "assistant.message", turn_id: "turn-2", item_id: "msg-2", text: "Second answer."});
+  await emit({type: "turn.completed", turn_id: "turn-2", subtype: "success", is_error: false, session_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"});
+
+  entries = transcriptEntries(elements);
+  assert.deepEqual(entries.map((entry) => entry.kind), ["system", "user", "assistant", "session-footer"]);
+  assert.deepEqual(entries.filter((entry) => entry.kind === "user").map((entry) => entry.text), ["Second question?"]);
+});
+
+test("old host events without prompt keep the existing transcript", async () => {
+  const {elements} = installDom();
+  const {port} = installChrome([], {local: {viewStartSeq: 0}});
+  const panelURL = new URL("../extension/panel.js?case=008-old-host", import.meta.url).href;
+  await import(panelURL);
+  for (let i = 0; i < 3; i += 1) await flush();
+  port.emit({v: 1, type: "hello", protocol_version: 1, capabilities: ["pages"], latest_seq: 3});
+  for (let i = 0; i < 3; i += 1) await flush();
+
+  let seq = 0;
+  const emit = async (event) => {
+    seq += 1;
+    port.emit({v: 1, type: "event", seq, event});
+    await flush();
+  };
+  await emit({type: "turn.accepted", turn_id: "turn-old", request_id: "req-old", workspace: "", mode: "page"});
+  await emit({type: "assistant.message", turn_id: "turn-old", item_id: "msg-old", text: "Old answer."});
+  await emit({type: "turn.completed", turn_id: "turn-old", subtype: "success", is_error: false});
+  let entries = transcriptEntries(elements);
+  assert.equal(entries.some((entry) => entry.kind === "user"), false);
+  assert.deepEqual(entries.map((entry) => entry.kind), ["assistant", "system"]);
+
+  elements.get("prompt").value = "Old host follow-up?";
+  elements.get("prompt").emit("input");
+  elements.get("send").click();
+  await flush();
+  const sent = port.sent.findLast((message) => message.type === "prompt");
+  assert.ok(sent);
+  await emit({type: "turn.accepted", turn_id: "turn-new", request_id: sent.request_id, workspace: "", mode: "page"});
+  await emit({type: "assistant.message", turn_id: "turn-new", item_id: "msg-new", text: "New answer."});
+  await emit({type: "turn.completed", turn_id: "turn-new", subtype: "success", is_error: false});
+  entries = transcriptEntries(elements);
+  assert.deepEqual(entries.filter((entry) => entry.kind === "user").map((entry) => entry.text), ["Old host follow-up?"]);
 });
 
 test("project authority shows the workspace path and Cake tool policy", async () => {
