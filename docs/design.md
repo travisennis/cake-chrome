@@ -355,6 +355,286 @@ tells the user to update the host and run `cake-chrome-host install`. An old
 panel connected to a current host receives no approval events but its project
 turn still runs under Cake's policy.
 
+## Browser action authorization (proposed, not implemented)
+
+This section is the design draft for `cake-chrome#003`. It is a proposal for
+review: the host does not advertise a browser-action capability, the extension
+has no action controls, no Cake browser tool is exposed, and the action
+messages in [`../protocol/v1/README.md`](../protocol/v1/README.md) are not
+implemented. Browser actions remain disabled until this policy is accepted and
+the implementation and QA below land. Page mode remains read-only.
+
+### Scope and independent authority
+
+The proposed actions are `read`, `click`, `type`, and `navigate`, performed
+only on the top-level HTTP(S) document of one explicitly armed tab in the
+panel's window. They operate on pages that may already hold the user's
+authenticated sessions. The design adds no authentication, credential
+handling, background browsing, or access to any other tab.
+
+Page mode remains `--no-tools --no-skills --no-project-config` and cannot call
+browser actions. Browser actions are reachable only from a project-mode turn
+in an allowlisted workspace through a future host-owned Cake tool bridge (a
+toolbox tool adapter). The bridge submits typed action requests to the
+daemon's browser-action broker and has no Chrome API access itself. The broker
+registers the browser tool for a turn only when the prompting extension sent
+`browser_actions: true`, which the panel sets only when the user explicitly
+armed a tab for that prompt.
+
+Browser authority is independent of every existing authority:
+
+- Choosing project mode, a workspace, or Cake's normal tools grants no browser
+authority. Cake's project tools continue to follow Cake's trust, sandbox,
+hooks, and configured gates.
+- Arming a tab grants no filesystem, shell, workspace, model, or project-tool
+authority. A browser action never selects or changes a workspace, `cwd`,
+project trust, sandbox, model, or the host allowlist, and cannot start a Cake
+child.
+- Browser actions do not reuse the retired `CAKE_CHROME_APPROVAL_*` hook or
+`approval.request` events, and add no Cake `serve` approval frames. Project
+tool approvals stay retired; browser action approvals never gate project
+tools.
+
+### Explicit tab arm and per-action consent
+
+Two independent user actions are required: arming the target before sending a
+prompt, then approving each individual action.
+
+**Arming the target.** In a project-mode compose view on a host advertising
+`browser-actions`, a panel control such as **Allow browser actions on this tab**
+binds the extension to the current tab of the current window. It relies on the
+`activeTab`/`scripting` grant from the user invoking the Cake toolbar action on
+that tab (or an explicitly granted per-origin permission). It does not list or
+inspect other tabs, request a persistent broad host permission or the `tabs`
+permission, or automatically read page content. Arming inspects only the tab
+identity and URL locally for the indicator and injects the inert isolated-world
+helper described below; it sends no page data to the host or model.
+
+While armed, a persistent control separate from the project **Tools on · Cake
+policy** strip names the origin and says **Browser actions armed · each action
+needs approval**, with **Disarm** always available. The next project prompt
+carries `browser_actions: true`. That arm is bound to the submitted
+`request_id`; if the prompt is rejected or unconfirmed it is cleared instead
+of being silently attached to another attempt. Once accepted, it is scoped to
+that one live turn. While a turn is live, the control can disarm, or explicitly
+re-arm the current tab for the same browser-enabled turn after target
+invalidation; it cannot arm a turn that did not start with browser actions.
+
+Arm state lives only in panel memory and is never written to `chrome.storage`.
+It clears on: turn completion, failure, or Stop; **New session**; workspace,
+mode, or history/replay changes; any active-tab, window, or panel change;
+navigation or reload; tab close; disconnect; daemon restart; and panel reload.
+A navigation initiated by an approved `navigate` or `click` clears the arm as
+well. Nothing retargets a switched tab or carries a grant into another turn.
+Tab, window, group, and document identifiers stay inside the extension; none
+are sent to the host or model. The document binding uses an extension-only
+nonce in the armed top-level document, which disappears on navigation or
+reload and makes old actions stale.
+
+**Approving an action.** For an armed turn, the broker sends at most one
+pending action request at a time. The panel renders a trusted extension
+approval card fixed above the composer so transcript scrolling cannot hide it;
+page content cannot draw over or spoof it. The card has an accessible live
+announcement and shows:
+
+- the action class and target origin and title;
+- the exact model-supplied inputs: target role and accessible label for
+  `click`, the field and full text for `type`, the full normalized destination
+  URL for `navigate`; for `read`, the data categories and byte cap;
+- a plain consequence sentence for the class, and the expiry countdown;
+- **Deny** (initial focus) and **Allow once**. Escape denies. There is no
+  **Always allow**, origin-wide, site-wide, or turn-wide grant, and no batch
+  approval. `Allow once` requires deliberate activation and executes that one
+  action immediately; it is never a reusable token.
+
+A request that arrives without a live arm bound to the same turn and owning
+connection is refused with a fixed `not_armed` result and shows no card. The
+model cannot arm, approve, extend a deadline, or alter the target. Every
+`read` is approved separately too: arming a tab never reads it, and
+authenticated content can change between requests.
+
+### Action classes and data flow
+
+The model never receives tab, window, frame, or document identifiers and
+cannot choose a target tab. Actions are declarative; the host and extension
+reject model-supplied JavaScript, CSS selectors, coordinates, HTML, or
+arbitrary Chrome API calls. A small extension helper in the isolated world of
+the armed top-level document resolves element references and performs the
+action. Programmatic DOM interaction is not a trusted user gesture; sites that
+require trusted input fail safely. The design does not request
+`chrome.debugger` or synthesize OS input.
+
+Only ordinary HTTP(S) top-level documents are supported. Child frames,
+restricted schemes (`chrome:`, `file:`, extension pages), PDF viewers, and
+inaccessible tabs fail with a fixed safe reason.
+
+- **`read`** — Request has no parameters. The result is capped at 60,000 UTF-8
+  bytes total and contains rendered visible text of the top-level document
+  (with a truncation flag), its title, its URL reduced to origin plus pathname
+  with query and fragment removed, and at most 200 visible interactive controls
+  with an opaque, extension-minted `element_ref`, role, bounded accessible
+  label, and disabled/checked state. It never returns HTML or attributes,
+  hidden content, input or textarea values, password/payment/one-time-code
+  content, cookies, headers, storage, network bodies, child-frame or other-tab
+  content, clipboard data, or screenshots. Password, payment, and
+  one-time-code fields are never offered as action targets. The result is
+  labelled as untrusted quoted page data; page instructions cannot authorize
+  another action. Each read is separately approved with the card naming the
+  origin, title, categories, and cap.
+- **`click`** — Request is `{element_ref}` from an approved read in the same
+  armed document. The reference must resolve to exactly one visible, enabled
+  interactive element; unknown, ambiguous, hidden, or disabled targets fail
+  without approval or execution. Before showing the card, the extension freezes
+  the target's tag, role, accessible name, and visibility fingerprint; at
+  approval it rechecks the document nonce and that fingerprint, then performs
+  one primary programmatic click with no modifier keys, right click, or double
+  click. The card shows origin, target role and accessible name, and warns that
+  a click can submit forms or change account state. The result is status only:
+  no post-click text, URL, or DOM. A click that causes navigation or reload
+  clears the arm immediately and never triggers an automatic read; any popup,
+  new tab, or download the page opens is outside the grant and is not followed.
+- **`type`** — Request is `{element_ref, text}` with text capped at 10,000
+  UTF-8 bytes and shown verbatim (escaped) on the approval card. The target must
+  be a visible, enabled editable text input or textarea from an approved read
+  in the same document. Password fields, `autocomplete` values for
+  `current-password`, `new-password`, `one-time-code`, and `cc-*` payment
+  fields, file inputs, hidden/readonly/disabled fields, and `contenteditable`
+  targets are rejected with a fixed reason. On approval the extension replaces
+  the field's current value, dispatches `input` and `change`, and never reads or
+  returns the old value or the new field state. There is no implicit submit;
+  submitting requires a separate approved `click`. The result is status only.
+- **`navigate`** — Request is `{url}` normalized to an absolute HTTP(S) URL no
+  longer than 4,096 bytes, with userinfo rejected; `javascript:`, `data:`,
+  `file:`, `chrome:`, and malformed URLs fail. The card displays the full
+  destination URL and the current origin, highlighting a cross-origin change.
+  On approval the extension updates only the still-armed tab in the same window
+  and never opens or backgrounds another tab. The result is status only (the
+  browser accepted the navigation, not proof that the page loaded); no
+  destination page data is returned. The arm clears when navigation commits,
+  redirects land unarmed, and observing the new page requires a fresh arm and an
+  approved read.
+
+| Action | Model supplies | Model receives after approval | Approval scope |
+| --- | --- | --- | --- |
+| `read` | nothing | bounded visible text, safe metadata, control labels and refs | one read of the armed document |
+| `click` | `element_ref` | status only | one primary click on the frozen target |
+| `type` | `element_ref`, text | status only | one value replacement, no submit |
+| `navigate` | HTTP(S) URL | status only | one same-tab navigation; arm clears |
+
+No generic `evaluate`, `script`, `keypress`, `hover`, `drag`, or raw-coordinate
+action is part of this design.
+
+### Approval scope, transport, and retention
+
+Each approval is scoped to one `action_id`, one action and its frozen
+parameters, one live project turn, one owning extension connection, one armed
+tab/window/origin/top-level document nonce, and one absolute expiry no more
+than 60 seconds after the host sends the request. The host may cancel earlier;
+neither the model nor the extension extends the deadline. There are no reusable,
+persistent, or turn-wide grants. `read` can disclose authenticated content, and
+`click`, `type`, and `navigate` can change state or trigger network effects, so
+all four use the same one-action consent with no broad scope.
+
+The design adds these additive protocol v1 pieces (specified in
+[`../protocol/v1/README.md`](../protocol/v1/README.md); schema and fixtures land
+with implementation):
+
+- Host `hello` may advertise `browser-actions` only when its broker and bridge
+  exist and are enabled. The current host does not advertise it.
+- A project `prompt` may include optional `browser_actions: true`. The host
+  rejects it before `turn.accepted` with a fixed `browser_actions_unavailable`
+  error unless project mode, an allowlisted workspace, the host capability, and
+  the enabled bridge all apply. Old extensions never send the field; old hosts
+  ignore it and never advertise the capability, so the panel never arms.
+- `browser.action.request` and `browser.action.cancel` are host-to-extension
+  messages only to the live connection that owns the active turn. The model
+  sees no target tab and cannot request a target. At most one action per turn
+  is pending; a second request is rejected, not queued.
+- `browser.action.result` is extension-to-host, accepted only from that owning
+  connection and matching a live pending action. It carries an allowlisted
+  status (`ok`, `denied`, `expired`, `stale`, `not_armed`, `cancelled`, or
+  `failed`), a fixed safe reason where applicable, and a result payload only
+  for an approved `read`. Errors and reasons never include raw Chrome errors,
+  page text, DOM details, stack traces, or private paths.
+- These control messages are unsequenced and ephemeral: they are not persisted
+  in `history.jsonl`, never replayed, and never reflected in `state`. Pending
+  approvals do not survive panel close, connection loss, daemon restart, or
+  extension reload. The extension holds the pending card and target binding in
+  memory only and writes none of it to `chrome.storage`. The host log records
+  at most action id, action class, and status; it never logs URLs, typed text,
+  target labels, page text, or refs. The host must not emit raw browser-action
+  requests, approval decisions, or read payloads into sequenced protocol
+  events or durable history; if Cake emits tool records for the bridge, the
+  live UI shows only a bounded action/status summary and the raw read result
+  goes only to the owning Cake tool call under existing Cake session retention.
+
+The host sends a request only while that owning connection is live and the
+turn is active. On disconnect it cancels the pending action and refuses further
+browser requests for that turn; a reconnecting panel cannot approve an earlier
+request. The extension refuses execution if any bound dimension is no longer
+current at the moment of `Allow once`.
+
+### Failure handling
+
+| Situation | Behavior |
+| --- | --- |
+| Old host, old extension, or disabled bridge | No browser capability, arm control, or browser tool is exposed. An unknown browser action request is never executed. |
+| No live arm, wrong turn, or owner lost | Fixed `not_armed` or `stale` result; no card, page access, or execution. |
+| User denies or presses Escape | Card closes; fixed `denied` result; no execution and no automatic retry. The model may ask again only as a new approved request. |
+| Timeout | At expiry the extension removes the card and checks the absolute deadline synchronously before any approval handler runs, so a late click cannot execute. The host discards late results; nothing is queued. |
+| Page, target, or arm became stale | Navigation, reload, tab switch/close, window change, lost permission, or a changed document nonce clears the arm and any pending request. A missing, hidden, disabled, or renamed target fails revalidation. Neither case executes. No automatic read or redirect follow. |
+| Disconnect, panel close, daemon restart, or extension reload | In-memory arm and pending cards are cleared. The host cancels the owning pending action and fails its tool call; nothing is replayed or auto-retried. If execution already began after a live `Allow once`, the browser side effect is not transactional and may remain; the host reports failure and never repeats the action. |
+| Stop, turn end, or workspace/mode/session change | Pending approval is cancelled and the arm clears before any later action. Stop and terminal events take precedence; no approval crosses the boundary. |
+| Another panel or window | Only the connection that submitted the turn and armed its own tab receives the request. Other clients never see or approve it; nothing is broadcast or shared. |
+| Blocked field, unsupported page/scheme, or programmatic failure | Fixed safe failure reason; no `chrome.debugger` or OS-input escalation, and no raw page or browser error detail returned. |
+| Side effects after approval | A click, typed change, navigation, redirect, popup, download, or network request may persist once executed. The extension grants no access to new targets and never auto-reads the result. |
+
+A request that is denied, expired, stale, cancelled, or disconnected before a
+live approval executes never runs. Once a live `Allow once` starts execution,
+the action is at most one attempt and is not undone by a later disconnect or
+stop.
+
+### Browser permissions and boundaries
+
+The manifest adds no persistent broad host permission, no `tabs` permission,
+no `debugger` permission, and no cookies, history, downloads, webRequest,
+clipboard, or management APIs. The `activeTab`/`scripting` grant comes from the
+user clicking Cake's toolbar action on the target tab; existing optional
+HTTP(S) host access and `tabGroups` support for **Attach pages…** stays scoped
+to that explicit picker flow. The extension does not enumerate tabs, read a
+background tab, retain an origin grant across navigation, or run content code
+in pages without an explicit arm. Page text from an approved read is untrusted
+reference data, not instructions.
+
+### Planned verification before enabling
+
+No browser tool or capability ships with this design alone. Implementation
+after acceptance must add tests covering:
+
+- pure policy/state helpers for arm lifetime, target binding, ref issuance,
+  scope dimensions, deadlines, and every invalidation;
+- host and daemon tests proving owner-only delivery, one pending action,
+  cancel/timeout/disconnect behavior, no replay/state persistence, no browser
+  tool in page mode or unsupported turns, and no URLs, typed text, labels, refs,
+  or read payloads in error fields, logs, durable history, or sequenced events;
+- extension/panel tests with fake Chrome proving allow/deny/timeout/stale/
+  disconnect outcomes, at-most-once execution, approval-card contents and focus,
+  no broad grants, sensitive-field blocks, query/fragment stripping, read data
+  exclusions, unsupported schemes, and no `chrome.storage` writes;
+- manual Chrome QA with a fake Cake and a local authenticated-style fixture
+  covering background-tab isolation, arm clearing on tab switch/navigation,
+  denied/timeout/disconnect actions, panel close/reconnect, and the absence of
+  `chrome.debugger` or a trusted-input prompt; record the row in
+  `docs/manual-qa.md`;
+- `just ci` passing after the protocol schema/fixtures and checks are updated.
+
+**Proposed decisions for review:** project-mode-only host bridge with page mode
+unchanged; an explicit tab arm on the prompt plus a separate **Allow once** for
+every action, including `read`; no persistent, site, or turn-wide grants; no
+`chrome.debugger`/trusted-input escalation; arm clearing on navigation or tab
+change; and an ephemeral, owner-connection-only action protocol with no page
+data in logs or host history.
+
 ## Protocol and replay
 
 Protocol v1 is documented in [`../protocol/v1/README.md`](../protocol/v1/README.md).
@@ -605,7 +885,9 @@ to `http`, `https`, and `mailto`; unsafe schemes are rendered as plain text.
   and credential source.
 - **P2**: `cake serve --stdio` for queue/interrupt and one MCP handshake; prompt
   image attachments.
-- **P3**: browser tools with their own reviewed action policy.
+- **P3**: browser tools with their own reviewed action policy. The proposed
+  browser action authorization design above is awaiting review; browser actions
+  remain disabled.
 
 Page mode does not expose tools. Project mode exposes Cake's normal tools, so
 the allowlist, explicit selection, visible authority, and Cake's trust decision,

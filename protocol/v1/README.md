@@ -298,6 +298,150 @@ simply never receives approval events; project turns still run. `install` and
 `uninstall` remove only the tagged Cake Chrome approval entry from the user's
 hooks file.
 
+## Proposed browser action authorization (not implemented)
+
+This section is the protocol proposal for `cake-chrome#003` and is not part of
+the current contract. Hosts do not advertise `browser-actions`, no browser
+action messages are emitted, no Cake browser tool is exposed, and
+[`schema.json`](schema.json) and [`fixtures.json`](fixtures.json) do not
+include these messages. Browser actions remain disabled until the design in
+[`../../docs/design.md`](../../docs/design.md) is accepted and the
+implementation lands.
+
+### Capability and turn opt-in
+
+- A future host `hello` may include `"browser-actions"` in `capabilities` only
+  when its browser-action broker and Cake tool bridge exist and are enabled.
+  Current hosts do not advertise it. An extension must treat its absence as no
+  browser authority and hide the browser-action control.
+- A future project-mode `prompt` may include optional `browser_actions: true`:
+
+```json
+{"v":1,"type":"prompt","request_id":"req-2","prompt":"Check this form.","workspace":"/Users/example/Projects/cake","browser_actions":true}
+```
+
+  The extension sends it only when the user explicitly armed a tab for that
+  prompt and the host advertised `browser-actions`. The host rejects it before
+  `turn.accepted` with a fixed `browser_actions_unavailable` error unless
+  project mode, an allowlisted workspace, the host capability, and the enabled
+  bridge all apply. Page-mode prompts must omit it. Old extensions never send
+  the field; old hosts ignore it and never advertise the capability, so no
+  browser tool is exposed. The broker registers the browser tool for that turn
+  only; an absent or false field leaves it unregistered. The prompt's existing
+  workspace rules are unchanged: `browser_actions` never supplies or replaces
+  workspace, `cwd`, project trust, sandbox, model, or profile values.
+
+### Ephemeral action messages
+
+All `browser.action.*` messages are unsequenced and ephemeral: they are not
+stored in `history.jsonl`, never replayed, and never reflected in `state`.
+They travel only over the live native connection that owns the active turn (the
+connection that submitted its prompt); they are never broadcast to other
+panels or windows. If the owning connection disconnects, the host cancels the
+pending action and refuses further browser requests for that turn; a
+reconnecting panel cannot approve an earlier request.
+
+#### Host to extension: `browser.action.request`
+
+```json
+{"v":1,"type":"browser.action.request","action_id":"ba-1","turn_id":"turn-1","action":"click","params":{"element_ref":"el-12"},"expires_at":"2026-12-16T15:01:00.000Z"}
+```
+
+`action_id` and `turn_id` are required strings bounded to 128 characters.
+`action` is `read`, `click`, `type`, or `navigate`. `expires_at` is an absolute
+RFC 3339 UTC timestamp no more than 60 seconds after the host sends the
+request; neither the model nor the extension extends it. Only one request may
+be pending per turn; a second is rejected, not queued.
+
+| Action | `params` |
+| --- | --- |
+| `read` | `{}` |
+| `click` | `{"element_ref":"..."}` — an opaque reference minted by an approved `read` in the same armed document |
+| `type` | `{"element_ref":"...","text":"..."}` — text at most 10,000 UTF-8 bytes |
+| `navigate` | `{"url":"https://..."}` — normalized absolute HTTP(S), at most 4,096 bytes, no userinfo |
+
+`element_ref` values are extension-minted and meaningless to the host or
+model; the extension accepts only refs issued for the current armed document.
+The message never carries a tab, window, group, or frame id, and the model
+cannot choose a target tab. The extension shows a trusted approval card for a
+live armed turn and executes only after a deliberate `Allow once` before
+`expires_at`. Deny, expiry, stale target/document/arm, missing arm, and
+disconnect never execute. Raw Chrome errors, page text, DOM details, paths, and
+stack traces stay out of error fields.
+
+#### Host to extension: `browser.action.cancel`
+
+```json
+{"v":1,"type":"browser.action.cancel","action_id":"ba-1","turn_id":"turn-1"}
+```
+
+The host sends cancel to the owning connection on Stop, turn end, tool
+cancellation, or expiry. The extension dismisses the pending card and does not
+execute if cancel is processed before the approval handler. Once a live
+`Allow once` has started execution the browser side effect is not
+transactional and cannot be undone; the host treats the action as settled and
+ignores any late result.
+
+#### Extension to host: `browser.action.result`
+
+```json
+{"v":1,"type":"browser.action.result","action_id":"ba-1","turn_id":"turn-1","status":"ok","result":{"title":"Example","url":"https://example.com/account","text":"...","truncated":false,"elements":[{"ref":"el-12","role":"button","label":"Sign in","disabled":false}]}}
+```
+
+| `status` | Meaning | Execution |
+| --- | --- | --- |
+| `ok` | The action executed. Only `read` includes a `result` payload. | once |
+| `denied` | The user clicked **Deny** or pressed Escape. | never |
+| `expired` | The deadline passed before a live approval. | never |
+| `stale` | The arm, document, target, turn, or owning connection was invalid at approval. | never |
+| `not_armed` | No live arm is bound to this turn and connection; no card is shown. | never |
+| `cancelled` | A host cancel, Stop, or turn end was processed first. | never |
+| `failed` | Validation or execution failed; `reason` is a fixed allowlisted code. | never for validation; at most once after a live approval, with no auto-retry |
+
+`reason` is an optional fixed safe code such as `invalid_request`,
+`unsupported_page`, `unknown_target`, `ambiguous_target`, `target_changed`,
+`blocked_field`, `navigation_rejected`, or `execution_failed`. Implementations
+must allowlist the set and never interpolate raw Chrome errors, page content,
+URLs from the page, labels, or typed text into it.
+
+`result` is present only for `ok` plus `read`. It is capped at 60,000 UTF-8
+bytes total: `title` (at most 1,024 bytes), `url` (origin plus pathname, with
+query and fragment removed, at most 4,096 bytes), `text` of rendered visible
+content, a `truncated` boolean, and at most 200 visible interactive controls
+with an opaque `ref`, `role`, bounded accessible `label` (at most 200 bytes),
+and optional state flags. `value` is never a field. The payload excludes HTML
+or attributes, hidden content, input or textarea values, password/payment/
+one-time-code content, cookies, headers, storage, network bodies, child frames,
+other tabs, clipboard data, and screenshots. It is untrusted quoted page data;
+references are valid only in the same armed document and are revalidated
+before `click` or `type`. For `click`, `type`, and `navigate`, `ok` carries no
+`result` and therefore no post-action page content; `navigate` success means
+the browser accepted the navigation, not that the page loaded.
+
+The host accepts a result only from the owning connection and only for a live
+pending `action_id` and matching `turn_id`; unknown, duplicate, and late
+results are ignored. The extension executes at most once per approved action.
+Neither the extension nor the host retries automatically. Extension arm,
+pending-card, and target state live in memory only, never in `chrome.storage`;
+the host stores no control frames in `history.jsonl`, `state`, or error
+fields. A host log entry may contain only action id, action class, and status,
+never URLs, typed text, labels, refs, or page data. Raw browser-action requests,
+approval decisions, and read payloads are not emitted into sequenced protocol
+events; if Cake emits tool records for the bridge, the live UI shows only a
+bounded action/status summary and a raw read result goes only to the owning
+Cake tool call under normal Cake session retention.
+
+### Compatibility and boundaries
+
+These additions stay on protocol v1: the capability, `prompt` field, and three
+message types are additive, and unknown fields or message types remain ignored.
+Schema and fixtures are intentionally unchanged until the design is accepted
+and implementation adds them. The proposal does not revive the retired
+approval bridge (`approval.request`, `CAKE_CHROME_APPROVAL_*`, or its Cake
+hook) and adds no Cake `serve` approval frames. Project tool approvals stay
+retired, selecting a project or workspace grants no browser authority, and
+browser actions never alter the host's workspace allowlist.
+
 ## Chunking
 
 A host message over 1 MiB is split into `chunk` messages. Each chunk carries a
