@@ -395,6 +395,45 @@ The important invariants:
   On startup it appends `turn.failed` for a turn left open by the previous
   process, so a replayed panel does not stay busy.
 
+### Question submission recovery
+
+A successful native-port `post` only queues the prompt; it is not daemon
+acceptance. The panel tracks one local submission per `request_id` with states
+`pending`, `accepted`, `rejected`, `unconfirmed`, and `failed`. It renders the
+optimistic question as **Sending…** and promotes that same bubble to a normal
+sent turn only on a matching `turn.accepted`. Stop, the turn timer, and the busy
+state stay closed until acceptance. While pending or unconfirmed, **Ask Cake**
+is disabled with an explicit reason and duplicate submissions are ignored.
+
+A matching pre-acceptance `error` marks the submission `rejected`; a false or
+throwing `post` marks it `failed` locally. A disconnect before acceptance marks
+it `unconfirmed`. Rejected, failed, and unconfirmed bubbles stay visible and
+unsent with accessible **Retry**, **Edit**, and **Dismiss** controls. **Retry**
+reuses the same transcript item with a new `request_id` and the stored prompt and
+attachment snapshot; it is disabled while offline, busy, replaying, or
+unconfirmed. **Edit** restores the prompt and attachment snapshot only when the
+composer is empty or unchanged, leaving a newer draft intact otherwise. The
+snapshot lives only in panel memory; page data is never persisted for recovery.
+
+Tracing errors by `request_id` keeps a rejected local submission from clearing
+another connection's active turn, busy state, or Stop control. The composer
+stays intact on post, rejection, and failure. It clears on matching acceptance
+only when it still equals the submitted draft; a newer draft typed while waiting
+is preserved. Attachments cleared or changed before acceptance are not
+overwritten by the acceptance.
+
+After a disconnect the panel never resends automatically. Replayed or live
+`turn.accepted` events match by `request_id`, promote the existing bubble, and
+cancel **Retry** without adding a second prompt; optional
+`turn.accepted.prompt` remains the fallback for rebuilding questions without a
+local bubble. If replay reaches `hello.latest_seq` without a matching
+acceptance, the item becomes `failed` (“Cake did not accept this question”)
+and explicit **Retry** becomes available. A `reset` that drops the evidence
+leaves the item `unconfirmed` with **Retry** disabled until the user dismisses
+it or starts a new session. A new session, workspace change, or history replay
+clears unresolved local bubbles; later matching failure events after acceptance
+(`turn.failed` or an `is_error` `turn.completed`) remain normal sent turns.
+
 Cake stream records are normalized at the host boundary. The extension does not
 depend on Rust record names or fields. `message_delta` events are presentation
 only; the completed `message` remains authoritative. `task_complete` is the
@@ -543,9 +582,12 @@ to `http`, `https`, and `mailto`; unsafe schemes are rendered as plain text.
 | Cake exits before `task_start` | `turn.failed` has a fixed safe error; the bounded stderr tail stays in the host log. |
 | Provider failure after `task_start` | Cake's `task_complete` `is_error` failure becomes a fixed safe `turn.completed` error; raw error detail stays in the host log and the subtype remains in the event. |
 | Legacy history has raw error detail | On load the daemon logs the unrecognized detail host-side and replaces it with a generic safe failure before replay and the next rewrite. |
+| Native post fails or host rejects before acceptance | The optimistic question stays visible as `failed` or `rejected` with **Retry**, **Edit**, and **Dismiss**; the composer stays intact, Stop and the timer stay closed, and the host error still shows its safe guidance. |
+| Disconnect or reset before acceptance | A disconnected pending question becomes `unconfirmed`; no auto-resend happens. Replayed acceptance promotes the same bubble. A replay with no acceptance marks it `failed` for explicit retry, while a `reset` that dropped evidence keeps it `unconfirmed` until dismissal or a new session. |
+| Turn fails after acceptance | `turn.failed` and `is_error` `turn.completed` stay normal sent turns with no recovery controls or composer restoration. |
 | Panel closes mid-turn | The daemon and Cake continue; a new panel replays from its saved sequence, including the typed question from `turn.accepted.prompt`, and reconciles Stop/Send and current ids from the `state` snapshot without clearing the replayed transcript. |
 | Daemon dies | The shim disconnects; the panel reconnects and auto-starts a new daemon, which loads the persisted history and replays by sequence. An unfinished turn is closed with `turn.failed` and the reconnect snapshot is idle. |
-| History missing or trimmed | The daemon sends `reset`; the panel clears the transcript and continues from the retained range. |
+| History missing or trimmed | The daemon sends `reset`; the panel clears the transcript and continues from the retained range. A local question without a replayed acceptance stays `unconfirmed` with no auto-resend until dismissed or a new session starts. |
 | History file unsafe or unreadable | The daemon fails to start and names `history.jsonl`; fix or remove the file. A corrupt or partial suffix is discarded instead. |
 | Session list unavailable | The panel shows the fixed `sessions_unavailable` message with **Retry**, a copyable `cake-chrome-host doctor`, and collapsed safe detail; raw child stderr stays in the host log and page and project prompts still work. |
 | Session not in workspace | The daemon rejects the replay with `session_not_found` and fixed safe text; no Cake child starts. The panel offers **Retry** for the History drawer and keeps the detail collapsed. |

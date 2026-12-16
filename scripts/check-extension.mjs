@@ -357,12 +357,22 @@ for (const marker of [
   "historyEntryView",
   "resetView",
   "sendGate",
+  "pendingSendGate",
+  "shouldClearComposer",
+  "submissionActions",
   "stateApplies",
   "applyState",
   "errorGuidance",
   "jumpToLatest",
   "showSetup",
   "announce",
+  "renderSubmissionEntry",
+  "retrySubmission",
+  "editSubmission",
+  "dismissSubmission",
+  "rejectPendingSubmission",
+  "markPendingSubmissionsUnconfirmed",
+  "settleSubmissionsAfterReplay",
 ]) {
   assert(panel.includes(marker), `panel.js must implement ${marker}`);
 }
@@ -370,8 +380,8 @@ for (const marker of ['"compose"', '"live"', '"history"']) {
   assert(panel.includes(marker), `panel.js must track the ${marker} view mode`);
 }
 assert(
-  panel.includes("localUserRequests"),
-  "panel.js must deduplicate locally sent questions against turn.accepted",
+  panel.includes("submissions") && panel.includes("renderAcceptedPrompt"),
+  "panel.js must track local submissions and deduplicate them against turn.accepted",
 );
 for (const marker of ['type: "approval"', '"approval.request"', '"approval.resolved"', '"approval.pending"', '"approval_unavailable"']) {
   assert(!panel.includes(marker), `panel.js must not handle retired ${marker}`);
@@ -461,6 +471,8 @@ for (const marker of [
   ".setup",
   ".error-detail",
   ".send-note",
+  ".message-status",
+  ".message-actions",
 ]) {
   assert(css.includes(marker), `panel.css must style ${marker}`);
 }
@@ -509,9 +521,14 @@ for (const marker of [
   "export function historyEntryView",
   "export function resetView",
   "export function sendGate",
+  "export function pendingSendGate",
+  "export function shouldClearComposer",
+  "export function submissionActions",
   "export function stateApplies",
   "export function errorGuidance",
   "export function isNearBottom",
+  "export const SUBMISSION_PENDING",
+  "export const SUBMISSION_UNCONFIRMED",
 ]) {
   assert(viewState.includes(marker), `view-state.js must export ${marker}`);
 }

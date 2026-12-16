@@ -35,15 +35,23 @@ import {
 } from "./attachments.js";
 import {createNativeClient, PROTOCOL_VERSION} from "./native-client.js";
 import {
+  SUBMISSION_ACCEPTED,
+  SUBMISSION_FAILED,
+  SUBMISSION_PENDING,
+  SUBMISSION_REJECTED,
+  SUBMISSION_UNCONFIRMED,
   errorGuidance,
   formatElapsed,
   helloCursor,
   historyEntryView,
   isNearBottom,
   newSessionView,
+  pendingSendGate,
   resetView,
   sendGate,
+  shouldClearComposer,
   stateApplies,
+  submissionActions,
   workspaceSwitchView,
 } from "./view-state.js";
 
@@ -179,7 +187,9 @@ let hadHello = false;
 let reconnectTimer = null;
 let currentRequest = null;
 let currentTurn = null;
-const localUserRequests = new Set();
+const submissions = new Map();
+let helloLatestSeq = 0;
+let resetSinceHello = false;
 let turnTimerHandle = null;
 let turnTimerTurn = "";
 let turnStartedAt = 0;
@@ -461,11 +471,328 @@ function updateSend() {
     mode: viewMode,
     projectUnsupported,
     prompt: ui.prompt.value,
+    submissionState: activeSubmissionState(),
   });
   ui.send.disabled = gate.disabled;
   ui.send.title = gate.reason || "Ask Cake";
   ui.sendNote.hidden = !gate.disabled;
   ui.sendNote.textContent = gate.reason;
+  updateSubmissionControls();
+}
+
+function activeSubmissionState() {
+  let unconfirmed = false;
+  for (const entry of submissions.values()) {
+    if (entry.state === SUBMISSION_PENDING) {
+      return SUBMISSION_PENDING;
+    }
+    if (entry.state === SUBMISSION_UNCONFIRMED) {
+      unconfirmed = true;
+    }
+  }
+  return unconfirmed ? SUBMISSION_UNCONFIRMED : "";
+}
+
+function submissionActionsFor(entry) {
+  const composerPages = activePages().map((page) => wirePage(page));
+  return submissionActions({
+    state: entry.state,
+    connected: hadHello,
+    busy,
+    replaying,
+    composerPrompt: ui.prompt.value,
+    submittedPrompt: entry.prompt,
+    submittedDraft: entry.draft,
+    composerPages,
+    submittedPages: entry.pages,
+  });
+}
+
+function submissionStatusText(entry) {
+  switch (entry.state) {
+    case SUBMISSION_PENDING:
+      return "Sending…";
+    case SUBMISSION_REJECTED:
+      return entry.detail ? `Rejected: ${entry.detail}` : "Rejected by the local host.";
+    case SUBMISSION_FAILED:
+      return entry.detail || "Not sent.";
+    case SUBMISSION_UNCONFIRMED:
+      return entry.detail || "Delivery unconfirmed. Reconnect before retrying.";
+    default:
+      return "";
+  }
+}
+
+function renderSubmissionEntry(entry) {
+  const node = entry.node;
+  if (!node) {
+    return;
+  }
+  if (entry.state === SUBMISSION_ACCEPTED) {
+    promoteSubmissionNode(entry);
+    return;
+  }
+  node.root.className = "message user local-submission";
+  node.root.dataset.state = entry.state;
+  if (entry.state === SUBMISSION_PENDING) {
+    node.root.setAttribute("aria-busy", "true");
+  } else {
+    node.root.removeAttribute("aria-busy");
+  }
+  node.status.textContent = submissionStatusText(entry);
+  node.status.hidden = false;
+  const actions = submissionActionsFor(entry);
+  const visible = [
+    SUBMISSION_FAILED,
+    SUBMISSION_REJECTED,
+    SUBMISSION_UNCONFIRMED,
+  ].includes(entry.state);
+  node.actions.hidden = !visible;
+  node.retry.disabled = actions.retry.disabled;
+  node.retry.title = actions.retry.reason || "Send this question again with a new request id";
+  node.edit.disabled = actions.edit.disabled;
+  node.edit.title = actions.edit.reason || "Restore this question and its attachments to the composer";
+  node.dismiss.disabled = false;
+  node.dismiss.title = "Remove this unsent question from the transcript";
+}
+
+function promoteSubmissionNode(entry) {
+  const node = entry.node;
+  if (!node) {
+    return;
+  }
+  if (!entry.rendered) {
+    removeEmpty();
+    ui.transcript.append(node.root);
+    entry.rendered = true;
+  }
+  node.root.className = "message user";
+  delete node.root.dataset.state;
+  node.root.removeAttribute("aria-busy");
+  if (node.status) {
+    node.status.remove();
+  }
+  if (node.actions) {
+    node.actions.remove();
+  }
+  entry.node = null;
+}
+
+function updateSubmissionControls() {
+  for (const entry of submissions.values()) {
+    renderSubmissionEntry(entry);
+  }
+}
+
+function appendSubmissionNode(entry) {
+  removeEmpty();
+  const root = document.createElement("div");
+  root.className = "message user local-submission";
+  const meta = document.createElement("span");
+  meta.className = "message-meta";
+  meta.textContent = "You";
+  const body = document.createElement("div");
+  body.className = "message-body";
+  body.textContent = entry.prompt;
+  const status = document.createElement("div");
+  status.className = "message-status";
+  status.setAttribute("role", "status");
+  const actions = document.createElement("div");
+  actions.className = "message-actions";
+  const retry = document.createElement("button");
+  retry.type = "button";
+  retry.className = "quiet";
+  retry.textContent = "Retry";
+  retry.dataset.action = "retry";
+  retry.addEventListener("click", () => retrySubmission(entry));
+  const edit = document.createElement("button");
+  edit.type = "button";
+  edit.className = "quiet";
+  edit.textContent = "Edit";
+  edit.dataset.action = "edit";
+  edit.addEventListener("click", () => editSubmission(entry));
+  const dismiss = document.createElement("button");
+  dismiss.type = "button";
+  dismiss.className = "quiet";
+  dismiss.textContent = "Dismiss";
+  dismiss.dataset.action = "dismiss";
+  dismiss.addEventListener("click", () => dismissSubmission(entry));
+  actions.append(retry, edit, dismiss);
+  root.append(meta, body, status, actions);
+  entry.node = {root, meta, body, status, actions, retry, edit, dismiss};
+  entry.rendered = true;
+  ui.transcript.append(root);
+  renderSubmissionEntry(entry);
+  scrollToBottom({force: true});
+}
+
+function buildPromptMessage(entry) {
+  const message = {
+    v: PROTOCOL_VERSION,
+    type: "prompt",
+    request_id: entry.requestId,
+    prompt: entry.prompt,
+  };
+  if (entry.sessionId) {
+    message.session_id = entry.sessionId;
+  }
+  if (entry.workspace) {
+    message.workspace = entry.workspace;
+  }
+  if (entry.pages.length === 1) {
+    message.page = {...entry.pages[0]};
+  } else if (entry.pages.length > 1) {
+    message.pages = entry.pages.map((page) => ({...page}));
+  }
+  return message;
+}
+
+function postSubmission(entry) {
+  if (post(buildPromptMessage(entry))) {
+    return true;
+  }
+  entry.state = SUBMISSION_FAILED;
+  entry.detail = "Could not send this question to the local host.";
+  renderSubmissionEntry(entry);
+  updateSend();
+  return false;
+}
+
+function retrySubmission(entry) {
+  const actions = submissionActionsFor(entry);
+  if (actions.retry.disabled) {
+    return;
+  }
+  submissions.delete(entry.requestId);
+  entry.requestId = crypto.randomUUID();
+  entry.state = SUBMISSION_PENDING;
+  entry.detail = "";
+  entry.evidenceDropped = false;
+  submissions.set(entry.requestId, entry);
+  renderSubmissionEntry(entry);
+  updateSend();
+  if (postSubmission(entry)) {
+    announce("Question sent again.");
+  }
+}
+
+function editSubmission(entry) {
+  const actions = submissionActionsFor(entry);
+  if (actions.edit.disabled) {
+    if (actions.edit.reason) {
+      announce(actions.edit.reason);
+    }
+    return;
+  }
+  if (actions.promptRestorable) {
+    ui.prompt.value = entry.prompt;
+  }
+  if (actions.attachmentsRestorable) {
+    const pages = (entry.pageSnapshot || []).map((page) => ({...page}));
+    attachedPage = pages.length === 1 ? {...pages[0]} : null;
+    attachedPages = pages.length > 1 ? pages.map((page) => ({...page})) : [];
+    pageDraft = null;
+    pageDraftIsNew = false;
+    pageEditIndex = null;
+    clearAttachmentNotice();
+    renderPage();
+  }
+  updateSend();
+  ui.prompt.focus();
+  announce("Question restored to the composer.");
+}
+
+function dismissSubmission(entry) {
+  if (!entry || entry.state === SUBMISSION_PENDING) {
+    return;
+  }
+  submissions.delete(entry.requestId);
+  if (entry.node) {
+    entry.node.root.remove();
+    entry.node = null;
+  }
+  entry.rendered = false;
+  if (!ui.transcript.children.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty";
+    empty.textContent = emptyStateText();
+    ui.transcript.append(empty);
+  }
+  updateSend();
+  announce("Unsent question dismissed.");
+}
+
+function rejectPendingSubmission(requestID, message, code) {
+  if (!requestID) {
+    return false;
+  }
+  const entry = submissions.get(requestID);
+  if (!entry || (entry.state !== SUBMISSION_PENDING && entry.state !== SUBMISSION_UNCONFIRMED)) {
+    return false;
+  }
+  entry.state = SUBMISSION_REJECTED;
+  entry.detail = String(message || code || "The host rejected the question.");
+  entry.evidenceDropped = false;
+  renderSubmissionEntry(entry);
+  updateSend();
+  return true;
+}
+
+function markPendingSubmissionsUnconfirmed() {
+  for (const entry of submissions.values()) {
+    if (entry.state !== SUBMISSION_PENDING) {
+      continue;
+    }
+    entry.state = SUBMISSION_UNCONFIRMED;
+    entry.detail = "Disconnected before Cake accepted this question.";
+    entry.evidenceDropped = false;
+    renderSubmissionEntry(entry);
+  }
+}
+
+function preserveSubmissionsForReset() {
+  resetSinceHello = true;
+  for (const entry of submissions.values()) {
+    entry.rendered = false;
+    if (entry.state === SUBMISSION_PENDING || entry.state === SUBMISSION_UNCONFIRMED) {
+      entry.state = SUBMISSION_UNCONFIRMED;
+      entry.detail = "The host reset its event history before confirming this question.";
+      entry.evidenceDropped = true;
+    }
+    renderSubmissionEntry(entry);
+  }
+}
+
+function settleSubmissionsAfterReplay(message) {
+  const asOf = Number(message?.as_of_seq);
+  const reachedLatest = Number.isFinite(asOf)
+    ? Math.floor(asOf) >= helloLatestSeq
+    : lastSeq >= helloLatestSeq;
+  let changed = false;
+  for (const entry of submissions.values()) {
+    if (
+      entry.state === SUBMISSION_UNCONFIRMED &&
+      !entry.evidenceDropped &&
+      !resetSinceHello &&
+      reachedLatest
+    ) {
+      entry.state = SUBMISSION_FAILED;
+      entry.detail = "Cake did not accept this question.";
+      changed = true;
+    }
+    if (!entry.rendered && entry.node) {
+      removeEmpty();
+      ui.transcript.append(entry.node.root);
+      entry.rendered = true;
+      changed = true;
+    }
+    renderSubmissionEntry(entry);
+  }
+  resetSinceHello = false;
+  if (changed) {
+    scrollToBottom();
+  }
+  updateSend();
 }
 
 function updateWorkspaceControls() {
@@ -984,7 +1311,12 @@ function post(message) {
     showError("The local host is not connected.", {action: "retry", retry: "connect"});
     return false;
   }
-  return client.post(message);
+  try {
+    return Boolean(client.post(message));
+  } catch (error) {
+    showError(`Could not send to the local host: ${error?.message || error}`);
+    return false;
+  }
 }
 
 function hostUnavailable(error) {
@@ -994,6 +1326,7 @@ function hostUnavailable(error) {
   hasProjectToolsCapability = false;
   workspacesRefreshPending = false;
   renderWorkspaceMode();
+  markPendingSubmissionsUnconfirmed();
   setBusy(false);
   replayRequest = null;
   replaySession = "";
@@ -1015,6 +1348,7 @@ function handleDisconnect(error) {
   hasProjectToolsCapability = false;
   workspacesRefreshPending = false;
   renderWorkspaceMode();
+  markPendingSubmissionsUnconfirmed();
   replayRequest = null;
   replaySession = "";
   replayResumeCommand = "";
@@ -1058,6 +1392,9 @@ function handleNativeMessage(message) {
   switch (message.type) {
     case "hello":
       hadHello = true;
+      const latest = Number(message.latest_seq);
+      helloLatestSeq = Number.isFinite(latest) && latest >= 0 ? Math.floor(latest) : 0;
+      resetSinceHello = false;
       hasPagesCapability =
         Array.isArray(message.capabilities) && message.capabilities.includes(PAGES_CAPABILITY);
       hasProjectToolsCapability =
@@ -1097,9 +1434,7 @@ function handleNativeMessage(message) {
       const requestID = String(message.request_id || "");
       const code = String(message.code || "");
       const text = String(message.message || code || "The host rejected the request.");
-      if (requestID) {
-        localUserRequests.delete(requestID);
-      }
+      const matchedSubmission = rejectPendingSubmission(requestID, text, code);
       showError(text, {code});
       if (requestID && requestID === sessionsRequest) {
         resetSessions();
@@ -1111,26 +1446,28 @@ function handleNativeMessage(message) {
         setReplaying(false);
         setStatus("Connected", "connected");
       }
-      if ((code === "busy" || code === "no_active_turn") && (!currentTurn || requestID === currentRequest)) {
-        setBusy(false);
-      }
       if (code === "session_not_found") {
         liveSession = "";
       }
-      if (
-        [
-          "workspace_not_allowed",
-          "workspaces_unavailable",
-          "sessions_unavailable",
-          "session_not_found",
-          "environment_unavailable",
-          "invalid_message",
-        ].includes(code) &&
-        !currentTurn
-      ) {
-        currentRequest = null;
-        setBusy(false);
-        setStatus("Connected", "connected");
+      if (!matchedSubmission) {
+        if ((code === "busy" || code === "no_active_turn") && (!currentTurn || requestID === currentRequest)) {
+          setBusy(false);
+        }
+        if (
+          [
+            "workspace_not_allowed",
+            "workspaces_unavailable",
+            "sessions_unavailable",
+            "session_not_found",
+            "environment_unavailable",
+            "invalid_message",
+          ].includes(code) &&
+          !currentTurn
+        ) {
+          currentRequest = null;
+          setBusy(false);
+          setStatus("Connected", "connected");
+        }
       }
       if (code === "workspace_not_allowed") {
         requestWorkspaces();
@@ -1144,6 +1481,7 @@ function handleNativeMessage(message) {
       break;
     case "state":
       applyState(message);
+      settleSubmissionsAfterReplay(message);
       break;
     case "event":
       if (!message.event || !Number.isInteger(message.seq) || message.seq <= lastSeq) {
@@ -1164,7 +1502,8 @@ function resetStream(message) {
   viewStartSeq = next.viewStartSeq;
   viewStartInitialized = next.viewStartInitialized;
   saveViewStartSeq();
-  clearTranscript();
+  preserveSubmissionsForReset();
+  clearTranscript("", {keepSubmissions: true});
   replayRequest = null;
   replaySession = next.replaySession;
   replayResumeCommand = next.replayResumeCommand;
@@ -1239,7 +1578,17 @@ function applyState(message) {
 function renderAcceptedPrompt(event) {
   const requestID = typeof event.request_id === "string" ? event.request_id : "";
   const prompt = typeof event.prompt === "string" ? event.prompt : "";
-  if (requestID && localUserRequests.delete(requestID)) {
+  const entry = requestID ? submissions.get(requestID) : null;
+  if (entry) {
+    submissions.delete(requestID);
+    entry.state = SUBMISSION_ACCEPTED;
+    entry.detail = "";
+    entry.evidenceDropped = false;
+    promoteSubmissionNode(entry);
+    if (shouldClearComposer({current: ui.prompt.value, submitted: entry.draft})) {
+      ui.prompt.value = "";
+    }
+    updateSend();
     return;
   }
   if (prompt) {
@@ -1510,9 +1859,6 @@ function failSessionReplay(event) {
 }
 
 function completeTurn(event) {
-  if (currentRequest) {
-    localUserRequests.delete(currentRequest);
-  }
   setBusy(false);
   setStatus("Connected", "connected");
   const interrupted = event.subtype === "interrupted" || event.error === "stopped by user";
@@ -1551,9 +1897,6 @@ function completeTurn(event) {
 }
 
 function failTurn(event) {
-  if (currentRequest) {
-    localUserRequests.delete(currentRequest);
-  }
   setBusy(false);
   setStatus("Connected", "connected");
   const message = event.error || "Cake failed.";
@@ -1721,9 +2064,19 @@ function removeEmpty() {
   }
 }
 
-function clearTranscript(text = "") {
+function clearTranscript(text = "", {keepSubmissions = false} = {}) {
   markdownPending.clear();
-  localUserRequests.clear();
+  if (!keepSubmissions) {
+    for (const entry of submissions.values()) {
+      entry.node = null;
+      entry.rendered = false;
+    }
+    submissions.clear();
+  } else {
+    for (const entry of submissions.values()) {
+      entry.rendered = false;
+    }
+  }
   ui.transcript.replaceChildren();
   if (text) {
     const empty = document.createElement("div");
@@ -2031,6 +2384,7 @@ function renderPage() {
     ui.detach.setAttribute("aria-label", "Remove attached pages");
   }
   updateAttachControls();
+  updateSubmissionControls();
 }
 
 function setAttachmentNotice(text) {
@@ -3056,7 +3410,10 @@ function closeTabsDialog() {
 
 function sendPrompt() {
   const prompt = ui.prompt.value.trim();
-  if (!prompt || busy || replaying || viewMode === "history" || !hadHello) {
+  if (!prompt || !hadHello || busy || replaying || viewMode === "history") {
+    return;
+  }
+  if (pendingSendGate(activeSubmissionState()).disabled) {
     return;
   }
   if (selectedWorkspace && !hasProjectToolsCapability) {
@@ -3074,54 +3431,38 @@ function sendPrompt() {
     return;
   }
   const requestId = crypto.randomUUID();
+  const draft = ui.prompt.value;
+  const pageSnapshot = pages.map((page) => ({...page}));
+  const wirePages = pageSnapshot.map((page) => wirePage(page));
+  const entry = {
+    requestId,
+    state: SUBMISSION_PENDING,
+    prompt,
+    draft,
+    pages: wirePages,
+    pageSnapshot,
+    workspace: selectedWorkspace,
+    sessionId: liveSession,
+    detail: "",
+    evidenceDropped: false,
+    rendered: false,
+    node: null,
+  };
+  submissions.set(requestId, entry);
   replayRequest = null;
   replaySession = "";
   replayResumeCommand = "";
   currentWorkspace = selectedWorkspace;
   setViewMode("live");
-  addMessage("user", "You", prompt);
-  localUserRequests.add(requestId);
+  appendSubmissionNode(entry);
+  if (wirePages.length === 1) {
+    addSystem(`Attached page: ${pageLabel(wirePages[0])}`);
+  } else if (wirePages.length > 1) {
+    addSystem(`Attached pages: ${wirePages.map((page) => pageLabel(page)).join(", ")}`);
+  }
   scrollToBottom({force: true});
-  const pagePayloads = pages.map((page) => wirePage(page));
-  if (pagePayloads.length === 1) {
-    addSystem(`Attached page: ${pageLabel(pagePayloads[0])}`);
-  } else if (pagePayloads.length > 1) {
-    addSystem(`Attached pages: ${pagePayloads.map((page) => pageLabel(page)).join(", ")}`);
-  }
-  const message = {
-    v: PROTOCOL_VERSION,
-    type: "prompt",
-    request_id: requestId,
-    prompt,
-  };
-  if (liveSession) {
-    message.session_id = liveSession;
-  }
-  if (selectedWorkspace) {
-    message.workspace = selectedWorkspace;
-  }
-  if (pagePayloads.length === 1) {
-    message.page = pagePayloads[0];
-  } else if (pagePayloads.length > 1) {
-    message.pages = pagePayloads;
-  }
-  currentRequest = requestId;
-  currentTurn = null;
-  assistantNode = null;
-  assistantItem = null;
-  assistantByItem.clear();
-  toolNodes.clear();
-  sawAssistantFinal = false;
-  setBusy(true);
-  setStatus("Starting Cake…", "streaming");
   announce("Question sent.");
-  if (!post(message)) {
-    localUserRequests.delete(requestId);
-    setBusy(false);
-    setStatus("Connected", "connected");
-    return;
-  }
-  ui.prompt.value = "";
+  postSubmission(entry);
   updateSend();
 }
 
@@ -3357,6 +3698,7 @@ async function init() {
   renderPage();
   renderWorkspaceMode();
   setViewMode("compose");
+  setBusy(false);
   updateWorkspaceControls();
   updateMenuControls();
   updateSend();

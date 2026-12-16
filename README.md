@@ -89,7 +89,17 @@ under **Technical detail**. If the host is missing or offline, the panel shows
 install/doctor steps with **Open Settings**, a copyable setup command, and
 **Retry** instead of a long raw error; Settings shows the same offline callout.
 A disabled **Ask Cake** button explains whether it is waiting for a connection,
-a running turn, a replay, history mode, or a question.
+a running turn, a replay, history mode, or a question. Posting to the native
+port is not acceptance: the optimistic user bubble shows **Sending…** and the
+composer stays intact until a matching `turn.accepted`. Only an unchanged draft
+clears on acceptance; a newer draft typed while waiting is preserved. Failed,
+rejected, or unconfirmed bubbles stay visible with **Retry**, **Edit**, and
+**Dismiss**; **Retry** reuses the same bubble with a new request id, while
+**Edit** restores the prompt and in-memory attachment snapshot only when the
+composer is empty or unchanged. A disconnected question becomes unconfirmed and
+is never resent automatically; replay either promotes it from `turn.accepted` or
+marks it failed for explicit retry. A history reset that drops the evidence
+keeps it unconfirmed until dismissal or **New session**.
 
 Assistant answers are rendered as Markdown by a local, dependency-free
 renderer. It escapes all text, never interprets raw HTML, does not load remote

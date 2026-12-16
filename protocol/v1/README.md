@@ -275,6 +275,17 @@ question from `turn.accepted.prompt` unless it already has a local bubble for th
 same `request_id`, so reopening or resetting rebuilds questions in turn order
 without duplicating a live send.
 
+A native-port `post` is only a local queueing step, not daemon acceptance.
+Clients correlate pre-acceptance `error` messages and `turn.accepted` events by
+`request_id`, leave the composer untouched until a matching acceptance, and
+ignore duplicate sends while a question is pending or unconfirmed. On reconnect,
+a replayed matching `turn.accepted` promotes the existing bubble; if replay
+reaches the `hello.latest_seq` snapshot without a match, the question was not
+accepted and can be retried explicitly. A `reset` that drops the evidence keeps
+the question unconfirmed instead of silently resending it. Failures after
+acceptance (`turn.failed` or `is_error` `turn.completed`) remain sent turns. This
+needs no protocol shape change.
+
 ## Retired approval bridge
 
 Protocol v1 formerly carried Chrome-side project tool approvals. The host no

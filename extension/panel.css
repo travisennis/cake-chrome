@@ -599,6 +599,45 @@ button.primary {
   background: color-mix(in srgb, var(--danger) 7%, var(--panel));
 }
 
+.message.user[data-state="pending"] {
+  border-style: dashed;
+}
+
+.message.user[data-state="failed"],
+.message.user[data-state="rejected"] {
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--line));
+}
+
+.message.user[data-state="unconfirmed"] {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+
+.message-status {
+  margin-top: 0.3rem;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.message-status[hidden],
+.message-actions[hidden] {
+  display: none;
+}
+
+.message-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.35rem;
+}
+
+.message-actions button {
+  min-height: 1.9rem;
+  padding: 0.15rem 0.55rem;
+  font-size: 11px;
+}
+
 .message-meta {
   display: block;
   margin-bottom: 0.25rem;

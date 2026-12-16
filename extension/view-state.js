@@ -5,6 +5,12 @@ export const VIEW_COMPOSE = "compose";
 export const VIEW_LIVE = "live";
 export const VIEW_HISTORY = "history";
 
+export const SUBMISSION_PENDING = "pending";
+export const SUBMISSION_ACCEPTED = "accepted";
+export const SUBMISSION_REJECTED = "rejected";
+export const SUBMISSION_UNCONFIRMED = "unconfirmed";
+export const SUBMISSION_FAILED = "failed";
+
 const BOTTOM_THRESHOLD = 80;
 
 export function normalizeViewMode(value) {
@@ -121,9 +127,14 @@ export function sendGate({
   mode = VIEW_COMPOSE,
   projectUnsupported = false,
   prompt = "",
+  submissionState = "",
 } = {}) {
   if (!connected) {
     return {disabled: true, reason: "Connect to the local Cake host first."};
+  }
+  const pending = pendingSendGate(submissionState);
+  if (pending.disabled) {
+    return pending;
   }
   if (projectUnsupported) {
     return {
@@ -144,6 +155,88 @@ export function sendGate({
     return {disabled: true, reason: "Type a question first."};
   }
   return {disabled: false, reason: ""};
+}
+
+export function pendingSendGate(state = "") {
+  const value = String(state || "");
+  if (value === SUBMISSION_PENDING) {
+    return {
+      disabled: true,
+      reason: "Waiting for Cake to accept the current question. Duplicate sends are ignored.",
+    };
+  }
+  if (value === SUBMISSION_UNCONFIRMED) {
+    return {
+      disabled: true,
+      reason: "A previous question is unconfirmed. Reconnect, dismiss it, or start a new session before sending again.",
+    };
+  }
+  return {disabled: false, reason: ""};
+}
+
+export function shouldClearComposer({current = "", submitted = ""} = {}) {
+  return String(current ?? "") === String(submitted ?? "");
+}
+
+function normalizedPages(pages) {
+  return Array.isArray(pages) ? pages : [];
+}
+
+export function sameAttachmentSnapshot(left = [], right = []) {
+  return JSON.stringify(normalizedPages(left)) === JSON.stringify(normalizedPages(right));
+}
+
+export function submissionActions({
+  state = "",
+  connected = false,
+  busy = false,
+  replaying = false,
+  composerPrompt = "",
+  submittedPrompt = "",
+  submittedDraft = submittedPrompt,
+  composerPages = [],
+  submittedPages = [],
+} = {}) {
+  const normalized = String(state || "");
+  let retryReason = "";
+  if (!connected) {
+    retryReason = "Connect to the local Cake host before retrying.";
+  } else if (busy) {
+    retryReason = "Cake is running. Stop the current turn before retrying.";
+  } else if (replaying) {
+    retryReason = "A saved session is loading.";
+  } else if (normalized === SUBMISSION_PENDING) {
+    retryReason = "Cake is still receiving this question.";
+  } else if (normalized === SUBMISSION_UNCONFIRMED) {
+    retryReason = "Confirm whether Cake received this question before retrying.";
+  } else if (normalized !== SUBMISSION_FAILED && normalized !== SUBMISSION_REJECTED) {
+    retryReason = normalized === SUBMISSION_ACCEPTED
+      ? "This question was accepted."
+      : "Only a failed or rejected question can be retried.";
+  }
+  const retry = {disabled: Boolean(retryReason), reason: retryReason};
+
+  const editable = [SUBMISSION_FAILED, SUBMISSION_REJECTED, SUBMISSION_UNCONFIRMED].includes(normalized);
+  const currentPrompt = String(composerPrompt ?? "");
+  const draft = String(submittedDraft ?? submittedPrompt ?? "");
+  const promptRestorable = currentPrompt.trim() === "" || currentPrompt === draft;
+  const currentPages = normalizedPages(composerPages);
+  const snapshotPages = normalizedPages(submittedPages);
+  const attachmentsRestorable = currentPages.length === 0 || sameAttachmentSnapshot(currentPages, snapshotPages);
+  let editReason = "";
+  if (!editable) {
+    editReason = normalized === SUBMISSION_PENDING
+      ? "Wait for Cake to accept or reject this question."
+      : normalized === SUBMISSION_ACCEPTED
+        ? "This question was accepted."
+        : "Only an unsent question can be restored to the composer.";
+  } else if (!promptRestorable) {
+    editReason = "The composer has a newer draft; this question stays available above.";
+  } else if (!attachmentsRestorable) {
+    editReason = "The composer has different attachments; this question stays available above.";
+  }
+  const edit = {disabled: Boolean(editReason), reason: editReason};
+  return {retry, edit, promptRestorable, attachmentsRestorable};
 }
 
 export function isNearBottom({

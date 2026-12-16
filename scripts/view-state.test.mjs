@@ -2,15 +2,23 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  SUBMISSION_FAILED,
+  SUBMISSION_PENDING,
+  SUBMISSION_REJECTED,
+  SUBMISSION_UNCONFIRMED,
   errorGuidance,
   formatElapsed,
   helloCursor,
   historyEntryView,
   isNearBottom,
   newSessionView,
+  pendingSendGate,
   resetView,
+  sameAttachmentSnapshot,
   sendGate,
+  shouldClearComposer,
   stateApplies,
+  submissionActions,
   workspaceSwitchView,
 } from "../extension/view-state.js";
 
@@ -110,10 +118,97 @@ test("send gate explains every disabled state", () => {
   );
   assert.match(sendGate({connected: true, mode: "history"}).reason, /new session/);
   assert.match(sendGate({connected: true, prompt: "  "}).reason, /Type a question/);
+  assert.match(
+    sendGate({connected: true, prompt: "hello", submissionState: SUBMISSION_PENDING}).reason,
+    /Waiting for Cake to accept/,
+  );
+  assert.match(
+    sendGate({connected: true, prompt: "hello", submissionState: SUBMISSION_UNCONFIRMED}).reason,
+    /unconfirmed/,
+  );
   assert.deepEqual(sendGate({connected: true, prompt: "hello"}), {
     disabled: false,
     reason: "",
   });
+});
+
+test("pending send gate blocks duplicate submissions only while pending or unconfirmed", () => {
+  assert.equal(pendingSendGate(SUBMISSION_PENDING).disabled, true);
+  assert.match(pendingSendGate(SUBMISSION_PENDING).reason, /Duplicate sends are ignored/);
+  assert.equal(pendingSendGate(SUBMISSION_UNCONFIRMED).disabled, true);
+  assert.match(pendingSendGate(SUBMISSION_UNCONFIRMED).reason, /Reconnect, dismiss/);
+  assert.equal(pendingSendGate(SUBMISSION_FAILED).disabled, false);
+  assert.equal(pendingSendGate(SUBMISSION_REJECTED).disabled, false);
+  assert.equal(pendingSendGate("").disabled, false);
+});
+
+test("composer clears only while the submitted draft is unchanged", () => {
+  assert.equal(shouldClearComposer({current: "question", submitted: "question"}), true);
+  assert.equal(shouldClearComposer({current: "new draft", submitted: "question"}), false);
+  assert.equal(shouldClearComposer({current: "", submitted: "question"}), false);
+  assert.equal(shouldClearComposer({current: " question", submitted: "question"}), false);
+});
+
+test("attachment snapshots compare the exact wire pages", () => {
+  const left = [{url: "", title: "", text: "body", selection: "selected"}];
+  assert.equal(sameAttachmentSnapshot(left, [{url: "", title: "", text: "body", selection: "selected"}]), true);
+  assert.equal(sameAttachmentSnapshot(left, [{url: "", title: "", text: "body"}]), false);
+  assert.equal(sameAttachmentSnapshot([], []), true);
+});
+
+test("submission actions gate retry and edit for drafts and attachments", () => {
+  const snapshot = [{url: "https://example.test", title: "Page", text: "body"}];
+  const base = {
+    state: SUBMISSION_FAILED,
+    connected: true,
+    busy: false,
+    replaying: false,
+    composerPrompt: "question",
+    submittedPrompt: "question",
+    submittedDraft: "question",
+    composerPages: snapshot,
+    submittedPages: snapshot,
+  };
+  let actions = submissionActions(base);
+  assert.equal(actions.retry.disabled, false);
+  assert.equal(actions.edit.disabled, false);
+  assert.equal(actions.promptRestorable, true);
+  assert.equal(actions.attachmentsRestorable, true);
+
+  actions = submissionActions({...base, connected: false});
+  assert.equal(actions.retry.disabled, true);
+  assert.match(actions.retry.reason, /Connect/);
+  actions = submissionActions({...base, busy: true});
+  assert.equal(actions.retry.disabled, true);
+  actions = submissionActions({...base, replaying: true});
+  assert.equal(actions.retry.disabled, true);
+  actions = submissionActions({...base, state: SUBMISSION_UNCONFIRMED});
+  assert.equal(actions.retry.disabled, true);
+  assert.match(actions.retry.reason, /Confirm/);
+  assert.equal(actions.edit.disabled, false);
+  actions = submissionActions({...base, state: SUBMISSION_PENDING});
+  assert.equal(actions.retry.disabled, true);
+  assert.equal(actions.edit.disabled, true);
+  actions = submissionActions({...base, state: SUBMISSION_REJECTED});
+  assert.equal(actions.retry.disabled, false);
+  assert.equal(actions.edit.disabled, false);
+
+  actions = submissionActions({...base, composerPrompt: "newer draft"});
+  assert.equal(actions.edit.disabled, true);
+  assert.match(actions.edit.reason, /newer draft/);
+  assert.equal(actions.promptRestorable, false);
+  actions = submissionActions({...base, composerPrompt: ""});
+  assert.equal(actions.edit.disabled, false);
+  assert.equal(actions.promptRestorable, true);
+  actions = submissionActions({...base, composerPrompt: "", composerPages: []});
+  assert.equal(actions.edit.disabled, false);
+  assert.equal(actions.attachmentsRestorable, true);
+  actions = submissionActions({
+    ...base,
+    composerPages: [{url: "https://other.test", title: "Other", text: "new"}],
+  });
+  assert.equal(actions.edit.disabled, true);
+  assert.match(actions.edit.reason, /different attachments/);
 });
 
 test("near-bottom follows only within the threshold", () => {

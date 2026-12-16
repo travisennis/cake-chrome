@@ -31,9 +31,26 @@ function element(tag = "div") {
     scrollHeight: 0,
     clientHeight: 0,
     addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); },
-    append(...nodes) { this.children.push(...nodes); },
-    replaceChildren(...nodes) { this.children = nodes; },
-    remove() {},
+    append(...nodes) {
+      for (const node of nodes) {
+        if (node) node.parentNode = this;
+        this.children.push(node);
+      }
+    },
+    replaceChildren(...nodes) {
+      for (const child of this.children) {
+        if (child) child.parentNode = null;
+      }
+      this.children = [];
+      this.append(...nodes);
+    },
+    remove() {
+      const parent = this.parentNode;
+      if (!parent) return;
+      const index = parent.children.indexOf(this);
+      if (index >= 0) parent.children.splice(index, 1);
+      this.parentNode = null;
+    },
     setAttribute(key, value) { this.attrs[key] = value; },
     removeAttribute(key) { delete this.attrs[key]; },
     querySelector() { return null; },
@@ -117,6 +134,11 @@ function installChrome(extraTabs = [], {local = {}, session = {}} = {}) {
     postMessage(message) { this.sent.push(message); },
     disconnect() {},
     emit(message) { for (const fn of this.onMessage.listeners) fn(message); },
+    emitDisconnect(error = "") {
+      for (const fn of this.onDisconnect.listeners) fn(error);
+      this.onMessage.listeners = [];
+      this.onDisconnect.listeners = [];
+    },
   };
   const tabs = [
     {id: 2, windowId: 1, index: 1, title: "Active", url: "https://active.example/article", active: true},
@@ -227,6 +249,52 @@ function transcriptEntries(elements) {
     .filter((entry) => entry.kind !== "empty");
 }
 
+function userMessageNodes(elements, text = null) {
+  return elements.get("transcript").children.filter((node) => {
+    const [kind, role] = String(node.className || "").split(" ");
+    if (kind !== "message" || role !== "user") {
+      return false;
+    }
+    return text === null || node.children[1]?.textContent === text;
+  });
+}
+
+function submissionNodes(elements, text = null) {
+  return userMessageNodes(elements, text).filter((node) =>
+    String(node.className || "").includes("local-submission"),
+  );
+}
+
+function panelHarness(query) {
+  const {elements, document} = installDom();
+  const {port, tabs, localState, sessionState} = installChrome([], {local: {viewStartSeq: 0}});
+  const panelURL = new URL(`../extension/panel.js?case=${query}`, import.meta.url).href;
+  return {elements, document, port, tabs, localState, sessionState, panelURL};
+}
+
+async function connectPanel(harness, {latest = 0, capabilities = ["pages", "project-tools"]} = {}) {
+  await import(harness.panelURL);
+  for (let i = 0; i < 3; i += 1) await flush();
+  harness.port.emit({
+    v: 1,
+    type: "hello",
+    protocol_version: 1,
+    capabilities,
+    latest_seq: latest,
+  });
+  for (let i = 0; i < 3; i += 1) await flush();
+  return harness;
+}
+
+async function sendQuestion(harness, text) {
+  const prompt = harness.elements.get("prompt");
+  prompt.value = text;
+  prompt.emit("input");
+  harness.elements.get("send").click();
+  await flush();
+  return harness.port.sent.findLast((message) => message.type === "prompt");
+}
+
 test("page attachment edits are authoritative in save and send", async () => {
   const {elements} = installDom();
   const {port, sessionState} = installChrome();
@@ -278,6 +346,20 @@ test("page attachment edits are authoritative in save and send", async () => {
     v: 1,
     type: "event",
     seq: 1,
+    event: {
+      type: "turn.accepted",
+      turn_id: "turn-1",
+      request_id: firstPrompt.request_id,
+      workspace: "",
+      mode: "page",
+      prompt: firstPrompt.prompt,
+    },
+  });
+  await flush();
+  port.emit({
+    v: 1,
+    type: "event",
+    seq: 2,
     event: {
       type: "turn.completed",
       turn_id: "turn-1",
@@ -817,6 +899,13 @@ test("follow-ups resume until New session, workspace switch, or mode change", as
   };
   const complete = async (sessionID, requestID) => {
     turn += 1;
+    await emit({
+      type: "turn.accepted",
+      turn_id: `turn-${turn}`,
+      request_id: requestID,
+      workspace: "",
+      mode: "page",
+    });
     await emit({type: "turn.started", turn_id: `turn-${turn}`, session_id: sessionID});
     await emit({
       type: "turn.completed",
@@ -1064,4 +1153,586 @@ test("multi-page preview marks a refreshed source stale when its tab moved", asy
   findByAction(elements.get("captured-list"), "remove", 1).click();
   await flush();
   assert.equal(elements.get("captured-list").children.length, 1);
+});
+
+test("failed post keeps the composer and retries the same bubble with a new request id", async () => {
+  const h = panelHarness("012-failed-post");
+  await connectPanel(h);
+  const nativePost = h.port.postMessage.bind(h.port);
+  let failedAttempt = null;
+  h.port.postMessage = (message) => {
+    if (message.type === "prompt") {
+      failedAttempt = message;
+      throw new Error("port closed");
+    }
+    nativePost(message);
+  };
+  const text = "Will this send?";
+  assert.equal(await sendQuestion(h, text), undefined);
+  assert.ok(failedAttempt);
+  assert.equal(h.elements.get("prompt").value, text);
+  const bubble = submissionNodes(h.elements, text)[0];
+  assert.ok(bubble);
+  assert.equal(bubble.dataset.state, "failed");
+  assert.match(bubble.children[2].textContent, /Could not send/);
+  assert.equal(bubble.children[3].hidden, false);
+  assert.equal(findByAction(bubble, "retry").disabled, false);
+  assert.equal(findByAction(bubble, "edit").disabled, false);
+  assert.equal(h.elements.get("stop").hidden, true);
+  assert.equal(h.elements.get("turn-timer").hidden, true);
+
+  h.port.postMessage = nativePost;
+  findByAction(bubble, "retry").click();
+  await flush();
+  const prompts = h.port.sent.filter((message) => message.type === "prompt");
+  assert.equal(prompts.length, 1);
+  assert.notEqual(prompts[0].request_id, failedAttempt.request_id);
+  assert.equal(prompts[0].prompt, text);
+  assert.equal(submissionNodes(h.elements, text).length, 1);
+  assert.equal(submissionNodes(h.elements, text)[0], bubble);
+  assert.equal(bubble.dataset.state, "pending");
+  assert.equal(h.elements.get("prompt").value, text);
+  assert.equal(h.elements.get("stop").hidden, true);
+  assert.equal(h.elements.get("turn-timer").hidden, true);
+  assert.equal(h.elements.get("send").disabled, true);
+  assert.match(h.elements.get("send-note").textContent, /Waiting for Cake to accept/);
+
+  h.port.emit({
+    v: 1,
+    type: "event",
+    seq: 1,
+    event: {
+      type: "turn.accepted",
+      turn_id: "turn-1",
+      request_id: prompts[0].request_id,
+      workspace: "",
+      mode: "page",
+      prompt: text,
+    },
+  });
+  await flush();
+  assert.equal(h.elements.get("prompt").value, "");
+  assert.equal(bubble.className, "message user");
+  assert.equal(bubble.dataset.state, undefined);
+  assert.equal(bubble.children.length, 2);
+  assert.equal(h.elements.get("stop").hidden, false);
+  assert.equal(h.elements.get("turn-timer").hidden, false);
+  h.port.emit({
+    v: 1,
+    type: "event",
+    seq: 2,
+    event: {type: "turn.completed", turn_id: "turn-1", subtype: "success", is_error: false},
+  });
+  await flush();
+});
+
+test("host rejection marks only the matching pending question", async () => {
+  const h = panelHarness("012-rejected");
+  await connectPanel(h);
+  const text = "Rejected question";
+  const sent = await sendQuestion(h, text);
+  assert.ok(sent);
+  h.port.emit({
+    v: 1,
+    type: "event",
+    seq: 1,
+    event: {
+      type: "turn.accepted",
+      turn_id: "turn-other",
+      request_id: "other-connection",
+      workspace: "",
+      mode: "page",
+      prompt: "Other connection question",
+    },
+  });
+  await flush();
+  assert.equal(h.elements.get("stop").hidden, false);
+  assert.equal(h.elements.get("stop").disabled, false);
+  assert.equal(h.elements.get("turn-timer").hidden, false);
+
+  h.port.emit({
+    v: 1,
+    type: "error",
+    request_id: sent.request_id,
+    code: "busy",
+    message: "a turn or session replay is already running",
+  });
+  await flush();
+  const bubble = submissionNodes(h.elements, text)[0];
+  assert.ok(bubble);
+  assert.equal(bubble.dataset.state, "rejected");
+  assert.match(bubble.children[2].textContent, /Rejected: a turn or session replay/);
+  assert.equal(findByAction(bubble, "retry").disabled, true);
+  assert.match(findByAction(bubble, "retry").title, /Cake is running/);
+  assert.equal(h.elements.get("prompt").value, text);
+  assert.equal(h.elements.get("stop").hidden, false, "another connection's Stop stays visible");
+  assert.equal(h.elements.get("stop").disabled, false);
+  assert.equal(h.elements.get("turn-timer").hidden, false);
+  assert.equal(h.elements.get("send").disabled, true);
+  assert.match(h.elements.get("send-note").textContent, /running/);
+  assert.equal(userMessageNodes(h.elements, "Other connection question").length, 1);
+  h.port.emit({
+    v: 1,
+    type: "event",
+    seq: 2,
+    event: {type: "turn.completed", turn_id: "turn-other", subtype: "success", is_error: false},
+  });
+  await flush();
+});
+
+test("acceptance clears an unchanged composer but preserves a newer draft and rejects duplicates", async () => {
+  const h = panelHarness("012-composer");
+  await connectPanel(h);
+  const first = await sendQuestion(h, "First question");
+  assert.ok(first);
+  assert.equal(h.elements.get("send").disabled, true);
+  assert.match(h.elements.get("send-note").textContent, /Waiting for Cake/);
+  h.elements.get("send").click();
+  await flush();
+  assert.equal(h.port.sent.filter((message) => message.type === "prompt").length, 1);
+  assert.equal(submissionNodes(h.elements, "First question").length, 1);
+
+  h.port.emit({
+    v: 1,
+    type: "event",
+    seq: 1,
+    event: {
+      type: "turn.accepted",
+      turn_id: "turn-1",
+      request_id: first.request_id,
+      workspace: "",
+      mode: "page",
+      prompt: "First question",
+    },
+  });
+  await flush();
+  assert.equal(h.elements.get("prompt").value, "");
+  assert.equal(userMessageNodes(h.elements, "First question").length, 1);
+  assert.equal(submissionNodes(h.elements, "First question").length, 0);
+  h.port.emit({
+    v: 1,
+    type: "event",
+    seq: 2,
+    event: {type: "turn.completed", turn_id: "turn-1", subtype: "success", is_error: false},
+  });
+  await flush();
+
+  const second = await sendQuestion(h, "Second question");
+  assert.ok(second);
+  const prompt = h.elements.get("prompt");
+  prompt.value = "Newer draft";
+  prompt.emit("input");
+  h.port.emit({
+    v: 1,
+    type: "event",
+    seq: 3,
+    event: {
+      type: "turn.accepted",
+      turn_id: "turn-2",
+      request_id: second.request_id,
+      workspace: "",
+      mode: "page",
+      prompt: "Second question",
+    },
+  });
+  await flush();
+  assert.equal(h.elements.get("prompt").value, "Newer draft");
+  assert.equal(userMessageNodes(h.elements, "Second question").length, 1);
+  assert.equal(submissionNodes(h.elements, "Second question").length, 0);
+  h.port.emit({
+    v: 1,
+    type: "event",
+    seq: 4,
+    event: {type: "turn.completed", turn_id: "turn-2", subtype: "success", is_error: false},
+  });
+  await flush();
+});
+
+test("disconnect marks pending unconfirmed and replay acceptance promotes it once", async () => {
+  const h = panelHarness("012-reconnect-accepted");
+  await connectPanel(h);
+  const text = "Did Cake get this?";
+  const sent = await sendQuestion(h, text);
+  assert.ok(sent);
+  const bubble = submissionNodes(h.elements, text)[0];
+  assert.ok(bubble);
+
+  h.port.emitDisconnect("host stopped");
+  await flush();
+  assert.equal(bubble.dataset.state, "unconfirmed");
+  assert.match(bubble.children[2].textContent, /Disconnected before Cake accepted/);
+  assert.equal(findByAction(bubble, "retry").disabled, true);
+  assert.equal(h.elements.get("prompt").value, text);
+  assert.equal(h.elements.get("stop").hidden, true);
+  assert.equal(h.elements.get("turn-timer").hidden, true);
+
+  h.elements.get("menu-reconnect").click();
+  await flush();
+  h.port.emit({
+    v: 1,
+    type: "hello",
+    protocol_version: 1,
+    capabilities: ["pages", "project-tools"],
+    latest_seq: 1,
+  });
+  await flush();
+  h.port.emit({
+    v: 1,
+    type: "event",
+    seq: 1,
+    event: {
+      type: "turn.accepted",
+      turn_id: "turn-1",
+      request_id: sent.request_id,
+      workspace: "",
+      mode: "page",
+      prompt: text,
+    },
+  });
+  await flush();
+  assert.equal(h.port.sent.filter((message) => message.type === "prompt").length, 1);
+  assert.equal(userMessageNodes(h.elements, text).length, 1);
+  assert.equal(submissionNodes(h.elements, text).length, 0);
+  assert.equal(bubble.className, "message user");
+  assert.equal(bubble.children.length, 2);
+  assert.equal(h.elements.get("prompt").value, "");
+  assert.equal(h.elements.get("stop").hidden, false);
+  assert.equal(h.elements.get("turn-timer").hidden, false);
+  h.port.emit({
+    v: 1,
+    type: "event",
+    seq: 2,
+    event: {type: "turn.completed", turn_id: "turn-1", subtype: "success", is_error: false},
+  });
+  await flush();
+});
+
+test("reconnect without a matching acceptance allows explicit retry", async () => {
+  const h = panelHarness("012-reconnect-no-event");
+  await connectPanel(h);
+  const text = "Maybe lost question";
+  const sent = await sendQuestion(h, text);
+  assert.ok(sent);
+  const bubble = submissionNodes(h.elements, text)[0];
+  assert.ok(bubble);
+  h.port.emitDisconnect("host stopped");
+  await flush();
+  h.elements.get("menu-reconnect").click();
+  await flush();
+  h.port.emit({
+    v: 1,
+    type: "hello",
+    protocol_version: 1,
+    capabilities: ["pages", "project-tools"],
+    latest_seq: 2,
+  });
+  await flush();
+  h.port.emit({v: 1, type: "state", as_of_seq: 2, operation: {kind: "idle"}});
+  await flush();
+  assert.equal(bubble.dataset.state, "failed");
+  assert.match(bubble.children[2].textContent, /did not accept/);
+  assert.equal(findByAction(bubble, "retry").disabled, false);
+  assert.equal(h.elements.get("prompt").value, text);
+  assert.equal(h.elements.get("stop").hidden, true);
+  assert.equal(h.elements.get("turn-timer").hidden, true);
+  assert.equal(h.port.sent.filter((message) => message.type === "prompt").length, 1);
+
+  findByAction(bubble, "retry").click();
+  await flush();
+  const prompts = h.port.sent.filter((message) => message.type === "prompt");
+  assert.equal(prompts.length, 2);
+  assert.notEqual(prompts[1].request_id, sent.request_id);
+  assert.equal(prompts[1].prompt, text);
+  assert.equal(submissionNodes(h.elements, text).length, 1);
+  assert.equal(submissionNodes(h.elements, text)[0], bubble);
+  assert.equal(bubble.dataset.state, "pending");
+  h.port.emit({
+    v: 1,
+    type: "event",
+    seq: 3,
+    event: {
+      type: "turn.accepted",
+      turn_id: "turn-2",
+      request_id: prompts[1].request_id,
+      workspace: "",
+      mode: "page",
+      prompt: text,
+    },
+  });
+  await flush();
+  assert.equal(bubble.className, "message user");
+  assert.equal(h.elements.get("prompt").value, "");
+  h.port.emit({
+    v: 1,
+    type: "event",
+    seq: 4,
+    event: {type: "turn.completed", turn_id: "turn-2", subtype: "success", is_error: false},
+  });
+  await flush();
+});
+
+test("reset-dropped evidence stays unconfirmed until dismissed without auto-resend", async () => {
+  const h = panelHarness("012-reset-evidence");
+  await connectPanel(h);
+  const text = "Question across reset";
+  const sent = await sendQuestion(h, text);
+  assert.ok(sent);
+  h.port.emitDisconnect("host stopped");
+  await flush();
+  h.elements.get("menu-reconnect").click();
+  await flush();
+  h.port.emit({
+    v: 1,
+    type: "hello",
+    protocol_version: 1,
+    capabilities: ["pages", "project-tools"],
+    latest_seq: 5,
+  });
+  await flush();
+  h.port.emit({
+    v: 1,
+    type: "reset",
+    oldest_seq: 3,
+    latest_seq: 5,
+    reason: "history_expired",
+  });
+  await flush();
+  h.port.emit({v: 1, type: "state", as_of_seq: 5, operation: {kind: "idle"}});
+  await flush();
+  const bubble = submissionNodes(h.elements, text)[0];
+  assert.ok(bubble, "unconfirmed bubble is re-rendered after reset replay");
+  assert.equal(bubble.dataset.state, "unconfirmed");
+  assert.match(bubble.children[2].textContent, /reset its event history/);
+  assert.equal(findByAction(bubble, "retry").disabled, true);
+  assert.equal(findByAction(bubble, "dismiss").hidden, false);
+  assert.equal(bubble.children[3].hidden, false);
+  assert.equal(h.elements.get("prompt").value, text);
+  assert.equal(h.elements.get("stop").hidden, true);
+  assert.equal(h.elements.get("turn-timer").hidden, true);
+  assert.equal(h.port.sent.filter((message) => message.type === "prompt").length, 1);
+
+  findByAction(bubble, "dismiss").click();
+  await flush();
+  assert.equal(submissionNodes(h.elements, text).length, 0);
+  assert.equal(h.port.sent.filter((message) => message.type === "prompt").length, 1);
+  assert.equal(h.elements.get("send").disabled, false);
+  assert.equal(h.elements.get("send-note").hidden, true);
+});
+
+test("edit restores an in-memory prompt and attachment snapshot without overwriting newer drafts", async () => {
+  const h = panelHarness("012-edit-snapshot");
+  await connectPanel(h);
+  h.elements.get("attach").click();
+  for (let i = 0; i < 3; i += 1) await flush();
+  assert.equal(h.elements.get("page-dialog").open, true);
+  h.elements.get("page-save").click();
+  for (let i = 0; i < 3; i += 1) await flush();
+  assert.equal(h.elements.get("attachment-chip").hidden, false);
+
+  const text = "Question with page";
+  const sent = await sendQuestion(h, text);
+  assert.ok(sent?.page);
+  h.port.emit({
+    v: 1,
+    type: "error",
+    request_id: sent.request_id,
+    code: "busy",
+    message: "a turn or session replay is already running",
+  });
+  await flush();
+  const bubble = submissionNodes(h.elements, text)[0];
+  assert.ok(bubble);
+  assert.equal(bubble.dataset.state, "rejected");
+  assert.equal(h.elements.get("prompt").value, text);
+
+  const prompt = h.elements.get("prompt");
+  prompt.value = "";
+  prompt.emit("input");
+  h.elements.get("detach").click();
+  for (let i = 0; i < 3; i += 1) await flush();
+  assert.equal(h.elements.get("attachment-chip").hidden, true);
+  assert.equal(h.sessionState[ATTACHMENT_DRAFT_KEY], undefined);
+  assert.equal(findByAction(bubble, "edit").disabled, false);
+
+  findByAction(bubble, "edit").click();
+  await flush();
+  assert.equal(h.elements.get("prompt").value, text);
+  assert.equal(h.elements.get("attachment-chip").hidden, false);
+  assert.equal(h.elements.get("attachment-title").textContent, "Active");
+  assert.equal(h.sessionState[ATTACHMENT_DRAFT_KEY], undefined, "snapshot restoration stays in memory");
+
+  h.elements.get("detach").click();
+  for (let i = 0; i < 3; i += 1) await flush();
+  prompt.value = "Newer draft";
+  prompt.emit("input");
+  await flush();
+  assert.equal(findByAction(bubble, "edit").disabled, true);
+  assert.match(findByAction(bubble, "edit").title, /newer draft/);
+  findByAction(bubble, "edit").click();
+  await flush();
+  assert.equal(h.elements.get("prompt").value, "Newer draft");
+  assert.equal(bubble.children[1].textContent, text);
+
+  findByAction(bubble, "retry").click();
+  await flush();
+  const prompts = h.port.sent.filter((message) => message.type === "prompt");
+  assert.equal(prompts.length, 2);
+  assert.equal(prompts[1].prompt, text);
+  assert.deepEqual(prompts[1].page, {
+    url: "https://active.example/article",
+    title: "Active",
+    text: "Page 2 body",
+    selection: "selected secret",
+  });
+  assert.equal(bubble.dataset.state, "pending");
+  assert.equal(h.elements.get("prompt").value, "Newer draft");
+  h.port.emit({
+    v: 1,
+    type: "event",
+    seq: 1,
+    event: {
+      type: "turn.accepted",
+      turn_id: "turn-1",
+      request_id: prompts[1].request_id,
+      workspace: "",
+      mode: "page",
+      prompt: text,
+    },
+  });
+  await flush();
+  assert.equal(bubble.className, "message user");
+  assert.equal(h.elements.get("prompt").value, "Newer draft");
+  h.port.emit({
+    v: 1,
+    type: "event",
+    seq: 2,
+    event: {type: "turn.completed", turn_id: "turn-1", subtype: "success", is_error: false},
+  });
+  await flush();
+});
+
+test("reset replay with a matching acceptance promotes the cleared bubble once", async () => {
+  const h = panelHarness("012-reset-replay-accepted");
+  await connectPanel(h);
+  const text = "Accepted during reset replay";
+  const sent = await sendQuestion(h, text);
+  assert.ok(sent);
+  const bubble = submissionNodes(h.elements, text)[0];
+  assert.ok(bubble);
+  h.port.emitDisconnect("host stopped");
+  await flush();
+  h.elements.get("menu-reconnect").click();
+  await flush();
+  h.port.emit({
+    v: 1,
+    type: "hello",
+    protocol_version: 1,
+    capabilities: ["pages", "project-tools"],
+    latest_seq: 3,
+  });
+  await flush();
+  h.port.emit({v: 1, type: "reset", oldest_seq: 2, latest_seq: 3, reason: "history_expired"});
+  await flush();
+  h.port.emit({
+    v: 1,
+    type: "event",
+    seq: 2,
+    event: {
+      type: "turn.accepted",
+      turn_id: "turn-1",
+      request_id: sent.request_id,
+      workspace: "",
+      mode: "page",
+      prompt: text,
+    },
+  });
+  await flush();
+  assert.equal(h.port.sent.filter((message) => message.type === "prompt").length, 1);
+  assert.equal(userMessageNodes(h.elements, text).length, 1);
+  assert.equal(userMessageNodes(h.elements, text)[0], bubble);
+  assert.equal(submissionNodes(h.elements, text).length, 0);
+  assert.equal(bubble.className, "message user");
+  assert.equal(h.elements.get("prompt").value, "");
+  assert.equal(h.elements.get("stop").hidden, false);
+  assert.equal(h.elements.get("turn-timer").hidden, false);
+  h.port.emit({
+    v: 1,
+    type: "event",
+    seq: 3,
+    event: {type: "turn.completed", turn_id: "turn-1", subtype: "success", is_error: false},
+  });
+  await flush();
+});
+
+test("post-acceptance turn failures remain normal sent turns", async () => {
+  const h = panelHarness("012-post-acceptance-failures");
+  await connectPanel(h);
+  const first = await sendQuestion(h, "First accepted");
+  assert.ok(first);
+  h.port.emit({
+    v: 1,
+    type: "event",
+    seq: 1,
+    event: {
+      type: "turn.accepted",
+      turn_id: "turn-1",
+      request_id: first.request_id,
+      workspace: "",
+      mode: "page",
+      prompt: "First accepted",
+    },
+  });
+  await flush();
+  h.port.emit({
+    v: 1,
+    type: "event",
+    seq: 2,
+    event: {type: "turn.failed", turn_id: "turn-1", error: "Cake failed."},
+  });
+  await flush();
+  let bubble = userMessageNodes(h.elements, "First accepted")[0];
+  assert.equal(bubble.className, "message user");
+  assert.equal(bubble.dataset.state, undefined);
+  assert.equal(bubble.children.length, 2);
+  assert.equal(findByAction(bubble, "retry"), null);
+  assert.equal(h.elements.get("prompt").value, "");
+  assert.equal(h.elements.get("stop").hidden, true);
+
+  const second = await sendQuestion(h, "Second accepted");
+  assert.ok(second);
+  h.port.emit({
+    v: 1,
+    type: "event",
+    seq: 3,
+    event: {
+      type: "turn.accepted",
+      turn_id: "turn-2",
+      request_id: second.request_id,
+      workspace: "",
+      mode: "page",
+      prompt: "Second accepted",
+    },
+  });
+  await flush();
+  h.port.emit({
+    v: 1,
+    type: "event",
+    seq: 4,
+    event: {
+      type: "turn.completed",
+      turn_id: "turn-2",
+      subtype: "error",
+      is_error: true,
+      error: "provider failed",
+    },
+  });
+  await flush();
+  bubble = userMessageNodes(h.elements, "Second accepted")[0];
+  assert.equal(bubble.className, "message user");
+  assert.equal(bubble.dataset.state, undefined);
+  assert.equal(bubble.children.length, 2);
+  assert.equal(findByAction(bubble, "retry"), null);
+  assert.equal(h.elements.get("prompt").value, "");
+  assert.equal(h.elements.get("stop").hidden, true);
+  assert.equal(h.elements.get("turn-timer").hidden, true);
 });
