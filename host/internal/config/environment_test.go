@@ -3,6 +3,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -161,6 +162,80 @@ func TestPrivateEnvironmentRejectsUnsafeFiles(t *testing.T) {
 			_, _, err := LoadEnvironment(root)
 			if err == nil || !strings.Contains(err.Error(), test.want) {
 				t.Fatalf("LoadEnvironment error = %v, want %q", err, test.want)
+			}
+		})
+	}
+}
+
+func TestPrivateEnvironmentErrorsNeverIncludeValues(t *testing.T) {
+	const secret = "config-secret-value-do-not-print"
+	tests := []struct {
+		name       string
+		content    string
+		want       string
+		wantDetail []string
+	}{
+		{
+			name:       "missing equals",
+			content:    "GOOD=" + secret + "\nBROKEN\n",
+			want:       "expected NAME=VALUE",
+			wantDetail: []string{":2:"},
+		},
+		{
+			name:       "invalid name",
+			content:    "1BAD=" + secret + "\n",
+			want:       "invalid environment variable name",
+			wantDetail: []string{":1:"},
+		},
+		{
+			name:       "duplicate",
+			content:    "KEY=" + secret + "\nKEY=" + secret + "-two\n",
+			want:       "duplicate environment variable KEY",
+			wantDetail: []string{"KEY"},
+		},
+		{
+			name:       "empty value",
+			content:    "EMPTY=\nSECRET=" + secret + "\n",
+			want:       "EMPTY has an empty value",
+			wantDetail: []string{"EMPTY"},
+		},
+		{
+			name:       "oversized value",
+			content:    "BIG=" + strings.Repeat(secret, maxEnvironmentValue/len(secret)+2) + "\n",
+			want:       "value exceeds",
+			wantDetail: []string{"BIG"},
+		},
+		{
+			name:       "NUL byte",
+			content:    "NUL=" + secret + "\x00tail\n",
+			want:       "value contains a NUL byte",
+			wantDetail: []string{"NUL"},
+		},
+		{
+			name:       "oversized file",
+			content:    "KEY=" + strings.Repeat("x", maxEnvironmentFileSize+1) + "\n",
+			want:       "exceeds",
+			wantDetail: []string{fmt.Sprint(maxEnvironmentFileSize)},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "state")
+			if err := os.MkdirAll(root, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			writeEnvironmentFile(t, root, test.content, 0o600)
+			_, _, err := LoadEnvironment(root)
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("LoadEnvironment error = %v, want %q", err, test.want)
+			}
+			for _, detail := range test.wantDetail {
+				if !strings.Contains(err.Error(), detail) {
+					t.Fatalf("LoadEnvironment error = %v, want host detail %q", err, detail)
+				}
+			}
+			if strings.Contains(err.Error(), secret) {
+				t.Fatalf("LoadEnvironment error leaked the secret value: %v", err)
 			}
 		})
 	}

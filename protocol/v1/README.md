@@ -212,17 +212,22 @@ trimmed or removed) and `sequence_ahead` (the extension held a sequence from a
 history the host no longer has).
 
 ```json
-{"v":1,"type":"error","request_id":"req-1","code":"busy","message":"a turn is already running"}
+{"v":1,"type":"error","request_id":"req-1","code":"busy","message":"a turn or session replay is already running"}
 ```
 
 Errors are not turn events and do not consume a sequence. Codes currently
 include `invalid_json`, `invalid_message`, `hello_required`, `already_attached`,
 `busy`, `no_active_turn`, `turn_mismatch`, `request_mismatch`,
 `workspace_not_allowed`, `workspaces_unavailable`, `sessions_unavailable`,
-`session_not_found`, and `environment_unavailable`. A prompt is rejected with
-`environment_unavailable` before `turn.accepted` when the private environment
-file is malformed, unreadable, or not owner-only; no Cake process starts.
-`sessions_unavailable` means Cake could not list sessions for the workspace; `session_not_found` means the requested id was not in that list.
+`session_not_found`, and `environment_unavailable`. Every error message is a
+fixed string per code; the host never interpolates parser errors, paths, file
+modes, line numbers, child stderr, variable names, or values. Raw diagnostics
+stay in the host log and `cake-chrome-host doctor`; the panel supplies the
+actionable Settings/doctor affordances. A prompt, sessions request, or replay
+request receives the same fixed `environment_unavailable` message when the
+private environment file is malformed, unreadable, or not owner-only; no Cake
+process starts. `sessions_unavailable` means Cake could not list sessions for
+the workspace; `session_not_found` means the requested id was not in that list.
 
 ## Events
 
@@ -236,14 +241,25 @@ file is malformed, unreadable, or not owner-only; no Cake process starts.
 | `tool.call` | `turn_id`, `call_id`, `name` | Cake requested a tool. `arguments` is the raw JSON string. |
 | `tool.output` | `turn_id`, `call_id` | Tool result, capped at 64,000 characters. |
 | `usage` | `turn_id`, `total_tokens` | Main-agent attempt usage; context fields are optional. |
-| `turn.completed` | `turn_id`, `subtype` | Terminal Cake outcome. `is_error`, `result`, `error`, `resume_command`, counts, denials, and the session id may be present. |
-| `turn.failed` | `turn_id`, `error` | The host could not run Cake or Cake exited without a terminal record. |
+| `turn.completed` | `turn_id`, `subtype` | Terminal Cake outcome. `is_error`, `result`, `error`, `resume_command`, counts, denials, and the session id may be present. `is_error` failures carry a fixed safe `error`; `stopped by user` is preserved for interrupts. |
+| `turn.failed` | `turn_id`, `error` | The host could not run Cake or Cake exited without a terminal record; `error` is a fixed safe message. |
 | `session.replay.started` | `session_id`, `workspace`, `mode` | A session picker load began. The extension clears the transcript; `resume_command` may be present. |
 | `session.message` | `session_id`, `role` | One stored user or assistant message. `text` is bounded; raw prompt context and reasoning are omitted. |
 | `session.tool_call` | `session_id`, `call_id`, `name` | One stored tool call. `arguments` is the raw bounded JSON text. |
 | `session.tool_output` | `session_id`, `call_id` | One stored tool result, bounded like live tool output. |
 | `session.replay.completed` | `session_id` | The stored transcript finished loading. `resume_command` may be present. |
-| `session.replay.failed` | `session_id`, `error` | Cake replay failed or the host restarted mid-hydration. |
+| `session.replay.failed` | `session_id`, `error` | Cake replay failed or the host restarted mid-hydration; `error` is a fixed safe message. |
+
+All event error fields use only fixed, bounded safe messages. Missing-credential
+failures are detected host-side from Cake's missing-credential text
+(`Environment variable 'NAME' is not set`) and point to `cake-chrome-host doctor`
+for the exact `env set` command without naming the variable. Start,
+stream/exit, `task_complete` `is_error`, and replay failures never forward
+stderr, `replay_error` text, or parser errors;
+`stopped by user` remains the literal for interrupted turns. The host log keeps
+the raw detail. On load, legacy `history.jsonl` error fields are normalized
+through the same allowlist; unrecognized detail is logged host-side and replaced
+with a generic safe message before replay and the next rewrite.
 
 `task_complete.usage` remains the aggregate. `usage` events are per-attempt and
 exist only to show context pressure. Session replay events are sequenced and

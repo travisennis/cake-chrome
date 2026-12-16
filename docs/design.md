@@ -401,6 +401,17 @@ only; the completed `message` remains authoritative. `task_complete` is the
 terminal event, and its `subtype` distinguishes success, interruption, and
 errors.
 
+Host-to-extension errors are a sanitized surface. Every `error` message uses a
+fixed message per code, and every event error field uses only fixed allowlisted
+safe messages. Missing-credential detection matches Cake's
+`Environment variable 'NAME' is not set` text host-side and points to
+`cake-chrome-host doctor` for the exact `env set` command without naming the
+variable. Raw stderr, parser errors, replay errors, paths, modes, line numbers,
+and variable names stay in `<state>/host.log` (`0600`) and `doctor`. Interrupted
+turns keep the safe literal `stopped by user`. On history load, unrecognized
+legacy error fields are logged host-side and replaced with a generic safe
+failure before replay and the next rewrite.
+
 ## Cake invocation
 
 The host resolves `cake` from `CAKE_BIN`, then common install locations, then
@@ -415,9 +426,11 @@ the launchd environment, not shell exports, so provider variables named in
 before every turn and overlays it on the inherited environment; a file value
 overrides the same inherited name. This is the reliable desktop path. The file
 is `<state>/env`, owner-only, one `NAME=VALUE` per line, and never exposed to
-the extension. A malformed, unreadable, or non-`0600` file rejects the prompt
-with `environment_unavailable` before `turn.accepted`, so Cake never starts with
-a partial credential set. `CAKE_BIN` selects Cake itself. Every Cake child strips
+the extension. A malformed, unreadable, or non-`0600` file rejects the prompt,
+sessions request, or replay with the fixed `environment_unavailable` message
+before `turn.accepted`, so Cake never starts with a partial credential set. The
+parser detail (path, line, mode, or variable name, never values) stays in the
+host log and `doctor`. `CAKE_BIN` selects Cake itself. Every Cake child strips
 inherited `CAKE_CHROME_APPROVAL_*` variables so the retired bridge cannot
 re-activate.
 
@@ -449,7 +462,8 @@ The daemon starts one turn at a time and rejects a second prompt with `busy`.
 Stop sends SIGINT to the Cake process group so child tools also stop. After five
 seconds the daemon sends SIGKILL. Cake's own interrupt path should emit a
 `task_complete` with subtype `interrupted`; if it cannot, the host emits
-`turn.completed` with the same subtype or `turn.failed` with the stderr tail.
+`turn.completed` with the same subtype or `turn.failed` with a fixed safe error
+while the stderr tail stays in the host log.
 
 The host persists normal Cake sessions because it does not pass `--no-session`.
 The completion event carries the session id and a shell-safe `resume_command`
@@ -517,23 +531,25 @@ to `http`, `https`, and `mailto`; unsafe schemes are rendered as plain text.
 | Failure | Behavior |
 | --- | --- |
 | Native manifest missing | The panel replaces the error with a setup card: install/doctor steps, **Open Settings**, copyable setup commands, and **Retry**; no daemon starts. |
-| Workspace not allowlisted | The daemon rejects the prompt with `workspace_not_allowed`; no Cake process starts. The panel shows a short message with **Open Settings** → Workspaces, a copyable `cake-chrome-host workspace list`, and collapsed detail. |
-| Allowlist unreadable | Project prompts fail with `workspaces_unavailable`; page mode still works. The panel shows **Open Settings** → Workspaces and the same copyable list command. |
+| Workspace not allowlisted | The daemon rejects the prompt with `workspace_not_allowed` and a fixed safe message; no Cake process starts. The requested path stays in the host log. The panel shows **Open Settings** → Workspaces, a copyable `cake-chrome-host workspace list`, and collapsed safe detail. |
+| Allowlist unreadable | Project prompts fail with `workspaces_unavailable` and a fixed safe message; page mode still works. Raw allowlist detail stays in the host log and `doctor`; the panel shows **Open Settings** → Workspaces and the same copyable list command. |
 | Old host lacks `project-tools` | The panel shows **Project unavailable · update host**, disables project sends, and keeps page mode usable. Update the host and run `cake-chrome-host install`. |
-| Private env file unsafe | Prompts fail with `environment_unavailable`; no Cake process starts. The panel shows **Open Settings** → Environment and a copyable `cake-chrome-host doctor`; Settings reports the file as unsafe with the doctor remediation. |
-| Provider credential missing | Cake exits with its environment-variable error. The panel appends the `printf ... | cake-chrome-host env set NAME` command; the next prompt uses the file without a daemon restart. Settings → Environment reports the credential as missing without a name. |
-| Diagnostics busy | The daemon rejects a probe with `busy` while a turn or replay is active; Settings shows a stop-and-retry message and leaves prompt handling unchanged. |
+| Private env file unsafe | Prompts, sessions, and replay fail with the same fixed `environment_unavailable` message; no Cake process starts. The parser detail (path, line, mode, variable name) stays in the host log and `doctor`, never values. The panel shows **Open Settings** → Environment and a copyable `cake-chrome-host doctor`; Settings reports the file as unsafe with the doctor remediation. |
+| Provider credential missing | Missing-credential detection runs host-side from Cake's `Environment variable 'NAME' is not set` pattern. The fixed safe error points to `cake-chrome-host doctor` for the exact `env set` command without the variable name; `host.log` and `doctor` keep the full error and command. The next prompt uses the file without a daemon restart. Settings → Environment reports the credential as missing without a name. |
+| Invalid client message | The daemon returns fixed `invalid_json` or `invalid_message` text; parser and validation detail stays in the host log. |
+| Diagnostics busy | The daemon rejects a probe with fixed `busy` while a turn or replay is active; Settings shows a stop-and-retry message and leaves prompt handling unchanged. |
 | Diagnostics Cake missing | Settings → Environment reports Cake as unavailable and leaves prompts available so a page question still produces Cake's own startup error. |
-| Cake missing | `cake.Start` fails; `turn.failed` names `CAKE_BIN` and PATH. |
-| Cake exits before `task_start` | `turn.failed` includes the bounded stderr tail. |
-| Provider failure after `task_start` | Cake's `task_complete` carries the error subtype; the panel shows it. |
+| Cake missing | `cake.Start` fails; `turn.failed` has a fixed safe error while the path and `CAKE_BIN` detail stay in the host log and `doctor`. |
+| Cake exits before `task_start` | `turn.failed` has a fixed safe error; the bounded stderr tail stays in the host log. |
+| Provider failure after `task_start` | Cake's `task_complete` `is_error` failure becomes a fixed safe `turn.completed` error; raw error detail stays in the host log and the subtype remains in the event. |
+| Legacy history has raw error detail | On load the daemon logs the unrecognized detail host-side and replaces it with a generic safe failure before replay and the next rewrite. |
 | Panel closes mid-turn | The daemon and Cake continue; a new panel replays from its saved sequence, including the typed question from `turn.accepted.prompt`, and reconciles Stop/Send and current ids from the `state` snapshot without clearing the replayed transcript. |
 | Daemon dies | The shim disconnects; the panel reconnects and auto-starts a new daemon, which loads the persisted history and replays by sequence. An unfinished turn is closed with `turn.failed` and the reconnect snapshot is idle. |
 | History missing or trimmed | The daemon sends `reset`; the panel clears the transcript and continues from the retained range. |
 | History file unsafe or unreadable | The daemon fails to start and names `history.jsonl`; fix or remove the file. A corrupt or partial suffix is discarded instead. |
-| Session list unavailable | The panel shows a short `sessions_unavailable` message with **Retry**, a copyable `cake-chrome-host doctor`, and collapsed detail; page and project prompts still work. |
-| Session not in workspace | The daemon rejects the replay with `session_not_found`; no Cake child starts. The panel offers **Retry** for the History drawer and keeps the daemon detail collapsed. |
-| Cake replay fails | The panel receives `session.replay.failed` and keeps the partial transcript; the error offers **Retry** for History and the next prompt still works. |
+| Session list unavailable | The panel shows the fixed `sessions_unavailable` message with **Retry**, a copyable `cake-chrome-host doctor`, and collapsed safe detail; raw child stderr stays in the host log and page and project prompts still work. |
+| Session not in workspace | The daemon rejects the replay with `session_not_found` and fixed safe text; no Cake child starts. The panel offers **Retry** for the History drawer and keeps the detail collapsed. |
+| Cake replay fails | The panel receives `session.replay.failed` with a fixed safe error and keeps the partial transcript; raw `replay_error`/stderr stays in the host log, the error offers **Retry** for History, and the next prompt still works. |
 | Daemon dies mid-replay | The new daemon appends `session.replay.failed` for the unclosed hydration, so the panel can leave the loading state. |
 | Slow client | Its bounded outbound queue closes; it reconnects and replays by sequence. |
 

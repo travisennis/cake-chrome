@@ -113,6 +113,8 @@ func readHistory(path string) ([]protocol.ServerMessage, uint64, error) {
 			log.Printf("history: ignored non-contiguous sequence %d after %d", message.Seq, latest)
 			break
 		}
+		event := normalizeHistoryEvent(*message.Event)
+		message.Event = &event
 		history = append(history, message)
 		latest = message.Seq
 	}
@@ -266,7 +268,7 @@ func interruptedOperation(history []protocol.ServerMessage) *protocol.Event {
 				return &protocol.Event{
 					Type:   "turn.failed",
 					TurnID: event.TurnID,
-					Error:  "the host restarted before the turn completed",
+					Error:  eventErrorHostRestartedTurn,
 				}
 			}
 		case "session.replay.started":
@@ -277,7 +279,7 @@ func interruptedOperation(history []protocol.ServerMessage) *protocol.Event {
 				return &protocol.Event{
 					Type:      "session.replay.failed",
 					SessionID: event.SessionID,
-					Error:     "the host restarted before the session finished loading",
+					Error:     eventErrorHostRestartedReplay,
 				}
 			}
 		case "turn.completed", "turn.failed", "session.replay.completed", "session.replay.failed":
@@ -292,14 +294,14 @@ func interruptedTail(last *protocol.Event) *protocol.Event {
 		return &protocol.Event{
 			Type:      "session.replay.failed",
 			SessionID: last.SessionID,
-			Error:     "the host restarted before the session finished loading",
+			Error:     eventErrorHostRestartedReplay,
 		}
 	}
 	if last.TurnID != "" {
 		return &protocol.Event{
 			Type:   "turn.failed",
 			TurnID: last.TurnID,
-			Error:  "the host restarted before the turn completed",
+			Error:  eventErrorHostRestartedTurn,
 		}
 	}
 	return nil

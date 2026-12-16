@@ -255,6 +255,10 @@ func TestDoctorReportsCakeEnvironment(t *testing.T) {
 				if credentialCheck.Status != test.credentialStatus || !strings.Contains(credentialCheck.Detail, test.credentialDetail) {
 					t.Fatalf("credential check = %+v, want status %q and detail %q", credentialCheck, test.credentialStatus, test.credentialDetail)
 				}
+				if (test.name == "configured with credential" || test.name == "missing credential") &&
+					!strings.Contains(credentialCheck.Detail, "cake-chrome-host env set FAKE_API_KEY") {
+					t.Fatalf("credential check lacks the exact host command: %+v", credentialCheck)
+				}
 			}
 
 			raw, err := json.Marshal(report)
@@ -428,5 +432,28 @@ func TestDoctorReportsPrivateEnvironment(t *testing.T) {
 	envCheck = checkNamed(t, report, "env-file")
 	if envCheck.Status != "fail" || !strings.Contains(envCheck.Detail, "expected 0600") {
 		t.Fatalf("wide env-file check = %+v", envCheck)
+	}
+
+	malformed := "SYNTHETIC_ENV_NAME_010=\nOTHER=" + fileSecret + "\n"
+	if err := os.WriteFile(config.EnvironmentPath(root), []byte(malformed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(config.EnvironmentPath(root), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	report, failed = doctor("")
+	if !failed {
+		t.Fatal("doctor accepted a malformed private environment")
+	}
+	envCheck = checkNamed(t, report, "env-file")
+	if envCheck.Status != "fail" || !strings.Contains(envCheck.Detail, "SYNTHETIC_ENV_NAME_010") || !strings.Contains(envCheck.Detail, "empty value") {
+		t.Fatalf("malformed env-file check = %+v", envCheck)
+	}
+	raw, err = json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), fileSecret) {
+		t.Fatalf("doctor report leaked a malformed-file value: %s", raw)
 	}
 }

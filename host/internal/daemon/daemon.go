@@ -17,7 +17,6 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -239,16 +238,16 @@ func (d *Daemon) handle(conn net.Conn) {
 		}
 		var message protocol.ClientMessage
 		if err := json.Unmarshal(line, &message); err != nil {
-			client.enqueue(protocol.ErrorMessage("", "invalid_json", err.Error()))
+			d.reject(client, "", "invalid_json", err.Error())
 			continue
 		}
 		if err := message.Validate(); err != nil {
-			client.enqueue(protocol.ErrorMessage(message.RequestID, "invalid_message", err.Error()))
+			d.reject(client, message.RequestID, "invalid_message", err.Error())
 			continue
 		}
 		if !hello {
 			if message.Type != "hello" {
-				client.enqueue(protocol.ErrorMessage(message.RequestID, "hello_required", "send hello before any other message"))
+				d.reject(client, message.RequestID, "hello_required", "")
 				return
 			}
 			var lastSeq uint64
@@ -263,7 +262,7 @@ func (d *Daemon) handle(conn net.Conn) {
 		}
 		switch message.Type {
 		case "hello":
-			client.enqueue(protocol.ErrorMessage("", "already_attached", "this connection already sent hello"))
+			d.reject(client, "", "already_attached", "")
 		case "ping":
 			client.enqueue(protocol.Pong(message.RequestID))
 		case "workspaces":
@@ -288,14 +287,14 @@ func (d *Daemon) handle(conn net.Conn) {
 func (d *Daemon) prompt(client *client, message protocol.ClientMessage) {
 	workspace, mode, err := d.resolveWorkspace(message.Workspace)
 	if err != nil {
-		client.enqueue(protocol.ErrorMessage(message.RequestID, workspaceErrorCode(err), err.Error()))
+		d.reject(client, message.RequestID, workspaceErrorCode(err), err.Error())
 		return
 	}
 
 	d.activeMu.Lock()
 	if d.active != nil || d.replaying {
 		d.activeMu.Unlock()
-		client.enqueue(protocol.ErrorMessage(message.RequestID, "busy", "a turn or session replay is already running"))
+		d.reject(client, message.RequestID, "busy", "")
 		return
 	}
 	active := &activeTurn{
@@ -307,13 +306,13 @@ func (d *Daemon) prompt(client *client, message protocol.ClientMessage) {
 	d.active = active
 	d.activeMu.Unlock()
 
-	fail := func(code, text string) {
+	fail := func(code, detail string) {
 		d.finish(active)
-		client.enqueue(protocol.ErrorMessage(message.RequestID, code, text))
+		d.reject(client, message.RequestID, code, detail)
 	}
 	environment, err := config.Environment(d.opts.Root)
 	if err != nil {
-		fail("environment_unavailable", fmt.Sprintf("private environment file: %v; fix or remove %s", err, config.EnvironmentPath(d.opts.Root)))
+		fail("environment_unavailable", err.Error())
 		return
 	}
 	if message.SessionID != "" {
@@ -323,7 +322,7 @@ func (d *Daemon) prompt(client *client, message protocol.ClientMessage) {
 			return
 		}
 		if !sessionListed(sessions, message.SessionID) {
-			fail("session_not_found", "session is not in this workspace")
+			fail("session_not_found", "")
 			return
 		}
 	}
@@ -361,16 +360,23 @@ func (d *Daemon) runTurn(active *activeTurn, message protocol.ClientMessage, wor
 		Environment:     active.environment,
 	}, pages, message.Prompt)
 	if err != nil {
+		detail := fmt.Sprintf("start cake: %v", err)
+		log.Printf("turn %s: %s", active.id, environmentHint(detail))
+		safe := eventErrorStart
+		if missingCredential(detail) {
+			safe = eventErrorCredentialMissing
+		}
 		d.finishWithEvents(active, []protocol.Event{{
 			Type:   "turn.failed",
 			TurnID: active.id,
-			Error:  fmt.Sprintf("start cake: %v", err),
+			Error:  safe,
 		}})
 		return
 	}
 	active.setTurn(turn)
 	var terminal []protocol.Event
 	result := turn.Wait(func(event protocol.Event) {
+		event = sanitizeEvent(event)
 		if event.Type == "turn.completed" || event.Type == "turn.failed" {
 			terminal = append(terminal, event)
 			return
@@ -395,49 +401,46 @@ func (d *Daemon) runTurn(active *activeTurn, message protocol.ClientMessage, wor
 				TurnID:     active.id,
 				Subtype:    "interrupted",
 				IsError:    true,
-				Error:      "stopped by user",
+				Error:      eventErrorStopped,
 				DurationMS: 0,
 			})
 		case result.Err != nil:
-			text := result.Stderr
-			if text == "" {
-				text = result.Err.Error()
-			} else {
-				text = result.Err.Error() + ": " + text
+			detail := resultFailureText(result.Err, result.Stderr)
+			log.Printf("turn %s: %s", active.id, environmentHint(detail))
+			safe := eventErrorFailed
+			if missingCredential(detail) {
+				safe = eventErrorCredentialMissing
 			}
-			text = environmentHint(text)
 			terminal = append(terminal, protocol.Event{
 				Type:   "turn.failed",
 				TurnID: active.id,
-				Error:  truncate(text, 4_000),
+				Error:  safe,
 			})
 		default:
+			detail := result.Stderr
+			if detail == "" {
+				detail = "cake exited without a task_complete record"
+			}
+			log.Printf("turn %s: %s", active.id, environmentHint(detail))
+			safe := eventErrorFailed
+			if missingCredential(detail) {
+				safe = eventErrorCredentialMissing
+			}
 			terminal = append(terminal, protocol.Event{
 				Type:   "turn.failed",
 				TurnID: active.id,
-				Error:  "cake exited without a task_complete record",
+				Error:  safe,
 			})
 		}
 	}
 	d.finishWithEvents(active, terminal)
 }
 
-func environmentHint(text string) string {
-	const prefix = "Environment variable '"
-	start := strings.Index(text, prefix)
-	if start < 0 {
-		return text
+func resultFailureText(err error, stderr string) string {
+	if stderr == "" {
+		return err.Error()
 	}
-	rest := text[start+len(prefix):]
-	end := strings.IndexByte(rest, '\'')
-	if end <= 0 {
-		return text
-	}
-	name := rest[:end]
-	if !config.ValidEnvironmentName(name) || strings.Contains(text, "cake-chrome-host env set") {
-		return text
-	}
-	return text + "\n\nStore it in the host's private environment file from a terminal:\n  printf '%s' \"$" + name + "\" | cake-chrome-host env set " + name + "\nThen retry; the daemon reads the file before every turn."
+	return err.Error() + ": " + stderr
 }
 
 func (d *Daemon) resolveWorkspace(requested string) (string, string, error) {
@@ -454,7 +457,7 @@ func (d *Daemon) resolveWorkspace(requested string) (string, string, error) {
 func (d *Daemon) workspaces(client *client, message protocol.ClientMessage) {
 	workspaces, err := config.LoadWorkspaces(d.opts.Root)
 	if err != nil {
-		client.enqueue(protocol.ErrorMessage(message.RequestID, "workspaces_unavailable", err.Error()))
+		d.reject(client, message.RequestID, "workspaces_unavailable", err.Error())
 		return
 	}
 	client.enqueue(protocol.WorkspacesMessage(message.RequestID, workspaces))
@@ -463,17 +466,17 @@ func (d *Daemon) workspaces(client *client, message protocol.ClientMessage) {
 func (d *Daemon) sessions(client *client, message protocol.ClientMessage) {
 	workspace, mode, err := d.resolveWorkspace(message.Workspace)
 	if err != nil {
-		client.enqueue(protocol.ErrorMessage(message.RequestID, workspaceErrorCode(err), err.Error()))
+		d.reject(client, message.RequestID, workspaceErrorCode(err), err.Error())
 		return
 	}
 	environment, err := config.Environment(d.opts.Root)
 	if err != nil {
-		client.enqueue(protocol.ErrorMessage(message.RequestID, "environment_unavailable", fmt.Sprintf("private environment file: %v; fix or remove %s", err, config.EnvironmentPath(d.opts.Root))))
+		d.reject(client, message.RequestID, "environment_unavailable", err.Error())
 		return
 	}
 	sessions, err := d.workspaceSessions(workspace, environment)
 	if err != nil {
-		client.enqueue(protocol.ErrorMessage(message.RequestID, "sessions_unavailable", err.Error()))
+		d.reject(client, message.RequestID, "sessions_unavailable", err.Error())
 		return
 	}
 	client.enqueue(protocol.SessionsMessage(message.RequestID, workspace, mode, sessions))
@@ -491,12 +494,12 @@ func (d *Daemon) workspaceSessions(workspace string, environment []string) ([]pr
 
 func (d *Daemon) diagnostics(client *client, message protocol.ClientMessage) {
 	if d.isBusy() {
-		client.enqueue(protocol.ErrorMessage(message.RequestID, "busy", "diagnostics wait until Cake is idle"))
+		d.reject(client, message.RequestID, "busy", "diagnostics wait until Cake is idle")
 		return
 	}
 	workspace, mode, err := d.resolveWorkspace(message.Workspace)
 	if err != nil {
-		client.enqueue(protocol.ErrorMessage(message.RequestID, workspaceErrorCode(err), err.Error()))
+		d.reject(client, message.RequestID, workspaceErrorCode(err), err.Error())
 		return
 	}
 	environment, err := config.Environment(d.opts.Root)
@@ -516,30 +519,30 @@ func (d *Daemon) diagnostics(client *client, message protocol.ClientMessage) {
 
 func (d *Daemon) replay(client *client, message protocol.ClientMessage) {
 	if d.isBusy() {
-		client.enqueue(protocol.ErrorMessage(message.RequestID, "busy", "a turn or session replay is already running"))
+		d.reject(client, message.RequestID, "busy", "")
 		return
 	}
 	workspace, mode, err := d.resolveWorkspace(message.Workspace)
 	if err != nil {
-		client.enqueue(protocol.ErrorMessage(message.RequestID, workspaceErrorCode(err), err.Error()))
+		d.reject(client, message.RequestID, workspaceErrorCode(err), err.Error())
 		return
 	}
 	environment, err := config.Environment(d.opts.Root)
 	if err != nil {
-		client.enqueue(protocol.ErrorMessage(message.RequestID, "environment_unavailable", fmt.Sprintf("private environment file: %v; fix or remove %s", err, config.EnvironmentPath(d.opts.Root))))
+		d.reject(client, message.RequestID, "environment_unavailable", err.Error())
 		return
 	}
 	sessions, err := d.workspaceSessions(workspace, environment)
 	if err != nil {
-		client.enqueue(protocol.ErrorMessage(message.RequestID, "sessions_unavailable", err.Error()))
+		d.reject(client, message.RequestID, "sessions_unavailable", err.Error())
 		return
 	}
 	if !sessionListed(sessions, message.SessionID) {
-		client.enqueue(protocol.ErrorMessage(message.RequestID, "session_not_found", "session is not in this workspace"))
+		d.reject(client, message.RequestID, "session_not_found", "")
 		return
 	}
 	if !d.beginReplay(message.RequestID, message.SessionID, workspace, mode, cake.ResumeCommand(workspace, message.SessionID)) {
-		client.enqueue(protocol.ErrorMessage(message.RequestID, "busy", "a turn or session replay is already running"))
+		d.reject(client, message.RequestID, "busy", "")
 		return
 	}
 	d.wg.Add(1)
@@ -555,23 +558,23 @@ func (d *Daemon) runReplay(sessionID, workspace string, environment []string) {
 		Workspace:   workspace,
 		Environment: environment,
 	}, sessionID, func(event protocol.Event) {
-		d.hub.broadcast(event)
+		d.hub.broadcast(sanitizeEvent(event))
 	})
 	if d.ctx.Err() != nil {
 		d.finishReplay(nil)
 		return
 	}
 	if result.Err != nil {
-		text := result.Stderr
-		if text == "" {
-			text = result.Err.Error()
-		} else {
-			text = result.Err.Error() + ": " + text
+		detail := resultFailureText(result.Err, result.Stderr)
+		log.Printf("replay %s: %s", sessionID, environmentHint(detail))
+		safe := eventErrorReplay
+		if missingCredential(detail) {
+			safe = eventErrorCredentialMissing
 		}
 		d.finishReplay(&protocol.Event{
 			Type:      "session.replay.failed",
 			SessionID: sessionID,
-			Error:     truncate(text, 4_000),
+			Error:     safe,
 		})
 		return
 	}
@@ -619,7 +622,7 @@ func (d *Daemon) finishReplay(terminal *protocol.Event) {
 	d.replayMode = ""
 	d.replayResumeCommand = ""
 	if terminal != nil {
-		d.hub.broadcast(*terminal)
+		d.hub.broadcast(sanitizeEvent(*terminal))
 	}
 	d.activeMu.Unlock()
 }
@@ -684,7 +687,7 @@ func (d *Daemon) finishWithEvents(active *activeTurn, events []protocol.Event) {
 		d.active = nil
 	}
 	for _, event := range events {
-		d.hub.broadcast(event)
+		d.hub.broadcast(sanitizeEvent(event))
 	}
 	d.activeMu.Unlock()
 }
@@ -694,15 +697,15 @@ func (d *Daemon) stop(client *client, message protocol.ClientMessage) {
 	active := d.active
 	d.activeMu.Unlock()
 	if active == nil {
-		client.enqueue(protocol.ErrorMessage(message.RequestID, "no_active_turn", "there is no active turn"))
+		d.reject(client, message.RequestID, "no_active_turn", "")
 		return
 	}
 	if message.TurnID != "" && message.TurnID != active.id {
-		client.enqueue(protocol.ErrorMessage(message.RequestID, "turn_mismatch", "turn_id does not name the active turn"))
+		d.reject(client, message.RequestID, "turn_mismatch", "")
 		return
 	}
 	if message.RequestID != "" && message.RequestID != active.requestID {
-		client.enqueue(protocol.ErrorMessage(message.RequestID, "request_mismatch", "request_id does not name the active turn"))
+		d.reject(client, message.RequestID, "request_mismatch", "")
 		return
 	}
 	active.stop()
@@ -829,6 +832,7 @@ func (h *hub) remove(client *client) {
 }
 
 func (h *hub) broadcast(event protocol.Event) {
+	event = sanitizeEvent(event)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.nextSeq++

@@ -286,7 +286,7 @@ completed:
 		Prompt:    prompt + "a",
 	})
 	response := readServer(t, conn)
-	if response.Type != "error" || response.Code != "invalid_message" || !strings.Contains(response.Message, "prompt exceeds 120000 bytes") {
+	if response.Type != "error" || response.Code != "invalid_message" || response.Message != clientErrorInvalidMessage {
 		t.Fatalf("oversized prompt response = %+v", response)
 	}
 }
@@ -436,7 +436,7 @@ func TestPromptRejectsSessionOutsideWorkspace(t *testing.T) {
 		SessionID: sessionID,
 	})
 	response := readServer(t, conn)
-	if response.Type != "error" || response.Code != "session_not_found" {
+	if response.Type != "error" || response.Code != "session_not_found" || response.Message != clientErrorSessionNotFound {
 		t.Fatalf("cross-workspace prompt = %+v, want session_not_found", response)
 	}
 	if _, err := os.Stat(started); err == nil {
@@ -635,8 +635,11 @@ func TestProjectMode(t *testing.T) {
 		Workspace: other,
 	})
 	rejected := readServer(t, conn)
-	if rejected.Type != "error" || rejected.Code != "workspace_not_allowed" {
+	if rejected.Type != "error" || rejected.Code != "workspace_not_allowed" || rejected.Message != clientErrorWorkspaceNotAllowed {
 		t.Fatalf("unexpected unallowlisted workspace response: %+v", rejected)
+	}
+	if strings.Contains(rejected.Message, other) {
+		t.Fatalf("workspace rejection leaked the requested path: %+v", rejected)
 	}
 
 	cancel()
@@ -814,7 +817,7 @@ func TestReplayRejectsUnlistedAndBusy(t *testing.T) {
 
 	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "replay", RequestID: "replay-missing", SessionID: "cccccccc-cccc-4ccc-8ccc-cccccccccccc"})
 	missing := readServer(t, conn)
-	if missing.Type != "error" || missing.Code != "session_not_found" {
+	if missing.Type != "error" || missing.Code != "session_not_found" || missing.Message != clientErrorSessionNotFound {
 		t.Fatalf("unknown session response = %+v", missing)
 	}
 	if _, err := os.Stat(replayArgs); !errors.Is(err, os.ErrNotExist) {
@@ -870,7 +873,7 @@ func TestReplayFailureIsReported(t *testing.T) {
 			break
 		}
 	}
-	if failed == nil || !strings.Contains(failed.Error, "bad transcript") {
+	if failed == nil || failed.Error != eventErrorReplay {
 		t.Fatalf("replay failure = %+v", failed)
 	}
 }
@@ -960,7 +963,7 @@ func TestStopInterruptsTurn(t *testing.T) {
 			completed = &copy
 		}
 	}
-	if completed.Subtype != "interrupted" || !completed.IsError {
+	if completed.Subtype != "interrupted" || !completed.IsError || completed.Error != eventErrorStopped {
 		t.Fatalf("unexpected completion: %+v", completed)
 	}
 	cancel()
@@ -1505,8 +1508,11 @@ func TestInvalidPrivateEnvironmentRejectsBeforeCake(t *testing.T) {
 	expectIdleState(t, conn, nil)
 	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "prompt", RequestID: "req-invalid-env", Prompt: "Answer."})
 	response := readServer(t, conn)
-	if response.Type != "error" || response.Code != "environment_unavailable" {
+	if response.Type != "error" || response.Code != "environment_unavailable" || response.Message != clientErrorEnvironmentUnavailable {
 		t.Fatalf("invalid env response = %+v, want environment_unavailable", response)
+	}
+	if strings.Contains(response.Message, config.EnvironmentPath(root)) || strings.Contains(response.Message, "0644") || strings.Contains(response.Message, "FAKE_API_KEY") {
+		t.Fatalf("environment error leaked host detail: %+v", response)
 	}
 	observer := dial(t, socket)
 	defer observer.Close()
@@ -1542,12 +1548,18 @@ func TestInvalidPrivateEnvironmentRejectsBeforeCake(t *testing.T) {
 
 func TestEnvironmentHint(t *testing.T) {
 	raw := "exit status 3: Error: Environment variable 'OPENCODE_ZEN_API_TOKEN' is not set. Please set it to your API key: environment variable not found"
+	if !missingCredential(raw) {
+		t.Fatalf("missingCredential(%q) = false", raw)
+	}
 	hint := environmentHint(raw)
 	if !strings.Contains(hint, "cake-chrome-host env set OPENCODE_ZEN_API_TOKEN") {
 		t.Fatalf("environment hint is not actionable: %q", hint)
 	}
-	if strings.Contains(hint, "environment variable not found\n\nStore it") == false {
+	if !strings.Contains(hint, "environment variable not found\n\nStore it") {
 		t.Fatalf("environment hint did not extend the original error: %q", hint)
+	}
+	if missingCredential("Environment variable 'OPENCODE_ZEN_API_TOKEN' is set but empty") {
+		t.Fatal("empty credential value matched the missing-credential pattern")
 	}
 	already := raw + "\nRun cake-chrome-host env set OPENCODE_ZEN_API_TOKEN"
 	if got := environmentHint(already); got != already {
@@ -1601,7 +1613,7 @@ func TestDiagnosticsReportsPageEnvironment(t *testing.T) {
 
 	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "diagnostics", RequestID: "diagnostics-2", Workspace: root})
 	unlisted := readServer(t, conn)
-	if unlisted.Type != "error" || unlisted.Code != "workspace_not_allowed" {
+	if unlisted.Type != "error" || unlisted.Code != "workspace_not_allowed" || unlisted.Message != clientErrorWorkspaceNotAllowed {
 		t.Fatalf("unlisted diagnostics workspace = %+v", unlisted)
 	}
 
