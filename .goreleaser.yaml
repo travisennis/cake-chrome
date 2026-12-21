@@ -63,6 +63,14 @@ release:
     the archive for your OS and architecture, verify it against
     `checksums.txt`, and place `cake-chrome-host` on your `PATH`.
 
-    Load `extension/` as an unpacked Chrome extension, then run
-    `cake-chrome-host install --browser chrome`. For project mode, also run
-    `cake-chrome-host approval install`.
+    Install the extension from the
+    [Chrome Web Store](https://chromewebstore.google.com/detail/gaddbngefogempjehahjimdphmedijnb),
+    then register the native host for Chrome:
+
+    ```sh
+    cake-chrome-host install --browser chrome
+    ```
+
+    Run `cake-chrome-host doctor` to verify the host, native-messaging
+    manifest, extension ID, and credential setup. For project mode, add a
+    workspace with `cake-chrome-host workspace add <path> --name <name>`.
