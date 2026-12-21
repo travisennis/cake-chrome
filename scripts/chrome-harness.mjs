@@ -554,6 +554,10 @@ export function launchChromeForTesting({
     "--no-first-run",
     "--no-default-browser-check",
     "--window-size=1100,850",
+    // GitHub-hosted Ubuntu runners block unprivileged user namespaces with
+    // AppArmor, so Chrome's own sandbox cannot start there. Test launches use
+    // disposable profiles and local fixtures only.
+    ...(process.platform === "linux" ? ["--no-sandbox"] : []),
     ...extraArgs,
   ];
   const env = {...process.env, ...extraEnv, CAKE_CHROME_STATE_DIR: stateDir};

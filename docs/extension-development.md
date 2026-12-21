@@ -90,7 +90,9 @@ success; a failed run stays under `.integration/run-<pid>/` for inspection.
 `CAKE_CHROME_INTEGRATION_DIRECT=1` forces a direct Chrome spawn on macOS. On
 macOS it uses the same LaunchServices helper as `just smoke`, so it can run
 inside Cake's sandbox. On Linux run it under `xvfb-run -a`; CI has a separate
-`integration` job for that. It is not part of `just ci`, and `just smoke`
+`integration` job for that. Linux test launches pass `--no-sandbox` because
+GitHub-hosted runners block unprivileged user namespaces; they use disposable
+profiles and local fixtures only. It is not part of `just ci`, and `just smoke`
 remains the real-model check.
 
 ## Manual workflow

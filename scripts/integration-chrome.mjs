@@ -432,6 +432,34 @@ async function createTab(url, {newWindow = false, connection = cdp} = {}) {
   return {created, tab};
 }
 
+async function waitForTabLoaded(tab, connection = cdp, timeout = 15_000) {
+  if (!tab.url) {
+    return;
+  }
+  const page = await waitFor(`page target for ${tab.url}`, async () => {
+    const pages = await targetsOfType(connection, "page");
+    return pages.find((target) => sameUrl(target, tab.url)) || false;
+  }, timeout);
+  const attached = await connection.send("Target.attachToTarget", {
+    targetId: page.targetId,
+    flatten: true,
+  });
+  if (!attached.sessionId) {
+    throw new Error(`could not attach to page ${page.targetId} to wait for load`);
+  }
+  try {
+    await waitFor(`tab load ${tab.url}`, async () => {
+      const result = await connection.send("Runtime.evaluate", {
+        expression: "document.readyState === 'complete'",
+        returnByValue: true,
+      }, attached.sessionId);
+      return result.result?.value === true;
+    }, timeout);
+  } finally {
+    await connection.send("Target.detachFromTarget", {sessionId: attached.sessionId}).catch(() => {});
+  }
+}
+
 async function activateTab(tab, connection = cdp) {
   await connection.send("Target.activateTarget", {targetId: tab.targetId}).catch(() => {});
   await delay(200);
@@ -445,6 +473,9 @@ async function listPanelTargets(connection = cdp) {
 }
 
 async function openPanelForTab(connection, extensionId, tab, existingPanelIds, name) {
+  // Chromium only grants activeTab when the page has finished loading (or had
+  // its first paint), so wait for load before invoking the toolbar action.
+  await waitForTabLoaded(tab, connection);
   let panelTarget = null;
   for (let attempt = 1; attempt <= 3 && !panelTarget; attempt += 1) {
     if (attempt > 1) {
@@ -1374,14 +1405,22 @@ async function runMainScenario(projectA, projectB, pageWorkspace) {
     await setWorkspace(panel, "");
     const reconnectPrompt = "[slow:5000] reconnect marker 日本語";
     const before = await sendPrompt(panel, reconnectPrompt);
-    await waitFor("slow turn streaming", async () => {
+    await waitFor("slow turn started", async () => {
       const value = await snapshot(panel);
-      return value.status === "Streaming" &&
-        !value.stopHidden &&
-        value.transcript.includes("Slow chunk 1/")
-        ? value
-        : false;
+      return value.status === "Streaming" && !value.stopHidden ? value : false;
     }, 15_000);
+    // Markdown deltas render on requestAnimationFrame, which Chrome pauses
+    // while the window is occluded (for example under Xvfb or a background
+    // desktop). Wait on the host's sequenced stream instead so the reload hits
+    // an active turn deterministically.
+    await waitFor("slow turn streaming", async () => {
+      const delta = historyEntries().find((entry) => {
+        const event = entry.event || entry;
+        return event.type === "assistant.delta" &&
+          String(event.text || "").includes("Slow chunk 1/");
+      });
+      return delta || false;
+    }, 10_000);
     await cdp.send("Page.reload", {}, panel.sessionId);
     const completed = await waitForAssistant(panel, {
       beforeAssistant: before.assistantMessages,
