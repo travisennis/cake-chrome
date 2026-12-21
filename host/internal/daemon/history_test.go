@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -595,6 +596,117 @@ func TestHistoryAttachStateAfterTrimmedReplay(t *testing.T) {
 	if len(hub.history) != 2 {
 		t.Fatalf("state changed retained history: len=%d", len(hub.history))
 	}
+}
+
+func TestHistoryAttachFiltersByConversation(t *testing.T) {
+	history := []protocol.ServerMessage{
+		protocol.EventMessage(1, protocol.Event{Type: "turn.accepted", ConversationID: "conv-a", TurnID: "turn-a", RequestID: "req-a", Workspace: "/tmp/page", Mode: "page"}),
+		protocol.EventMessage(2, protocol.Event{Type: "assistant.delta", ConversationID: "conv-a", TurnID: "turn-a", Text: "a"}),
+		protocol.EventMessage(3, protocol.Event{Type: "turn.completed", ConversationID: "conv-a", TurnID: "turn-a", Subtype: "success"}),
+		protocol.EventMessage(4, protocol.Event{Type: "turn.accepted", ConversationID: "conv-b", TurnID: "turn-b", RequestID: "req-b", Workspace: "/tmp/page", Mode: "page"}),
+		protocol.EventMessage(5, protocol.Event{Type: "assistant.delta", ConversationID: "conv-b", TurnID: "turn-b", Text: "b"}),
+		protocol.EventMessage(6, protocol.Event{Type: "turn.completed", ConversationID: "conv-b", TurnID: "turn-b", Subtype: "success"}),
+	}
+	trimmed := history[2:]
+	tests := []struct {
+		name         string
+		history      []protocol.ServerMessage
+		conversation string
+		lastSeq      uint64
+		wantSeqs     []uint64
+		wantReset    bool
+		resetOldest  uint64
+	}{
+		{name: "first conversation", history: history, conversation: "conv-a", wantSeqs: []uint64{1, 2, 3}},
+		{name: "second conversation", history: history, conversation: "conv-b", wantSeqs: []uint64{4, 5, 6}},
+		{name: "resume first", history: history, conversation: "conv-a", lastSeq: 2, wantSeqs: []uint64{3}},
+		{name: "fresh conversation", history: history, conversation: "conv-c"},
+		{name: "trimmed resume", history: trimmed, conversation: "conv-a", lastSeq: 1, wantSeqs: []uint64{3}, wantReset: true, resetOldest: 3},
+		{name: "trimmed fresh", history: trimmed, conversation: "conv-c"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			hub := newHub("test", nil, test.history, 6)
+			client := &client{out: make(chan protocol.ServerMessage, 16), conversationID: test.conversation}
+			if !hub.attach(client, test.lastSeq, protocol.OperationSnapshot{Kind: protocol.OperationIdle}) {
+				t.Fatal("attach failed")
+			}
+			var messages []protocol.ServerMessage
+			for {
+				message := <-client.out
+				messages = append(messages, message)
+				if message.Type == "state" {
+					break
+				}
+			}
+			if messages[0].Type != "hello" {
+				t.Fatalf("first message = %+v, want hello", messages[0])
+			}
+			var gotSeqs []uint64
+			var reset *protocol.ServerMessage
+			for index := 1; index < len(messages); index++ {
+				message := messages[index]
+				switch message.Type {
+				case "reset":
+					copy := message
+					reset = &copy
+				case "event":
+					gotSeqs = append(gotSeqs, message.Seq)
+					if message.Event == nil || message.Event.ConversationID != test.conversation {
+						t.Fatalf("event %d leaked conversation %+v", message.Seq, message.Event)
+					}
+				}
+			}
+			if !slices.Equal(gotSeqs, test.wantSeqs) {
+				t.Fatalf("replayed seqs = %v, want %v", gotSeqs, test.wantSeqs)
+			}
+			if test.wantReset {
+				if reset == nil || reset.Reason != "history_expired" || reset.OldestSeq == nil || *reset.OldestSeq != test.resetOldest {
+					t.Fatalf("reset = %+v, want history_expired from %d", reset, test.resetOldest)
+				}
+			} else if reset != nil {
+				t.Fatalf("unexpected reset: %+v", *reset)
+			}
+		})
+	}
+}
+
+func TestHistoryRestartRecoveryPreservesConversation(t *testing.T) {
+	root := shortTempDir(t)
+	messages := []protocol.ServerMessage{
+		protocol.EventMessage(1, protocol.Event{Type: "turn.accepted", ConversationID: "conv-a", TurnID: "turn-1", RequestID: "req-1", Workspace: "/tmp/page", Mode: "page"}),
+	}
+	if _, err := writeHistory(config.HistoryPath(root), messages); err != nil {
+		t.Fatal(err)
+	}
+	binary := writeCake(t, root, normalCake)
+	ctx, cancel := context.WithCancel(context.Background())
+	socket, wait := startDaemon(t, ctx, root, binary)
+	defer func() {
+		cancel()
+		wait()
+	}()
+
+	owner := dial(t, socket)
+	defer owner.Close()
+	hello := sendHelloWithConversation(t, owner, 0, "conv-a")
+	if hello.LatestSeq == nil || *hello.LatestSeq != 2 {
+		t.Fatalf("recovered latest_seq = %v, want 2", hello.LatestSeq)
+	}
+	accepted := readServer(t, owner)
+	failed := readServer(t, owner)
+	if accepted.Type != "event" || accepted.Event == nil || accepted.Event.Type != "turn.accepted" || accepted.Event.ConversationID != "conv-a" {
+		t.Fatalf("recovered accepted event = %+v", accepted)
+	}
+	if failed.Type != "event" || failed.Event == nil || failed.Event.Type != "turn.failed" || failed.Event.ConversationID != "conv-a" {
+		t.Fatalf("recovered failed event = %+v", failed)
+	}
+	expectIdleState(t, owner, ptr(uint64(2)))
+
+	other := dial(t, socket)
+	defer other.Close()
+	sendHelloWithConversation(t, other, 0, "conv-b")
+	expectIdleState(t, other, ptr(uint64(2)))
 }
 
 func TestHistoryRestartRecoveryReplaysTerminalBeforeIdleState(t *testing.T) {

@@ -48,7 +48,10 @@ the immediate local send.
 The extension has no provider keys and makes no model calls. It cannot choose
 an arbitrary directory, model, profile, or sandbox. Page mode runs in the
 host-managed page workspace with no tools; project mode can select only a
-directory from the host's allowlist.
+directory from the host's allowlist. Each Chrome window has its own
+conversation, workspace selection, view cursor, and history; the daemon runs
+one turn or replay at a time and shows other windows **Cake is running in
+another window.** until it finishes.
 
 The **History** drawer lists recent sessions for the selected workspace using
 `cake sessions list --json`; open it from the panel menu. **View** runs the

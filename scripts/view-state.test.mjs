@@ -2,16 +2,19 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  REMOTE_BUSY_REASON,
   SUBMISSION_FAILED,
   SUBMISSION_PENDING,
   SUBMISSION_REJECTED,
   SUBMISSION_UNCONFIRMED,
   errorGuidance,
+  eventConversationApplies,
   formatElapsed,
   helloCursor,
   historyEntryView,
   isNearBottom,
   newSessionView,
+  operationConversationApplies,
   pendingSendGate,
   resetView,
   sameAttachmentSnapshot,
@@ -108,10 +111,21 @@ test("state snapshots apply only when as_of_seq is not stale", () => {
   assert.equal(stateApplies({asOfSeq: "bad", lastSeq: 0}), false);
 });
 
+test("conversation tags filter events and state without breaking old hosts", () => {
+  assert.equal(eventConversationApplies({type: "assistant.delta"}, "conv-a"), true);
+  assert.equal(eventConversationApplies({conversation_id: "conv-a"}, "conv-a"), true);
+  assert.equal(eventConversationApplies({conversation_id: "conv-b"}, "conv-a"), false);
+  assert.equal(eventConversationApplies({conversation_id: "conv-a"}, ""), false);
+  assert.equal(operationConversationApplies({kind: "turn"}, "conv-a"), true);
+  assert.equal(operationConversationApplies({kind: "turn", conversation_id: "conv-a"}, "conv-a"), true);
+  assert.equal(operationConversationApplies({kind: "turn", conversation_id: "conv-b"}, "conv-a"), false);
+});
+
 test("send gate explains every disabled state", () => {
   assert.match(sendGate({connected: false}).reason, /Connect/);
   assert.match(sendGate({connected: true, busy: true}).reason, /running/);
   assert.match(sendGate({connected: true, replaying: true}).reason, /loading/);
+  assert.equal(sendGate({connected: true, remoteBusy: true, prompt: "hello"}).reason, REMOTE_BUSY_REASON);
   assert.match(
     sendGate({connected: true, projectUnsupported: true, prompt: "hello"}).reason,
     /Update cake-chrome-host/,
@@ -180,6 +194,10 @@ test("submission actions gate retry and edit for drafts and attachments", () => 
   assert.match(actions.retry.reason, /Connect/);
   actions = submissionActions({...base, busy: true});
   assert.equal(actions.retry.disabled, true);
+  actions = submissionActions({...base, remoteBusy: true});
+  assert.equal(actions.retry.disabled, true);
+  assert.equal(actions.retry.reason, REMOTE_BUSY_REASON);
+  assert.equal(actions.edit.disabled, false);
   actions = submissionActions({...base, replaying: true});
   assert.equal(actions.retry.disabled, true);
   actions = submissionActions({...base, state: SUBMISSION_UNCONFIRMED});

@@ -22,15 +22,21 @@ side panel ──connectNative──▶ native shim ──0600 Unix socket──
                                                                     └── cake
 ```
 
-- **Side panel** owns the UI, the last rendered sequence, and a persisted view
-  start. It reconnects with `last_seq`; a fresh panel asks for replay from the
-  view start. It never runs Cake.
+- **Side panel** owns the UI, the last rendered sequence, and a per-window
+  persisted view start. Each Chrome window has a random conversation id and its
+  own workspace selection, view start, and attachment draft in
+  `chrome.storage.session`. It reconnects with `last_seq` and
+  `conversation_id`; a fresh panel asks for replay from the view start. It never
+  runs Cake.
 - **Native shim** is short-lived. Chrome starts it with the extension origin
   as its only argument. It ensures the daemon is running, relays native frames
   to the socket, and chunks host messages above Chrome's 1 MiB outbound limit.
 - **Daemon** is detached (`setsid`) and listens on an owner-only Unix socket. It
-  serializes one active turn or session replay, owns the durable event history,
-  and starts Cake.
+  serializes one active turn or session replay globally, owns one bounded
+  durable event history with a global sequence, and starts Cake. Each
+  connection binds to the conversation id from `hello`; the daemon tags events
+  and state with it, broadcasts and replays only matching events, and tells
+  other conversations when Cake is busy in another window.
 - **Cake** runs one-shot with `--output-format stream-json --fail-on-error` in
   the selected workspace. A live follow-up adds `--resume <uuid>` for the
   session the panel already shows, after the host rechecks that id against the
@@ -136,14 +142,28 @@ change the allowlist, the panel's workspace selection, the model, or any
 provider value.
 
 The panel and options page share `extension/native-client.js`, which owns one
-native port, sends `hello`, and reassembles chunked host messages. The options
-page requests only `workspaces` and `diagnostics`; event and replay frames are
-ignored. Both pages use their own request IDs and render only the responses they
-asked for. `extension/view-state.js` holds dependency-free helpers for the
-three view modes, new-session/workspace/history/reset cursors, the disabled-Send
-gate, near-bottom detection, and host error guidance. The panel wires them to
-the DOM; the options page uses the same error guidance. Unit tests exercise the
-transitions without Chrome or a host.
+native port, sends `hello`, and reassembles chunked host messages. A panel
+sends its window's conversation id in `hello`, `prompt`, and `replay`; the
+options page sends none and belongs to the legacy empty conversation. The
+options page requests only `workspaces` and `diagnostics`; event and replay
+frames are ignored. Both pages use their own request IDs and render only the
+responses they asked for. `extension/view-state.js` holds dependency-free
+helpers for the three view modes, new-session/workspace/history/reset cursors,
+conversation and remote-busy filtering, the disabled-Send gate, near-bottom
+detection, and host error guidance. The panel wires them to the DOM; the
+options page uses the same error guidance. Unit tests exercise the transitions
+without Chrome or a host.
+
+Each panel resolves its Chrome window id and reads or creates a random
+conversation id in `chrome.storage.session` keyed by that window. The selected
+workspace, `viewStartSeq`, and attachment draft are stored under the same
+window key, so two windows can independently select workspaces, view different
+transcripts, and open history without changing each other. Only one turn or
+replay runs globally. A panel that does not own the active operation keeps its
+transcript and view intact, shows **Cake is running in another window.**,
+disables Send and Retry, and cannot Stop the other window's turn; its own
+workspace and history controls remain usable. When the operation ends, the
+daemon sends an idle state snapshot and the panel re-enables sending.
 
 Errors are translated into a short sentence plus at most one primary action:
 **Open Settings**, **Retry**, or **Stop**. Workspace and environment failures
@@ -155,7 +175,8 @@ long raw error with install/doctor steps, **Open Settings**, a copyable setup
 command, and **Retry**. The same offline callout appears in Settings.
 
 The composer always explains a disabled **Ask Cake** button: offline, a running
-turn, an in-flight replay, history mode, or an empty prompt. While a turn is
+turn, an in-flight replay, another window's operation, history mode, or an empty
+prompt. While a turn is
 active, the header shows a live elapsed timer beside the status badge. It starts
 when the host accepts the turn, keeps counting through streaming and tool
 activity, and clears on completion or failure; the completed footer keeps the
@@ -213,10 +234,10 @@ Only the included, ordered, edited pages are sent, and tab/window/group IDs
 never leave the panel. A multi-page chip in
 the composer reopens the editor, adds more pages, or removes the whole set; one
 page keeps the existing single-page chip and `page` field. The committed set
-stays in panel memory and is mirrored in `chrome.storage.session` so closing and
-reopening the panel within a browser session keeps it. Page text is never
-written to `chrome.storage.local` or host history; a browser restart clears the
-session draft.
+stays in panel memory and is mirrored in `chrome.storage.session` under the
+window key so closing and reopening that window's panel within a browser session
+keeps it. Page text is never written to `chrome.storage.local` or host history;
+a browser restart clears the session draft.
 
 The committed set survives **New session**. Changing the selected workspace or
 the page/project mode clears it and shows a visible notice, so page text is
@@ -244,11 +265,14 @@ cake-chrome-host workspace remove ~/Projects/example
 
 The extension asks for the list with the `workspaces` request and shows a
 header selector with a **Page only** default plus the allowed projects by
-display name; the full path is available from the option title. A mode badge
+display name; the full path is available from the option title. The selection
+is per Chrome window and stored in `chrome.storage.session` under that window's
+key, so changing it in one window does not change another. A mode badge
 reports page-only or project/tools-on. Settings → Workspaces shows the same list
-read-only with the current selection, copyable CLI instructions, and a refresh
-control. A refresh writes a local revision marker so an open panel requests the
-allowlist again; it does not change the allowlist or selection. The default
+read-only with the selection for the window containing the Settings tab,
+copyable CLI instructions, and a refresh control. A refresh writes a local
+revision marker so an open panel requests the allowlist again; it does not
+change the allowlist or selection. The default
 remains page-first. A prompt may carry the path of one listed workspace; the
 daemon canonicalizes and rechecks it against the allowlist on every prompt and
 rejects anything else with `workspace_not_allowed`. The extension cannot add,
@@ -281,7 +305,9 @@ The extension can view only an id from that list. The daemon resolves the same
 workspace again, repeats the list check, and rejects an unlisted id with
 `session_not_found` or a missing Cake list with `sessions_unavailable`. Viewing
 is serialized with turns: a prompt or replay during an active operation is
-rejected with `busy`.
+rejected with `busy`, and a stop from another window is rejected with
+`turn_mismatch`. Other windows receive the idle busy snapshot and show the
+**Cake is running in another window.** notice instead of the active operation.
 
 A view runs Cake's read-only replay, never a model:
 
@@ -295,9 +321,12 @@ emits `session.replay.started` and a terminal `session.replay.completed` or
 `session.replay.failed`. It discards `session_meta`, `prompt_context`,
 reasoning, and usage records, so the stored system prompt and other prompt
 context never cross the native boundary. The replay events are persisted in the
-same bounded history as turn events; a reconnecting panel deduplicates by
-`seq`, and a daemon restart closes an unfinished hydration with
-`session.replay.failed` just as it closes an unfinished turn.
+same bounded global history as turn events and tagged with the requesting
+window's conversation id. A reconnecting panel replays only its own
+conversation's events, deduplicates by `seq`, and accepts that global sequence
+numbers may skip events from other conversations; a daemon restart closes an
+unfinished hydration with `session.replay.failed` just as it closes an
+unfinished turn.
 
 The completed view displays `cd '<workspace>' && cake --resume '<uuid>'` in a
 read-only banner. In the live view, the panel keeps that id and sends it with
@@ -312,11 +341,14 @@ rendered sequence, clear the transcript, live-session id, and turn/replay
 state, and leave the workspace and attachment set in place. A workspace or
 page/project mode change also resets the view and clears the attachment set
 with a visible notice;
-**New session** does not. `viewStartSeq` is stored in `chrome.storage.local`;
-`lastSeq` remains in memory for reconnects. A fresh panel sends `viewStartSeq` in
-`hello`, so it rebuilds only the current view; after the first hello it
+**New session** does not. `viewStartSeq`, the workspace selection, and the
+attachment draft are stored per window in `chrome.storage.session`;
+`lastSeq` remains in memory for reconnects. A fresh panel sends `viewStartSeq`
+in `hello`, so it rebuilds only the current view; after the first hello it
 reconnects with `lastSeq`. A host `reset` moves both cursors to `oldest_seq - 1`
-and clears the live-session id.
+and clears the live-session id. A fresh conversation at sequence 0 does not get
+a `history_expired` reset merely because another conversation's older events
+were trimmed.
 A completed turn ends with a compact footer containing the elapsed time, short
 session id, and a copyable resume command instead of a command message in the
 transcript.

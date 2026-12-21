@@ -70,6 +70,26 @@ func TestHelloAdvertisesCapabilities(t *testing.T) {
 	}
 }
 
+func TestConversationIDIsBounded(t *testing.T) {
+	valid := strings.Repeat("a", MaxConversationID)
+	message := ClientMessage{V: Version, Type: "hello", ConversationID: valid}
+	if err := message.Validate(); err != nil {
+		t.Fatalf("valid conversation id rejected: %v", err)
+	}
+	message.ConversationID += "a"
+	if err := message.Validate(); err == nil || !strings.Contains(err.Error(), "conversation_id exceeds") {
+		t.Fatalf("oversized client conversation id error = %v", err)
+	}
+	event := Event{Type: "assistant.delta", TurnID: "turn-1", Text: "hello", ConversationID: valid}
+	if err := event.Validate(); err != nil {
+		t.Fatalf("valid event conversation id rejected: %v", err)
+	}
+	event.ConversationID += "a"
+	if err := event.Validate(); err == nil || !strings.Contains(err.Error(), "conversation_id exceeds") {
+		t.Fatalf("oversized event conversation id error = %v", err)
+	}
+}
+
 func TestRetiredApprovalMessageIsRejected(t *testing.T) {
 	var message ClientMessage
 	if err := json.Unmarshal([]byte(`{"v":1,"type":"approval","approval_id":"approval-1","decision":"allow"}`), &message); err != nil {

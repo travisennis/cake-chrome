@@ -8,33 +8,35 @@ import (
 )
 
 const (
-	Version                = 1
-	NativeHost             = "com.travisennis.cake_chrome"
-	ExtensionID            = "cake-chrome"
-	MaxPageText            = 120_000
-	MaxPageTextPerPage     = 60_000
-	MaxPageTextTotal       = 150_000
-	MaxSelection           = 20_000
-	MaxSelectionTotal      = 40_000
-	MaxPages               = 10
-	MaxPrompt              = 120_000
-	MaxURL                 = 4_096
-	MaxTitle               = 1_024
-	MaxToolOutput          = 64_000
-	MaxWorkspacePath       = 4_096
-	MaxWorkspaceName       = 120
-	MaxSessionID           = 128
-	MaxSessionTime         = 64
-	MaxSessionPrompt       = 500
-	MaxSessions            = 100
-	MaxSessionText         = 64_000
-	MaxDiagnosticID        = 64
-	MaxDiagnosticText      = 2_000
-	CapabilityPages        = "pages"
-	CapabilityProjectTools = "project-tools"
-	OperationIdle          = "idle"
-	OperationTurn          = "turn"
-	OperationReplay        = "replay"
+	Version                     = 1
+	NativeHost                  = "com.travisennis.cake_chrome"
+	ExtensionID                 = "cake-chrome"
+	MaxPageText                 = 120_000
+	MaxPageTextPerPage          = 60_000
+	MaxPageTextTotal            = 150_000
+	MaxSelection                = 20_000
+	MaxSelectionTotal           = 40_000
+	MaxPages                    = 10
+	MaxPrompt                   = 120_000
+	MaxURL                      = 4_096
+	MaxTitle                    = 1_024
+	MaxToolOutput               = 64_000
+	MaxWorkspacePath            = 4_096
+	MaxWorkspaceName            = 120
+	MaxSessionID                = 128
+	MaxConversationID           = 128
+	MaxSessionTime              = 64
+	MaxSessionPrompt            = 500
+	MaxSessions                 = 100
+	MaxSessionText              = 64_000
+	MaxDiagnosticID             = 64
+	MaxDiagnosticText           = 2_000
+	CapabilityPages             = "pages"
+	CapabilityProjectTools      = "project-tools"
+	OperationIdle               = "idle"
+	OperationTurn               = "turn"
+	OperationReplay             = "replay"
+	BusyReasonOtherConversation = "Cake is running in another window."
 )
 
 const (
@@ -77,26 +79,30 @@ type DiagnosticsReport struct {
 }
 
 type OperationSnapshot struct {
-	Kind          string `json:"kind"`
-	TurnID        string `json:"turn_id,omitempty"`
-	RequestID     string `json:"request_id,omitempty"`
-	Workspace     string `json:"workspace,omitempty"`
-	Mode          string `json:"mode,omitempty"`
-	SessionID     string `json:"session_id,omitempty"`
-	ResumeCommand string `json:"resume_command,omitempty"`
+	Kind           string `json:"kind"`
+	ConversationID string `json:"conversation_id,omitempty"`
+	TurnID         string `json:"turn_id,omitempty"`
+	RequestID      string `json:"request_id,omitempty"`
+	Workspace      string `json:"workspace,omitempty"`
+	Mode           string `json:"mode,omitempty"`
+	SessionID      string `json:"session_id,omitempty"`
+	ResumeCommand  string `json:"resume_command,omitempty"`
+	Busy           bool   `json:"busy,omitempty"`
+	BusyReason     string `json:"busy_reason,omitempty"`
 }
 
 type ClientMessage struct {
-	V         int     `json:"v"`
-	Type      string  `json:"type"`
-	LastSeq   *uint64 `json:"last_seq,omitempty"`
-	RequestID string  `json:"request_id,omitempty"`
-	Prompt    string  `json:"prompt,omitempty"`
-	Page      *Page   `json:"page,omitempty"`
-	Pages     []Page  `json:"pages,omitempty"`
-	Workspace string  `json:"workspace,omitempty"`
-	SessionID string  `json:"session_id,omitempty"`
-	TurnID    string  `json:"turn_id,omitempty"`
+	V              int     `json:"v"`
+	Type           string  `json:"type"`
+	ConversationID string  `json:"conversation_id,omitempty"`
+	LastSeq        *uint64 `json:"last_seq,omitempty"`
+	RequestID      string  `json:"request_id,omitempty"`
+	Prompt         string  `json:"prompt,omitempty"`
+	Page           *Page   `json:"page,omitempty"`
+	Pages          []Page  `json:"pages,omitempty"`
+	Workspace      string  `json:"workspace,omitempty"`
+	SessionID      string  `json:"session_id,omitempty"`
+	TurnID         string  `json:"turn_id,omitempty"`
 }
 
 type ServerMessage struct {
@@ -124,6 +130,7 @@ type ServerMessage struct {
 
 type Event struct {
 	Type                   string   `json:"type"`
+	ConversationID         string   `json:"conversation_id,omitempty"`
 	TurnID                 string   `json:"turn_id,omitempty"`
 	RequestID              string   `json:"request_id,omitempty"`
 	Prompt                 string   `json:"prompt,omitempty"`
@@ -240,6 +247,9 @@ func DiagnosticsMessage(requestID string, report DiagnosticsReport) ServerMessag
 func (m ClientMessage) Validate() error {
 	if m.V != Version {
 		return fmt.Errorf("unsupported protocol version %d", m.V)
+	}
+	if len(m.ConversationID) > MaxConversationID {
+		return fmt.Errorf("conversation_id exceeds %d characters", MaxConversationID)
 	}
 	switch m.Type {
 	case "hello":
@@ -365,6 +375,9 @@ func validatePages(pages []Page) error {
 func (e Event) Validate() error {
 	if e.Type == "" {
 		return errors.New("event type is empty")
+	}
+	if len(e.ConversationID) > MaxConversationID {
+		return fmt.Errorf("conversation_id exceeds %d characters", MaxConversationID)
 	}
 	switch e.Type {
 	case "turn.accepted":

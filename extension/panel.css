@@ -489,6 +489,24 @@ button.primary {
   line-height: 1.4;
 }
 
+.remote-busy {
+  flex: none;
+  border: 1px solid color-mix(in srgb, var(--accent) 38%, var(--line));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--accent) 6%, var(--panel));
+  padding: 0.65rem;
+}
+
+.remote-busy[hidden] {
+  display: none;
+}
+
+.remote-busy-title {
+  margin: 0 0 0.2rem;
+  font-size: 12px;
+  font-weight: 650;
+}
+
 .history-banner {
   flex: none;
   display: flex;

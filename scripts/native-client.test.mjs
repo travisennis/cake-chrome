@@ -49,6 +49,17 @@ test("sends hello and reassembles chunked messages", () => {
   assert.equal(messages.length, 2);
 });
 
+test("includes conversation_id in hello when provided", () => {
+  const port = fakePort();
+  globalThis.chrome = {runtime: {connectNative: () => port}};
+  const client = createNativeClient({});
+
+  client.connect(7, "conv-window-1");
+  assert.deepEqual(port.sent, [
+    {v: PROTOCOL_VERSION, type: "hello", last_seq: 7, conversation_id: "conv-window-1"},
+  ]);
+});
+
 test("reports host disconnects and refuses sends afterward", () => {
   const port = fakePort();
   globalThis.chrome = {runtime: {connectNative: () => port}};

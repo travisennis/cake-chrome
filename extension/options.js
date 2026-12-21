@@ -1,6 +1,8 @@
 import {createNativeClient, PROTOCOL_VERSION} from "./native-client.js";
 import {errorGuidance} from "./view-state.js";
 
+const WORKSPACE_STORAGE_PREFIX = "workspace:";
+
 const ui = {
   status: document.getElementById("connection-status"),
   reconnect: document.getElementById("reconnect"),
@@ -26,6 +28,7 @@ const ui = {
 
 let client = null;
 let connected = false;
+let windowId = 0;
 let workspaces = [];
 let selectedWorkspace = "";
 let workspacesRequest = "";
@@ -465,10 +468,28 @@ async function copyText(value, button) {
   }, 1500);
 }
 
-async function loadSelection() {
+function workspaceStorageKey() {
+  return `${WORKSPACE_STORAGE_PREFIX}${String(windowId)}`;
+}
+
+async function loadWindowIdentity() {
   try {
-    const stored = await chrome.storage.local.get("workspace");
-    selectedWorkspace = String(stored?.workspace || "");
+    const current = await chrome.windows.getCurrent();
+    if (Number.isInteger(current?.id)) {
+      windowId = current.id;
+      return;
+    }
+  } catch {
+    // Fall through to the shared fallback scope.
+  }
+  windowId = 0;
+}
+
+async function loadSelection() {
+  const key = workspaceStorageKey();
+  try {
+    const stored = await chrome.storage.session.get(key);
+    selectedWorkspace = String(stored?.[key] || "");
   } catch {
     selectedWorkspace = "";
   }
@@ -495,16 +516,22 @@ for (const button of document.querySelectorAll("[data-copy]")) {
   button.addEventListener("click", () => copyText(button.dataset.copy, button));
 }
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && changes.workspace) {
-    selectedWorkspace = String(changes.workspace.newValue || "");
-    renderWorkspaceList();
-    renderCurrentWorkspace();
+  if (area !== "session") {
+    return;
   }
+  const key = workspaceStorageKey();
+  if (!changes[key]) {
+    return;
+  }
+  selectedWorkspace = String(changes[key].newValue || "");
+  renderWorkspaceList();
+  renderCurrentWorkspace();
 });
 
 async function init() {
   ui.extensionVersion.textContent = chrome.runtime.getManifest().version;
   ui.protocolVersion.textContent = String(PROTOCOL_VERSION);
+  await loadWindowIdentity();
   await loadSelection();
   setControls();
   connect();

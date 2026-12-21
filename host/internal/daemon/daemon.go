@@ -44,31 +44,33 @@ type Options struct {
 }
 
 type Daemon struct {
-	opts                Options
-	hub                 *hub
-	ctx                 context.Context
-	activeMu            sync.Mutex
-	active              *activeTurn
-	replaying           bool
-	replayRequestID     string
-	replaySessionID     string
-	replayWorkspace     string
-	replayMode          string
-	replayResumeCommand string
-	wg                  sync.WaitGroup
+	opts                 Options
+	hub                  *hub
+	ctx                  context.Context
+	activeMu             sync.Mutex
+	active               *activeTurn
+	replaying            bool
+	replayConversationID string
+	replayRequestID      string
+	replaySessionID      string
+	replayWorkspace      string
+	replayMode           string
+	replayResumeCommand  string
+	wg                   sync.WaitGroup
 }
 
 type activeTurn struct {
-	id            string
-	requestID     string
-	mode          string
-	workspace     string
-	environment   []string
-	accepted      bool
-	sessionID     string
-	mu            sync.Mutex
-	turn          *cake.Turn
-	stopRequested bool
+	id             string
+	requestID      string
+	conversationID string
+	mode           string
+	workspace      string
+	environment    []string
+	accepted       bool
+	sessionID      string
+	mu             sync.Mutex
+	turn           *cake.Turn
+	stopRequested  bool
 }
 
 func (a *activeTurn) setTurn(turn *cake.Turn) {
@@ -254,6 +256,7 @@ func (d *Daemon) handle(conn net.Conn) {
 			if message.LastSeq != nil {
 				lastSeq = *message.LastSeq
 			}
+			client.conversationID = message.ConversationID
 			if !d.attach(client, lastSeq) {
 				return
 			}
@@ -285,6 +288,10 @@ func (d *Daemon) handle(conn net.Conn) {
 }
 
 func (d *Daemon) prompt(client *client, message protocol.ClientMessage) {
+	if message.ConversationID != "" && message.ConversationID != client.conversationID {
+		d.reject(client, message.RequestID, "invalid_message", "conversation_id does not match hello")
+		return
+	}
 	workspace, mode, err := d.resolveWorkspace(message.Workspace)
 	if err != nil {
 		d.reject(client, message.RequestID, workspaceErrorCode(err), err.Error())
@@ -298,10 +305,11 @@ func (d *Daemon) prompt(client *client, message protocol.ClientMessage) {
 		return
 	}
 	active := &activeTurn{
-		id:        newID("turn"),
-		requestID: message.RequestID,
-		mode:      mode,
-		workspace: workspace,
+		id:             newID("turn"),
+		requestID:      message.RequestID,
+		conversationID: client.conversationID,
+		mode:           mode,
+		workspace:      workspace,
 	}
 	d.active = active
 	d.activeMu.Unlock()
@@ -331,13 +339,15 @@ func (d *Daemon) prompt(client *client, message protocol.ClientMessage) {
 	d.activeMu.Lock()
 	active.accepted = true
 	d.hub.broadcast(protocol.Event{
-		Type:      "turn.accepted",
-		TurnID:    active.id,
-		RequestID: active.requestID,
-		Prompt:    message.Prompt,
-		Workspace: workspace,
-		Mode:      mode,
+		Type:           "turn.accepted",
+		ConversationID: active.conversationID,
+		TurnID:         active.id,
+		RequestID:      active.requestID,
+		Prompt:         message.Prompt,
+		Workspace:      workspace,
+		Mode:           mode,
 	})
+	d.hub.notifyOtherConversations(active.conversationID, true)
 	d.activeMu.Unlock()
 	d.wg.Add(1)
 	go func() {
@@ -377,6 +387,7 @@ func (d *Daemon) runTurn(active *activeTurn, message protocol.ClientMessage, wor
 	var terminal []protocol.Event
 	result := turn.Wait(func(event protocol.Event) {
 		event = sanitizeEvent(event)
+		event.ConversationID = active.conversationID
 		if event.Type == "turn.completed" || event.Type == "turn.failed" {
 			terminal = append(terminal, event)
 			return
@@ -518,6 +529,10 @@ func (d *Daemon) diagnostics(client *client, message protocol.ClientMessage) {
 }
 
 func (d *Daemon) replay(client *client, message protocol.ClientMessage) {
+	if message.ConversationID != "" && message.ConversationID != client.conversationID {
+		d.reject(client, message.RequestID, "invalid_message", "conversation_id does not match hello")
+		return
+	}
 	if d.isBusy() {
 		d.reject(client, message.RequestID, "busy", "")
 		return
@@ -541,24 +556,26 @@ func (d *Daemon) replay(client *client, message protocol.ClientMessage) {
 		d.reject(client, message.RequestID, "session_not_found", "")
 		return
 	}
-	if !d.beginReplay(message.RequestID, message.SessionID, workspace, mode, cake.ResumeCommand(workspace, message.SessionID)) {
+	if !d.beginReplay(message.RequestID, message.SessionID, workspace, mode, cake.ResumeCommand(workspace, message.SessionID), client.conversationID) {
 		d.reject(client, message.RequestID, "busy", "")
 		return
 	}
 	d.wg.Add(1)
 	go func() {
 		defer d.wg.Done()
-		d.runReplay(message.SessionID, workspace, environment)
+		d.runReplay(client.conversationID, message.SessionID, workspace, environment)
 	}()
 }
 
-func (d *Daemon) runReplay(sessionID, workspace string, environment []string) {
+func (d *Daemon) runReplay(conversationID, sessionID, workspace string, environment []string) {
 	result := cake.Replay(d.ctx, cake.Options{
 		Binary:      d.opts.CakeBin,
 		Workspace:   workspace,
 		Environment: environment,
 	}, sessionID, func(event protocol.Event) {
-		d.hub.broadcast(sanitizeEvent(event))
+		event = sanitizeEvent(event)
+		event.ConversationID = conversationID
+		d.hub.broadcast(event)
 	})
 	if d.ctx.Err() != nil {
 		d.finishReplay(nil)
@@ -591,38 +608,50 @@ func (d *Daemon) isBusy() bool {
 	return d.active != nil || d.replaying
 }
 
-func (d *Daemon) beginReplay(requestID, sessionID, workspace, mode, resumeCommand string) bool {
+func (d *Daemon) beginReplay(requestID, sessionID, workspace, mode, resumeCommand, conversationID string) bool {
 	d.activeMu.Lock()
 	defer d.activeMu.Unlock()
 	if d.active != nil || d.replaying {
 		return false
 	}
 	d.replaying = true
+	d.replayConversationID = conversationID
 	d.replayRequestID = requestID
 	d.replaySessionID = sessionID
 	d.replayWorkspace = workspace
 	d.replayMode = mode
 	d.replayResumeCommand = resumeCommand
 	d.hub.broadcast(protocol.Event{
-		Type:          "session.replay.started",
-		SessionID:     sessionID,
-		Workspace:     workspace,
-		Mode:          mode,
-		ResumeCommand: resumeCommand,
+		Type:           "session.replay.started",
+		ConversationID: conversationID,
+		SessionID:      sessionID,
+		Workspace:      workspace,
+		Mode:           mode,
+		ResumeCommand:  resumeCommand,
 	})
+	d.hub.notifyOtherConversations(conversationID, true)
 	return true
 }
 
 func (d *Daemon) finishReplay(terminal *protocol.Event) {
 	d.activeMu.Lock()
+	wasReplaying := d.replaying
+	conversationID := d.replayConversationID
 	d.replaying = false
+	d.replayConversationID = ""
 	d.replayRequestID = ""
 	d.replaySessionID = ""
 	d.replayWorkspace = ""
 	d.replayMode = ""
 	d.replayResumeCommand = ""
 	if terminal != nil {
+		if terminal.ConversationID == "" {
+			terminal.ConversationID = conversationID
+		}
 		d.hub.broadcast(sanitizeEvent(*terminal))
+	}
+	if wasReplaying {
+		d.hub.notifyOtherConversations(conversationID, false)
 	}
 	d.activeMu.Unlock()
 }
@@ -630,35 +659,51 @@ func (d *Daemon) finishReplay(terminal *protocol.Event) {
 func (d *Daemon) attach(client *client, lastSeq uint64) bool {
 	d.activeMu.Lock()
 	defer d.activeMu.Unlock()
-	return d.hub.attach(client, lastSeq, d.operationSnapshotLocked())
+	return d.hub.attach(client, lastSeq, d.operationSnapshotLocked(client.conversationID))
 }
 
 // operationSnapshotLocked reports the active operation to a reconnecting
 // client. The caller holds activeMu; hub.attach takes hub.mu inside, preserving
 // the activeMu -> hub.mu order used by finishWithEvents so a terminal event
 // lands either in replay or after the state message, never between them.
-func (d *Daemon) operationSnapshotLocked() protocol.OperationSnapshot {
+func (d *Daemon) operationSnapshotLocked(conversationID string) protocol.OperationSnapshot {
 	if d.active != nil && d.active.accepted {
-		return protocol.OperationSnapshot{
-			Kind:      protocol.OperationTurn,
-			TurnID:    d.active.id,
-			RequestID: d.active.requestID,
-			Workspace: d.active.workspace,
-			Mode:      d.active.mode,
-			SessionID: d.active.sessionID,
+		if d.active.conversationID == conversationID {
+			return protocol.OperationSnapshot{
+				Kind:           protocol.OperationTurn,
+				ConversationID: d.active.conversationID,
+				TurnID:         d.active.id,
+				RequestID:      d.active.requestID,
+				Workspace:      d.active.workspace,
+				Mode:           d.active.mode,
+				SessionID:      d.active.sessionID,
+			}
 		}
+		return otherConversationBusySnapshot()
 	}
 	if d.replaying {
-		return protocol.OperationSnapshot{
-			Kind:          protocol.OperationReplay,
-			RequestID:     d.replayRequestID,
-			SessionID:     d.replaySessionID,
-			Workspace:     d.replayWorkspace,
-			Mode:          d.replayMode,
-			ResumeCommand: d.replayResumeCommand,
+		if d.replayConversationID == conversationID {
+			return protocol.OperationSnapshot{
+				Kind:           protocol.OperationReplay,
+				ConversationID: d.replayConversationID,
+				RequestID:      d.replayRequestID,
+				SessionID:      d.replaySessionID,
+				Workspace:      d.replayWorkspace,
+				Mode:           d.replayMode,
+				ResumeCommand:  d.replayResumeCommand,
+			}
 		}
+		return otherConversationBusySnapshot()
 	}
 	return protocol.OperationSnapshot{Kind: protocol.OperationIdle}
+}
+
+func otherConversationBusySnapshot() protocol.OperationSnapshot {
+	return protocol.OperationSnapshot{
+		Kind:       protocol.OperationIdle,
+		Busy:       true,
+		BusyReason: protocol.BusyReasonOtherConversation,
+	}
 }
 
 func sessionListed(sessions []protocol.Session, sessionID string) bool {
@@ -683,21 +728,36 @@ func (d *Daemon) finish(active *activeTurn) {
 
 func (d *Daemon) finishWithEvents(active *activeTurn, events []protocol.Event) {
 	d.activeMu.Lock()
-	if d.active == active {
+	wasActive := d.active == active
+	if wasActive {
 		d.active = nil
 	}
 	for _, event := range events {
+		if event.ConversationID == "" {
+			event.ConversationID = active.conversationID
+		}
 		d.hub.broadcast(sanitizeEvent(event))
+	}
+	if wasActive && active.accepted {
+		d.hub.notifyOtherConversations(active.conversationID, false)
 	}
 	d.activeMu.Unlock()
 }
 
 func (d *Daemon) stop(client *client, message protocol.ClientMessage) {
+	if message.ConversationID != "" && message.ConversationID != client.conversationID {
+		d.reject(client, message.RequestID, "invalid_message", "conversation_id does not match hello")
+		return
+	}
 	d.activeMu.Lock()
 	active := d.active
 	d.activeMu.Unlock()
 	if active == nil {
 		d.reject(client, message.RequestID, "no_active_turn", "")
+		return
+	}
+	if active.conversationID != client.conversationID {
+		d.reject(client, message.RequestID, "turn_mismatch", "conversation mismatch")
 		return
 	}
 	if message.TurnID != "" && message.TurnID != active.id {
@@ -712,10 +772,11 @@ func (d *Daemon) stop(client *client, message protocol.ClientMessage) {
 }
 
 type client struct {
-	conn   net.Conn
-	out    chan protocol.ServerMessage
-	mu     sync.Mutex
-	closed bool
+	conn           net.Conn
+	out            chan protocol.ServerMessage
+	mu             sync.Mutex
+	closed         bool
+	conversationID string
 }
 
 func (c *client) enqueue(message protocol.ServerMessage) bool {
@@ -797,24 +858,35 @@ func (h *hub) attach(client *client, lastSeq uint64, operation protocol.Operatio
 		return false
 	}
 	oldest := h.oldest()
+	scoped := client.conversationID != ""
 	if lastSeq > latest {
 		if !client.enqueue(protocol.ResetMessage(oldest, latest, "sequence_ahead")) {
 			return false
 		}
 		lastSeq = 0
 	} else if latest > 0 && len(h.history) == 0 {
-		if !client.enqueue(protocol.ResetMessage(latest+1, latest, "history_expired")) {
-			return false
+		if !scoped || lastSeq > 0 {
+			if !client.enqueue(protocol.ResetMessage(latest+1, latest, "history_expired")) {
+				return false
+			}
+			lastSeq = latest
 		}
-		lastSeq = latest
 	} else if oldest > 0 && lastSeq+1 < oldest {
-		if !client.enqueue(protocol.ResetMessage(oldest, latest, "history_expired")) {
-			return false
+		if !scoped || lastSeq > 0 {
+			if !client.enqueue(protocol.ResetMessage(oldest, latest, "history_expired")) {
+				return false
+			}
+			lastSeq = oldest - 1
 		}
-		lastSeq = oldest - 1
 	}
 	for _, message := range h.history {
-		if message.Seq > lastSeq && !client.enqueue(message) {
+		if message.Seq <= lastSeq {
+			continue
+		}
+		if message.Event == nil || message.Event.ConversationID != client.conversationID {
+			continue
+		}
+		if !client.enqueue(message) {
 			return false
 		}
 	}
@@ -852,6 +924,32 @@ func (h *hub) broadcast(event protocol.Event) {
 		}
 	}
 	for client := range h.clients {
+		if client.conversationID != event.ConversationID {
+			continue
+		}
+		if !client.enqueue(message) {
+			client.close()
+			delete(h.clients, client)
+		}
+	}
+}
+
+// notifyOtherConversations tells connections outside the owning conversation
+// that the single shared operation started or finished. The snapshot is idle
+// for those clients so they never show Stop or an active turn they do not own.
+func (h *hub) notifyOtherConversations(conversationID string, busy bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	operation := protocol.OperationSnapshot{Kind: protocol.OperationIdle}
+	if busy {
+		operation.Busy = true
+		operation.BusyReason = protocol.BusyReasonOtherConversation
+	}
+	message := protocol.StateMessage(h.nextSeq, operation)
+	for client := range h.clients {
+		if client.conversationID == conversationID {
+			continue
+		}
 		if !client.enqueue(message) {
 			client.close()
 			delete(h.clients, client)

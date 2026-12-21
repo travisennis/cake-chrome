@@ -96,6 +96,7 @@ for (const id of [
   "error-detail",
   "error-detail-text",
   "error-dismiss",
+  "remote-busy",
   "setup",
   "setup-settings",
   "setup-copy",
@@ -321,12 +322,20 @@ assert(
 );
 assert(panel.includes('type: "replay"'), "panel.js must hydrate sessions through cake replay");
 assert(
-  panel.includes("chrome.storage.local.set({workspace: selectedWorkspace})"),
-  "panel.js must persist the selected workspace in local storage",
+  !panel.includes("chrome.storage.local.set({workspace: selectedWorkspace})") &&
+    !panel.includes("chrome.storage.local.set({viewStartSeq})"),
+  "workspace and view cursor must not use global local storage",
 );
 assert(
-  panel.includes("chrome.storage.local.set({viewStartSeq})"),
-  "panel.js must persist the view start sequence in local storage",
+  panel.includes("chrome.storage.session.set") &&
+    panel.includes("conversationStorageKey") &&
+    panel.includes("workspaceStorageKey") &&
+    panel.includes("viewStartStorageKey"),
+  "panel.js must keep per-window conversation, workspace, and view cursor in session storage",
+);
+assert(
+  panel.includes("chrome.windows.getCurrent") && panel.includes("conversation_id"),
+  "panel.js must identify the current window and send conversation_id",
 );
 assert(
   !panel.includes("chrome.storage.session.set({lastSeq})"),
@@ -361,6 +370,9 @@ for (const marker of [
   "shouldClearComposer",
   "submissionActions",
   "stateApplies",
+  "eventConversationApplies",
+  "operationConversationApplies",
+  "setRemoteBusy",
   "applyState",
   "errorGuidance",
   "jumpToLatest",
@@ -411,8 +423,14 @@ for (const forbidden of ['type: "prompt"', 'type: "replay"', 'type: "approval"',
   assert(!options.includes(forbidden), `options.js must not send ${forbidden}`);
 }
 assert(
-  options.includes('chrome.storage.local.get("workspace")'),
-  "options.js must read the panel workspace selection",
+  options.includes("chrome.storage.session.get") &&
+    options.includes("chrome.windows.getCurrent") &&
+    options.includes("WORKSPACE_STORAGE_PREFIX"),
+  "options.js must read the current window's panel workspace selection from session storage",
+);
+assert(
+  !options.includes('chrome.storage.local.get("workspace")'),
+  "options.js must not read the retired global workspace selection",
 );
 assert(
   !options.includes("chrome.storage.local.set({workspace:"),
@@ -438,6 +456,10 @@ assert(
 );
 assert(nativeClient.includes("connectNative"), "native-client.js must own the native port");
 assert(nativeClient.includes("chunk_id"), "native-client.js must reassemble chunked messages");
+assert(
+  nativeClient.includes("conversation_id") && nativeClient.includes("conversationId"),
+  "native-client.js must send the window conversation_id in hello",
+);
 
 const css = readFileSync(join(extension, "panel.css"), "utf8");
 for (const marker of [
@@ -473,6 +495,7 @@ for (const marker of [
   ".send-note",
   ".message-status",
   ".message-actions",
+  ".remote-busy",
 ]) {
   assert(css.includes(marker), `panel.css must style ${marker}`);
 }
@@ -525,6 +548,9 @@ for (const marker of [
   "export function shouldClearComposer",
   "export function submissionActions",
   "export function stateApplies",
+  "export function eventConversationApplies",
+  "export function operationConversationApplies",
+  "export const REMOTE_BUSY_REASON",
   "export function errorGuidance",
   "export function isNearBottom",
   "export const SUBMISSION_PENDING",

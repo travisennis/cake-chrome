@@ -4,6 +4,11 @@
   "title": "Cake Chrome protocol v1",
   "description": "Versioned messages exchanged by the Cake Chrome extension and its native host. Messages not covered here may be added in a compatible release; consumers must ignore unknown fields.",
   "$defs": {
+    "conversation_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
     "page": {
       "type": "object",
       "required": ["url", "title", "text"],
@@ -80,7 +85,9 @@
           "type": "object",
           "required": ["kind"],
           "properties": {
-            "kind": {"const": "idle"}
+            "kind": {"const": "idle"},
+            "busy": {"type": "boolean"},
+            "busy_reason": {"type": "string", "maxLength": 200}
           },
           "additionalProperties": true
         },
@@ -89,6 +96,7 @@
           "required": ["kind", "turn_id", "request_id", "workspace", "mode"],
           "properties": {
             "kind": {"const": "turn"},
+            "conversation_id": {"$ref": "#/$defs/conversation_id"},
             "turn_id": {"type": "string", "minLength": 1},
             "request_id": {"type": "string", "minLength": 1},
             "workspace": {"type": "string", "minLength": 1, "maxLength": 4096},
@@ -102,6 +110,7 @@
           "required": ["kind", "request_id", "session_id", "workspace", "mode", "resume_command"],
           "properties": {
             "kind": {"const": "replay"},
+            "conversation_id": {"$ref": "#/$defs/conversation_id"},
             "request_id": {"type": "string", "minLength": 1},
             "session_id": {"type": "string", "minLength": 1, "maxLength": 128},
             "workspace": {"type": "string", "minLength": 1, "maxLength": 4096},
@@ -120,6 +129,7 @@
           "properties": {
             "v": {"const": 1},
             "type": {"const": "hello"},
+            "conversation_id": {"$ref": "#/$defs/conversation_id"},
             "last_seq": {"type": "integer", "minimum": 0}
           },
           "additionalProperties": true
@@ -140,7 +150,8 @@
               "items": {"$ref": "#/$defs/attached_page"}
             },
             "session_id": {"type": "string", "minLength": 1, "maxLength": 128},
-            "workspace": {"type": "string", "maxLength": 4096}
+            "workspace": {"type": "string", "maxLength": 4096},
+            "conversation_id": {"$ref": "#/$defs/conversation_id"}
           },
           "not": {"required": ["page", "pages"]},
           "additionalProperties": true
@@ -185,7 +196,8 @@
             "type": {"const": "replay"},
             "request_id": {"type": "string", "minLength": 1},
             "session_id": {"type": "string", "minLength": 1, "maxLength": 128},
-            "workspace": {"type": "string", "maxLength": 4096}
+            "workspace": {"type": "string", "maxLength": 4096},
+            "conversation_id": {"$ref": "#/$defs/conversation_id"}
           },
           "additionalProperties": true
         },
@@ -196,7 +208,8 @@
             "v": {"const": 1},
             "type": {"const": "stop"},
             "request_id": {"type": "string"},
-            "turn_id": {"type": "string"}
+            "turn_id": {"type": "string"},
+            "conversation_id": {"$ref": "#/$defs/conversation_id"}
           },
           "anyOf": [
             {"required": ["request_id"]},
@@ -223,6 +236,7 @@
           "required": ["type", "turn_id", "request_id", "workspace"],
           "properties": {
             "type": {"const": "turn.accepted"},
+            "conversation_id": {"$ref": "#/$defs/conversation_id"},
             "turn_id": {"type": "string"},
             "request_id": {"type": "string"},
             "workspace": {"type": "string"},
@@ -236,6 +250,7 @@
           "required": ["type", "turn_id", "session_id"],
           "properties": {
             "type": {"const": "turn.started"},
+            "conversation_id": {"$ref": "#/$defs/conversation_id"},
             "turn_id": {"type": "string"},
             "session_id": {"type": "string"},
             "model": {"type": "string"},
@@ -248,6 +263,7 @@
           "required": ["type", "turn_id", "text"],
           "properties": {
             "type": {"const": "assistant.delta"},
+            "conversation_id": {"$ref": "#/$defs/conversation_id"},
             "turn_id": {"type": "string"},
             "item_id": {"type": "string"},
             "text": {"type": "string", "minLength": 1}
@@ -259,6 +275,7 @@
           "required": ["type", "turn_id"],
           "properties": {
             "type": {"const": "assistant.message"},
+            "conversation_id": {"$ref": "#/$defs/conversation_id"},
             "turn_id": {"type": "string"},
             "item_id": {"type": "string"},
             "text": {"type": "string"}
@@ -270,6 +287,7 @@
           "required": ["type", "turn_id"],
           "properties": {
             "type": {"const": "assistant.aborted"},
+            "conversation_id": {"$ref": "#/$defs/conversation_id"},
             "turn_id": {"type": "string"},
             "item_id": {"type": "string"}
           },
@@ -280,6 +298,7 @@
           "required": ["type", "turn_id", "call_id", "name"],
           "properties": {
             "type": {"const": "tool.call"},
+            "conversation_id": {"$ref": "#/$defs/conversation_id"},
             "turn_id": {"type": "string"},
             "call_id": {"type": "string"},
             "name": {"type": "string"},
@@ -292,6 +311,7 @@
           "required": ["type", "turn_id", "call_id"],
           "properties": {
             "type": {"const": "tool.output"},
+            "conversation_id": {"$ref": "#/$defs/conversation_id"},
             "turn_id": {"type": "string"},
             "call_id": {"type": "string"},
             "output": {"type": "string", "maxLength": 64000}
@@ -303,6 +323,7 @@
           "required": ["type", "turn_id", "total_tokens"],
           "properties": {
             "type": {"const": "usage"},
+            "conversation_id": {"$ref": "#/$defs/conversation_id"},
             "turn_id": {"type": "string"},
             "input_tokens": {"type": "integer", "minimum": 0},
             "output_tokens": {"type": "integer", "minimum": 0},
@@ -317,6 +338,7 @@
           "required": ["type", "turn_id", "subtype"],
           "properties": {
             "type": {"const": "turn.completed"},
+            "conversation_id": {"$ref": "#/$defs/conversation_id"},
             "turn_id": {"type": "string"},
             "session_id": {"type": "string"},
             "subtype": {"type": "string"},
@@ -339,6 +361,7 @@
           "required": ["type", "turn_id", "error"],
           "properties": {
             "type": {"const": "turn.failed"},
+            "conversation_id": {"$ref": "#/$defs/conversation_id"},
             "turn_id": {"type": "string"},
             "error": {"type": "string", "minLength": 1}
           },
@@ -349,6 +372,7 @@
           "required": ["type", "session_id", "workspace", "mode"],
           "properties": {
             "type": {"const": "session.replay.started"},
+            "conversation_id": {"$ref": "#/$defs/conversation_id"},
             "session_id": {"type": "string", "minLength": 1, "maxLength": 128},
             "workspace": {"type": "string", "minLength": 1, "maxLength": 4096},
             "mode": {"enum": ["page", "project"]},
@@ -361,6 +385,7 @@
           "required": ["type", "session_id", "role"],
           "properties": {
             "type": {"const": "session.message"},
+            "conversation_id": {"$ref": "#/$defs/conversation_id"},
             "session_id": {"type": "string", "minLength": 1, "maxLength": 128},
             "role": {"enum": ["user", "assistant"]},
             "text": {"type": "string", "maxLength": 64000}
@@ -372,6 +397,7 @@
           "required": ["type", "session_id", "call_id", "name"],
           "properties": {
             "type": {"const": "session.tool_call"},
+            "conversation_id": {"$ref": "#/$defs/conversation_id"},
             "session_id": {"type": "string", "minLength": 1, "maxLength": 128},
             "call_id": {"type": "string", "minLength": 1, "maxLength": 128},
             "name": {"type": "string", "minLength": 1, "maxLength": 128},
@@ -384,6 +410,7 @@
           "required": ["type", "session_id", "call_id"],
           "properties": {
             "type": {"const": "session.tool_output"},
+            "conversation_id": {"$ref": "#/$defs/conversation_id"},
             "session_id": {"type": "string", "minLength": 1, "maxLength": 128},
             "call_id": {"type": "string", "minLength": 1, "maxLength": 128},
             "output": {"type": "string", "maxLength": 64000}
@@ -395,6 +422,7 @@
           "required": ["type", "session_id"],
           "properties": {
             "type": {"const": "session.replay.completed"},
+            "conversation_id": {"$ref": "#/$defs/conversation_id"},
             "session_id": {"type": "string", "minLength": 1, "maxLength": 128},
             "resume_command": {"type": "string"}
           },
@@ -405,6 +433,7 @@
           "required": ["type", "session_id", "error"],
           "properties": {
             "type": {"const": "session.replay.failed"},
+            "conversation_id": {"$ref": "#/$defs/conversation_id"},
             "session_id": {"type": "string", "minLength": 1, "maxLength": 128},
             "error": {"type": "string", "minLength": 1}
           },

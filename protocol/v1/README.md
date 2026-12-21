@@ -17,13 +17,34 @@ the Unix socket, and reverses that direction for host messages.
 `hello` must be the first message on a connection.
 
 ```json
-{"v":1,"type":"hello","last_seq":42}
+{"v":1,"type":"hello","last_seq":42,"conversation_id":"7c0b3f5e-4a2d-4f6e-9d61-2b8c1a7e5f90"}
 ```
 
 `last_seq` is the highest event sequence the extension rendered. The host
 replays newer events. The sequence continues across a daemon restart while the
 persisted history exists. The host replays a `reset` first when the requested
 sequence is ahead or has fallen out of the retained history.
+
+`conversation_id` is optional and at most 128 characters. The extension creates
+one random id per Chrome window in `chrome.storage.session` and sends it in
+`hello`, `prompt`, and `replay`. The host binds each connection to the id from
+`hello`; a connection without one belongs to the legacy empty conversation. A
+`prompt`, `replay`, or `stop` whose `conversation_id` differs from the bound id
+is rejected with `invalid_message`.
+
+Host history is one bounded global sequence shared by all conversations. On
+attach, the host replays only stored events tagged with the connection's
+conversation id (or untagged events for the legacy empty conversation),
+preserving each event's original global `seq`. Sequence gaps left by other
+conversations are expected and are not missing events. A fresh scoped
+connection (`last_seq` 0) does not receive a `history_expired` reset merely
+because earlier global history was trimmed; a connection holding a nonzero
+cursor that fell out of history still does. Live events are delivered only to
+connections bound to the event's conversation. When another conversation owns
+the active turn or replay, the host sends a `state` snapshot with idle
+operation plus `busy: true` and `busy_reason` instead of the active operation;
+that conversation cannot stop the turn (`turn_mismatch`) and its own prompts
+and replays are rejected with `busy` until the operation ends.
 
 ```json
 {"v":1,"type":"prompt","request_id":"req-1","prompt":"Summarize this.","page":{"url":"https://example.com/","title":"Example","text":"...","selection":"..."}}
@@ -42,7 +63,10 @@ either only after the user explicitly attaches a page or pages and can preview
 the attachment before sending. `page` is the single-page compatibility field.
 `pages` carries 1–10 explicit attachments. The host rejects both fields, an
 empty `pages` array, a `pages` entry with neither text nor a selection, and any
-over-limit set with `invalid_message`. `prompt` is required.
+over-limit set with `invalid_message`. `prompt` is required. `conversation_id`
+is optional; when present it must match the id sent in `hello`. The host tags
+the turn's events and active `state` operation with the conversation id and
+delivers them only to that conversation's connections.
 
 `session_id` is optional. When present, the host rechecks that the id belongs
 to the resolved workspace with `cake sessions list --json`, exactly as it does
@@ -107,7 +131,7 @@ credential names or values; it reports only whether the selected credential is
 available from the private file, the process environment, or neither.
 
 ```json
-{"v":1,"type":"replay","request_id":"replay-1","workspace":"/Users/example/Projects/cake","session_id":"7d444840-9dc0-11d1-b245-5ffdce74fad2"}
+{"v":1,"type":"replay","request_id":"replay-1","workspace":"/Users/example/Projects/cake","session_id":"7d444840-9dc0-11d1-b245-5ffdce74fad2","conversation_id":"7c0b3f5e-4a2d-4f6e-9d61-2b8c1a7e5f90"}
 ```
 
 The `replay` request hydrates one listed session through
@@ -116,14 +140,17 @@ session belongs to the resolved workspace, rejects the request with `busy`
 while a turn or another replay is active, and then emits sequenced
 `session.replay.*` and `session.*` events. Loading is read-only; it does not
 resume the session or call a model. The host rejects a session outside the
-workspace with `session_not_found`.
+workspace with `session_not_found`. `conversation_id` is optional and must
+match the id sent in `hello`; replay events are tagged and delivered only to
+that conversation.
 
 ```json
 {"v":1,"type":"stop","request_id":"req-1","turn_id":"turn-1"}
 ```
 
 Both identifiers are optional, but at least one is required. The host rejects a
-stop that does not name the active turn. A stop sends SIGINT to the Cake process
+stop that does not name the active turn, and rejects a stop from another
+conversation with `turn_mismatch`. A stop sends SIGINT to the Cake process
 group; Cake's normal interruption path emits `task_complete` with subtype
 `interrupted`.
 
@@ -138,8 +165,9 @@ group; Cake's normal interruption path emits `task_complete` with subtype
 ```
 
 `latest_seq` is the newest event sequence at attach time. Events with sequence
-numbers greater than the extension's `last_seq` follow, then a `state` snapshot,
-then live events. `capabilities` is optional. This host advertises `pages` and `project-tools`;
+numbers greater than the extension's `last_seq` follow, filtered to the
+connection's conversation, then a `state` snapshot, then live events.
+`capabilities` is optional. This host advertises `pages` and `project-tools`;
 an extension must treat a missing list or a missing `pages` entry as unsupported
 and keep the single-page path. `project-tools` means project turns use Cake's
 configured trust, sandbox, hooks, and tools without per-tool Chrome approval.
@@ -147,23 +175,26 @@ A panel must not send a `workspace` prompt to a host that does not advertise
 `project-tools`; page mode still works. Unknown capabilities are ignored.
 
 ```json
-{"v":1,"type":"state","as_of_seq":42,"operation":{"kind":"turn","turn_id":"turn-1","request_id":"req-1","workspace":"/Users/example/.local/state/cake-chrome/page-workspace","mode":"page","session_id":"7d444840-9dc0-11d1-b245-5ffdce74fad2"}}
+{"v":1,"type":"state","as_of_seq":42,"operation":{"kind":"turn","conversation_id":"7c0b3f5e-4a2d-4f6e-9d61-2b8c1a7e5f90","turn_id":"turn-1","request_id":"req-1","workspace":"/Users/example/.local/state/cake-chrome/page-workspace","mode":"page","session_id":"7d444840-9dc0-11d1-b245-5ffdce74fad2"}}
 ```
 
 After `hello` and any replayed events, the host sends one `state` message before
 registering the connection for live events. `as_of_seq` is the newest event
 sequence reflected by the snapshot. `operation.kind` is `idle`, `turn`, or
-`replay`. A `turn` operation carries `turn_id`, `request_id`, `workspace`, and
-`mode`, plus `session_id` once `turn.started` has been seen; it is reported only
-after `turn.accepted` has been published. A `replay` operation carries
-`request_id`, `session_id`, `workspace`, `mode`, and `resume_command`. An `idle`
-operation has no other fields. `state` is not sequenced or persisted in event
-history. The daemon captures the snapshot under the same lock order as operation
-completion, so a terminal event is either in the replayed history or delivered
-after `state`, never between them. The extension applies a snapshot only when
-`as_of_seq` is at least its highest rendered sequence; it restores control state
-(Stop/Send, current ids, workspace, and replay banner) without rebuilding or
-clearing the transcript.
+`replay`. A `turn` operation carries `conversation_id`, `turn_id`, `request_id`,
+`workspace`, and `mode`, plus `session_id` once `turn.started` has been seen; it
+is reported only after `turn.accepted` has been published. A `replay` operation
+carries `conversation_id`, `request_id`, `session_id`, `workspace`, `mode`, and
+`resume_command`. An `idle` operation has no other fields, except that a
+connection outside the conversation that owns an active operation receives
+`busy: true` and `busy_reason: "Cake is running in another window."` so the
+panel keeps its own view and disables Send/Stop with that notice. `state` is
+not sequenced or persisted in event history. The daemon captures the snapshot
+under the same lock order as operation completion, so a terminal event is
+either in the replayed history or delivered after `state`, never between them.
+The extension applies a snapshot only when `as_of_seq` is at least its highest
+rendered sequence; it restores control state (Stop/Send, current ids, workspace,
+and replay banner) without rebuilding or clearing the transcript.
 
 ```json
 {"v":1,"type":"workspaces","request_id":"ws-1","workspaces":[{"path":"/Users/example/Projects/cake","name":"cake"}]}
@@ -193,13 +224,16 @@ data. A malformed private environment file is reported without the variable name
 that caused the parse error; the host log keeps the detail.
 
 ```json
-{"v":1,"type":"event","seq":43,"event":{"type":"assistant.delta","turn_id":"turn-1","item_id":"msg-1","text":"The page"}}
+{"v":1,"type":"event","seq":43,"event":{"type":"assistant.delta","conversation_id":"7c0b3f5e-4a2d-4f6e-9d61-2b8c1a7e5f90","turn_id":"turn-1","item_id":"msg-1","text":"The page"}}
 ```
 
 `seq` is a monotonically increasing sequence for the persisted host history. It
 continues across daemon restarts while the history file exists, and it is not a
 turn-local counter. Consumers must ignore a sequence they have already rendered
-and must not assume gaps are deliverable.
+and must not assume gaps are deliverable. Every event is tagged with the
+`conversation_id` of the connection that started its turn or replay and is
+stored once in the shared bounded history; live delivery and replay filtering
+are per conversation. Untagged events belong to the legacy empty conversation.
 
 ```json
 {"v":1,"type":"reset","oldest_seq":100,"latest_seq":140,"reason":"history_expired"}
@@ -209,7 +243,9 @@ and must not assume gaps are deliverable.
 extension clears the transcript, sets its cursor to `oldest_seq - 1`, and
 renders the events that follow. Reasons are `history_expired` (the history was
 trimmed or removed) and `sequence_ahead` (the extension held a sequence from a
-history the host no longer has).
+history the host no longer has). A fresh scoped connection starting at 0 is not
+sent `history_expired` when older global events from other conversations were
+trimmed; it simply receives any retained events for its conversation.
 
 ```json
 {"v":1,"type":"error","request_id":"req-1","code":"busy","message":"a turn or session replay is already running"}
@@ -219,7 +255,9 @@ Errors are not turn events and do not consume a sequence. Codes currently
 include `invalid_json`, `invalid_message`, `hello_required`, `already_attached`,
 `busy`, `no_active_turn`, `turn_mismatch`, `request_mismatch`,
 `workspace_not_allowed`, `workspaces_unavailable`, `sessions_unavailable`,
-`session_not_found`, and `environment_unavailable`. Every error message is a
+`session_not_found`, and `environment_unavailable`. A `conversation_id` that
+does not match the connection's `hello` id is `invalid_message`; a stop from a
+different conversation is `turn_mismatch`. Every error message is a
 fixed string per code; the host never interpolates parser errors, paths, file
 modes, line numbers, child stderr, variable names, or values. Raw diagnostics
 stay in the host log and `cake-chrome-host doctor`; the panel supplies the
@@ -250,6 +288,13 @@ the workspace; `session_not_found` means the requested id was not in that list.
 | `session.replay.completed` | `session_id` | The stored transcript finished loading. `resume_command` may be present. |
 | `session.replay.failed` | `session_id`, `error` | Cake replay failed or the host restarted mid-hydration; `error` is a fixed safe message. |
 
+All events carry the optional `conversation_id` tag; events without one belong
+to the legacy empty conversation. Only connections bound to the same
+conversation receive the event live or in replay. `turn.accepted` through
+`turn.failed` are scoped to the conversation that submitted the prompt;
+`session.replay.*` and `session.*` are scoped to the conversation that requested
+the replay.
+
 All event error fields use only fixed, bounded safe messages. Missing-credential
 failures are detected host-side from Cake's missing-credential text
 (`Environment variable 'NAME' is not set`) and point to `cake-chrome-host doctor`
@@ -264,7 +309,8 @@ with a generic safe message before replay and the next rewrite.
 `task_complete.usage` remains the aggregate. `usage` events are per-attempt and
 exist only to show context pressure. Session replay events are sequenced and
 persisted like turn events, so an attached panel can deduplicate and reconnect
-by `seq`.
+by `seq`; because the sequence is global, a conversation's replayed events may
+skip sequence numbers belonging to other conversations.
 
 `turn.accepted.prompt` is the user's typed question exactly as accepted, bounded
 to 120,000 UTF-8 bytes. A current host always populates it for a newly accepted
@@ -285,6 +331,18 @@ accepted and can be retried explicitly. A `reset` that drops the evidence keeps
 the question unconfirmed instead of silently resending it. Failures after
 acceptance (`turn.failed` or `is_error` `turn.completed`) remain sent turns. This
 needs no protocol shape change.
+
+## Conversation scoping compatibility
+
+Conversation ids are additive on protocol v1. An old host ignores
+`conversation_id` and emits untagged events and operations; a current panel
+treats a missing tag as applicable, so single-window use continues to work. An
+old panel sends no `conversation_id` and therefore belongs to the legacy empty
+conversation: it receives only untagged history and events, ignores the added
+`busy` fields on `state`, and gets `busy` if it sends while a scoped window is
+running. A current host and panel keep one active turn or replay globally while
+giving each Chrome window its own conversation, transcript cursor, workspace
+selection, and history view.
 
 ## Retired approval bridge
 

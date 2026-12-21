@@ -1180,22 +1180,277 @@ func TestAttachStateRestoresActiveReplay(t *testing.T) {
 func TestAttachStateIgnoresPreAcceptTurn(t *testing.T) {
 	d := &Daemon{hub: newHub("test", nil, nil, 0)}
 	d.active = &activeTurn{
-		id:        "turn-pre",
-		requestID: "req-pre",
-		mode:      "page",
-		workspace: "/tmp/page",
-		accepted:  false,
+		id:             "turn-pre",
+		requestID:      "req-pre",
+		conversationID: "conv-a",
+		mode:           "page",
+		workspace:      "/tmp/page",
+		accepted:       false,
 	}
-	client := &client{out: make(chan protocol.ServerMessage, 4)}
+	for _, conversationID := range []string{"conv-a", "conv-b"} {
+		client := &client{out: make(chan protocol.ServerMessage, 4), conversationID: conversationID}
+		if !d.attach(client, 0) {
+			t.Fatal("attach failed")
+		}
+		if hello := <-client.out; hello.Type != "hello" {
+			t.Fatalf("expected hello, got %+v", hello)
+		}
+		state := <-client.out
+		if state.Type != "state" || state.AsOfSeq == nil || *state.AsOfSeq != 0 || state.Operation == nil || state.Operation.Kind != protocol.OperationIdle || state.Operation.Busy {
+			t.Fatalf("pre-accept state for %s = %+v, want idle", conversationID, state)
+		}
+	}
+	d.active.accepted = true
+	client := &client{out: make(chan protocol.ServerMessage, 4), conversationID: "conv-b"}
 	if !d.attach(client, 0) {
 		t.Fatal("attach failed")
 	}
-	if hello := <-client.out; hello.Type != "hello" {
-		t.Fatalf("expected hello, got %+v", hello)
-	}
+	<-client.out
 	state := <-client.out
-	if state.Type != "state" || state.AsOfSeq == nil || *state.AsOfSeq != 0 || state.Operation == nil || state.Operation.Kind != protocol.OperationIdle {
-		t.Fatalf("pre-accept state = %+v, want idle", state)
+	if state.Operation == nil || state.Operation.Kind != protocol.OperationIdle || !state.Operation.Busy || state.Operation.BusyReason != protocol.BusyReasonOtherConversation {
+		t.Fatalf("accepted other-conversation state = %+v, want busy", state)
+	}
+}
+
+func TestConversationScopesEventsBusyStateAndStop(t *testing.T) {
+	root := shortTempDir(t)
+	childStarted := filepath.Join(root, "child-started")
+	taskStarted := filepath.Join(root, "task-started")
+	releaseStart := filepath.Join(root, "release-start")
+	releaseEnd := filepath.Join(root, "release-end")
+	t.Setenv("CAKE_CHROME_TEST_CHILD_STARTED", childStarted)
+	t.Setenv("CAKE_CHROME_TEST_TASK_STARTED", taskStarted)
+	t.Setenv("CAKE_CHROME_TEST_RELEASE_START", releaseStart)
+	t.Setenv("CAKE_CHROME_TEST_RELEASE_END", releaseEnd)
+	binary := writeCake(t, root, gatedTurnCake)
+	ctx, cancel := context.WithCancel(context.Background())
+	socket, wait := startDaemon(t, ctx, root, binary)
+	defer func() {
+		cancel()
+		wait()
+	}()
+
+	connA := dial(t, socket)
+	defer connA.Close()
+	sendHelloWithConversation(t, connA, 0, "conv-a")
+	expectIdleState(t, connA, ptr(uint64(0)))
+
+	connB := dial(t, socket)
+	defer connB.Close()
+	sendHelloWithConversation(t, connB, 0, "conv-b")
+	expectIdleState(t, connB, ptr(uint64(0)))
+
+	sendClient(t, connA, protocol.ClientMessage{
+		V:              1,
+		Type:           "prompt",
+		ConversationID: "conv-a",
+		RequestID:      "req-a",
+		Prompt:         "From window A.",
+	})
+	var accepted protocol.Event
+	var acceptedSeq uint64
+	for acceptedSeq == 0 {
+		message := readServer(t, connA)
+		if message.Type == "error" {
+			t.Fatalf("conversation A error: %+v", message)
+		}
+		if message.Type == "event" && message.Event != nil && message.Event.Type == "turn.accepted" {
+			accepted = *message.Event
+			acceptedSeq = message.Seq
+		}
+	}
+	if accepted.ConversationID != "conv-a" {
+		t.Fatalf("turn.accepted conversation = %q, want conv-a", accepted.ConversationID)
+	}
+	readFileEventually(t, childStarted)
+
+	busyState := readState(t, connB)
+	if busyState.AsOfSeq == nil || *busyState.AsOfSeq != acceptedSeq {
+		t.Fatalf("conversation B busy state as_of_seq = %v, want %d", busyState.AsOfSeq, acceptedSeq)
+	}
+	if busyState.Operation.Kind != protocol.OperationIdle || !busyState.Operation.Busy || busyState.Operation.BusyReason != protocol.BusyReasonOtherConversation {
+		t.Fatalf("conversation B busy state = %+v", *busyState.Operation)
+	}
+
+	sendClient(t, connB, protocol.ClientMessage{
+		V:              1,
+		Type:           "prompt",
+		ConversationID: "conv-b",
+		RequestID:      "req-b-busy",
+		Prompt:         "Rejected while A runs.",
+	})
+	busyError := readServer(t, connB)
+	if busyError.Type != "error" || busyError.Code != "busy" {
+		t.Fatalf("conversation B concurrent prompt = %+v, want busy error", busyError)
+	}
+
+	sendClient(t, connB, protocol.ClientMessage{
+		V:              1,
+		Type:           "stop",
+		ConversationID: "conv-b",
+		RequestID:      "req-stop",
+		TurnID:         accepted.TurnID,
+	})
+	stopError := readServer(t, connB)
+	if stopError.Type != "error" || stopError.Code != "turn_mismatch" {
+		t.Fatalf("conversation B stop = %+v, want turn_mismatch", stopError)
+	}
+
+	lateOther := dial(t, socket)
+	defer lateOther.Close()
+	sendHelloWithConversation(t, lateOther, 0, "conv-b")
+	lateBusy := readState(t, lateOther)
+	if lateBusy.Operation.Kind != protocol.OperationIdle || !lateBusy.Operation.Busy || lateBusy.Operation.BusyReason != protocol.BusyReasonOtherConversation {
+		t.Fatalf("late conversation B attach state = %+v", *lateBusy.Operation)
+	}
+
+	owner := dial(t, socket)
+	defer owner.Close()
+	sendHelloWithConversation(t, owner, 0, "conv-a")
+	ownerReplay := readServer(t, owner)
+	if ownerReplay.Type != "event" || ownerReplay.Event == nil || ownerReplay.Event.Type != "turn.accepted" || ownerReplay.Event.ConversationID != "conv-a" {
+		t.Fatalf("conversation A replay = %+v", ownerReplay)
+	}
+	ownerState := readState(t, owner)
+	if ownerState.Operation.Kind != protocol.OperationTurn || ownerState.Operation.ConversationID != "conv-a" || ownerState.Operation.TurnID != accepted.TurnID {
+		t.Fatalf("conversation A attach state = %+v", *ownerState.Operation)
+	}
+
+	if err := os.WriteFile(releaseStart, []byte("release"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	readFileEventually(t, taskStarted)
+	if err := os.WriteFile(releaseEnd, []byte("release"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var completedSeq uint64
+	for completedSeq == 0 {
+		message := readServer(t, connA)
+		if message.Type == "error" {
+			t.Fatalf("conversation A error: %+v", message)
+		}
+		if message.Type == "event" && message.Event != nil {
+			if message.Event.ConversationID != "conv-a" {
+				t.Fatalf("conversation A event %s carried conversation %q", message.Event.Type, message.Event.ConversationID)
+			}
+			if message.Event.Type == "turn.completed" {
+				completedSeq = message.Seq
+			}
+		}
+	}
+	idleState := readState(t, connB)
+	if idleState.AsOfSeq == nil || *idleState.AsOfSeq != completedSeq || idleState.Operation.Kind != protocol.OperationIdle || idleState.Operation.Busy {
+		t.Fatalf("conversation B post-turn state = %+v", idleState)
+	}
+
+	sendClient(t, connB, protocol.ClientMessage{
+		V:              1,
+		Type:           "prompt",
+		ConversationID: "conv-b",
+		RequestID:      "req-b",
+		Prompt:         "From window B.",
+	})
+	var bAccepted protocol.Event
+	for bAccepted.TurnID == "" {
+		message := readServer(t, connB)
+		if message.Type == "error" {
+			t.Fatalf("conversation B error: %+v", message)
+		}
+		if message.Type == "event" && message.Event != nil && message.Event.Type == "turn.accepted" {
+			bAccepted = *message.Event
+		}
+	}
+	if bAccepted.ConversationID != "conv-b" {
+		t.Fatalf("conversation B turn.accepted = %q, want conv-b", bAccepted.ConversationID)
+	}
+
+	busyForA := readState(t, connA)
+	if busyForA.Operation.Kind != protocol.OperationIdle || !busyForA.Operation.Busy || busyForA.Operation.BusyReason != protocol.BusyReasonOtherConversation {
+		t.Fatalf("conversation A busy state after B started = %+v", *busyForA.Operation)
+	}
+
+	var bCompleted bool
+	for !bCompleted {
+		message := readServer(t, connB)
+		if message.Type == "error" {
+			t.Fatalf("conversation B error: %+v", message)
+		}
+		if message.Type == "event" && message.Event != nil {
+			if message.Event.ConversationID != "conv-b" {
+				t.Fatalf("conversation B event %s carried conversation %q", message.Event.Type, message.Event.ConversationID)
+			}
+			if message.Event.Type == "turn.completed" {
+				bCompleted = true
+			}
+		}
+	}
+	idleForA := readState(t, connA)
+	if idleForA.Operation.Kind != protocol.OperationIdle || idleForA.Operation.Busy {
+		t.Fatalf("conversation A post-B state = %+v", idleForA)
+	}
+}
+
+func TestConversationScopesReplayEvents(t *testing.T) {
+	root := shortTempDir(t)
+	t.Setenv("CAKE_CHROME_TEST_SESSION_CWD", filepath.Join(root, "session-cwd"))
+	t.Setenv("CAKE_CHROME_TEST_SESSION_ARGS", filepath.Join(root, "session-args"))
+	t.Setenv("CAKE_CHROME_TEST_REPLAY_CWD", filepath.Join(root, "replay-cwd"))
+	t.Setenv("CAKE_CHROME_TEST_REPLAY_ARGS", filepath.Join(root, "replay-args"))
+	t.Setenv("CAKE_CHROME_TEST_REPLAY_DELAY", "0.4")
+	binary := writeCake(t, root, sessionCake)
+	ctx, cancel := context.WithCancel(context.Background())
+	socket, wait := startDaemon(t, ctx, root, binary)
+	defer func() {
+		cancel()
+		wait()
+	}()
+
+	connA := dial(t, socket)
+	defer connA.Close()
+	sendHelloWithConversation(t, connA, 0, "conv-a")
+	expectIdleState(t, connA, ptr(uint64(0)))
+
+	connB := dial(t, socket)
+	defer connB.Close()
+	sendHelloWithConversation(t, connB, 0, "conv-b")
+	expectIdleState(t, connB, ptr(uint64(0)))
+
+	sessionID := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	sendClient(t, connA, protocol.ClientMessage{
+		V:              1,
+		Type:           "replay",
+		ConversationID: "conv-a",
+		RequestID:      "replay-a",
+		SessionID:      sessionID,
+	})
+	started := readServer(t, connA)
+	if started.Type != "event" || started.Event == nil || started.Event.Type != "session.replay.started" || started.Event.ConversationID != "conv-a" {
+		t.Fatalf("replay start = %+v", started)
+	}
+	busyState := readState(t, connB)
+	if busyState.Operation.Kind != protocol.OperationIdle || !busyState.Operation.Busy || busyState.Operation.BusyReason != protocol.BusyReasonOtherConversation {
+		t.Fatalf("conversation B replay busy state = %+v", *busyState.Operation)
+	}
+
+	var completedSeq uint64
+	for completedSeq == 0 {
+		message := readServer(t, connA)
+		if message.Type == "error" {
+			t.Fatalf("replay error: %+v", message)
+		}
+		if message.Type == "event" && message.Event != nil {
+			if message.Event.ConversationID != "conv-a" {
+				t.Fatalf("replay event %s carried conversation %q", message.Event.Type, message.Event.ConversationID)
+			}
+			if message.Event.Type == "session.replay.completed" {
+				completedSeq = message.Seq
+			}
+		}
+	}
+	idleState := readState(t, connB)
+	if idleState.AsOfSeq == nil || *idleState.AsOfSeq != completedSeq || idleState.Operation.Kind != protocol.OperationIdle || idleState.Operation.Busy {
+		t.Fatalf("conversation B post-replay state = %+v", idleState)
 	}
 }
 
@@ -1367,7 +1622,12 @@ func sendClient(t *testing.T, conn *testClient, message protocol.ClientMessage) 
 
 func sendHello(t *testing.T, conn *testClient, lastSeq uint64) protocol.ServerMessage {
 	t.Helper()
-	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(lastSeq)})
+	return sendHelloWithConversation(t, conn, lastSeq, "")
+}
+
+func sendHelloWithConversation(t *testing.T, conn *testClient, lastSeq uint64, conversationID string) protocol.ServerMessage {
+	t.Helper()
+	sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "hello", LastSeq: ptr(lastSeq), ConversationID: conversationID})
 	hello := readServer(t, conn)
 	if hello.Type != "hello" {
 		t.Fatalf("expected hello, got %+v", hello)

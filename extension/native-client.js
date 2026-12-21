@@ -9,7 +9,7 @@ export function createNativeClient({onMessage, onDisconnect, onError} = {}) {
   let disconnectListener = null;
   let chunkBuffers = new Map();
 
-  function connect(lastSeq = 0) {
+  function connect(lastSeq = 0, conversationId = "") {
     detach();
     chunkBuffers.clear();
     const next = chrome.runtime.connectNative(HOST);
@@ -34,11 +34,15 @@ export function createNativeClient({onMessage, onDisconnect, onError} = {}) {
     };
     next.onMessage.addListener(messageListener);
     next.onDisconnect.addListener(disconnectListener);
-    const sent = post({
+    const hello = {
       v: PROTOCOL_VERSION,
       type: "hello",
       last_seq: Math.max(0, Number(lastSeq) || 0),
-    });
+    };
+    if (conversationId) {
+      hello.conversation_id = String(conversationId);
+    }
+    const sent = post(hello);
     if (!sent) {
       detach();
       chunkBuffers.clear();

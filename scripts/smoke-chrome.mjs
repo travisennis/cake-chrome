@@ -1759,7 +1759,7 @@ async function runSmoke() {
   }, 5_000);
   note("Copy: history resume command");
   const historyCursor = await evaluate(
-    "chrome.storage.local.get('viewStartSeq').then((value) => Number.isInteger(value.viewStartSeq) ? value.viewStartSeq : -1)",
+    "(async () => { const current = await chrome.windows.getCurrent(); const key = 'viewStartSeq:' + current.id; const stored = await chrome.storage.session.get(key); return Number.isInteger(stored?.[key]) ? stored[key] : -1; })()",
   );
 
   await evaluate("document.getElementById('history-new').click()");
@@ -1784,7 +1784,7 @@ async function runSmoke() {
   note("History: new session restored the composer");
   await waitFor("new view cursor", async () => {
     const stored = await evaluate(
-      "chrome.storage.local.get('viewStartSeq').then((value) => Number.isInteger(value.viewStartSeq) ? value.viewStartSeq : -1)",
+      "(async () => { const current = await chrome.windows.getCurrent(); const key = 'viewStartSeq:' + current.id; const stored = await chrome.storage.session.get(key); return Number.isInteger(stored?.[key]) ? stored[key] : -1; })()",
     );
     return Number.isInteger(stored) && stored > historyCursor ? stored : false;
   }, 3_000);

@@ -266,9 +266,10 @@ func interruptedOperation(history []protocol.ServerMessage) *protocol.Event {
 			}
 			if event.TurnID != "" {
 				return &protocol.Event{
-					Type:   "turn.failed",
-					TurnID: event.TurnID,
-					Error:  eventErrorHostRestartedTurn,
+					Type:           "turn.failed",
+					ConversationID: event.ConversationID,
+					TurnID:         event.TurnID,
+					Error:          eventErrorHostRestartedTurn,
 				}
 			}
 		case "session.replay.started":
@@ -277,9 +278,10 @@ func interruptedOperation(history []protocol.ServerMessage) *protocol.Event {
 			}
 			if event.SessionID != "" {
 				return &protocol.Event{
-					Type:      "session.replay.failed",
-					SessionID: event.SessionID,
-					Error:     eventErrorHostRestartedReplay,
+					Type:           "session.replay.failed",
+					ConversationID: event.ConversationID,
+					SessionID:      event.SessionID,
+					Error:          eventErrorHostRestartedReplay,
 				}
 			}
 		case "turn.completed", "turn.failed", "session.replay.completed", "session.replay.failed":
@@ -292,16 +294,18 @@ func interruptedOperation(history []protocol.ServerMessage) *protocol.Event {
 func interruptedTail(last *protocol.Event) *protocol.Event {
 	if isSessionEvent(last.Type) && last.SessionID != "" {
 		return &protocol.Event{
-			Type:      "session.replay.failed",
-			SessionID: last.SessionID,
-			Error:     eventErrorHostRestartedReplay,
+			Type:           "session.replay.failed",
+			ConversationID: last.ConversationID,
+			SessionID:      last.SessionID,
+			Error:          eventErrorHostRestartedReplay,
 		}
 	}
 	if last.TurnID != "" {
 		return &protocol.Event{
-			Type:   "turn.failed",
-			TurnID: last.TurnID,
-			Error:  eventErrorHostRestartedTurn,
+			Type:           "turn.failed",
+			ConversationID: last.ConversationID,
+			TurnID:         last.TurnID,
+			Error:          eventErrorHostRestartedTurn,
 		}
 	}
 	return nil

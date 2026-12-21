@@ -3,6 +3,12 @@ import test from "node:test";
 
 import {ATTACHMENT_DRAFT_KEY} from "../extension/attachments.js";
 
+const TEST_WINDOW_ID = 1;
+const CONVERSATION_KEY = `conversation:${TEST_WINDOW_ID}`;
+const WORKSPACE_KEY = `workspace:${TEST_WINDOW_ID}`;
+const VIEW_START_KEY = `viewStartSeq:${TEST_WINDOW_ID}`;
+const ATTACHMENT_KEY = `${ATTACHMENT_DRAFT_KEY}:${TEST_WINDOW_ID}`;
+
 function element(tag = "div") {
   return {
     tagName: String(tag).toUpperCase(),
@@ -81,6 +87,7 @@ function installDom() {
     },
     createElement(tag) { return element(tag); },
     addEventListener() {},
+    querySelectorAll() { return []; },
   };
   document.activeElement = document.body;
   globalThis.document = document;
@@ -144,6 +151,10 @@ function installChrome(extraTabs = [], {local = {}, session = {}} = {}) {
     {id: 2, windowId: 1, index: 1, title: "Active", url: "https://active.example/article", active: true},
     ...extraTabs,
   ];
+  const storageListeners = [];
+  const emitStorageChange = (changes, area) => {
+    for (const listener of storageListeners) listener(changes, area);
+  };
   globalThis.chrome = {
     runtime: {
       connectNative() { return port; },
@@ -161,7 +172,7 @@ function installChrome(extraTabs = [], {local = {}, session = {}} = {}) {
         async set(values) { Object.assign(sessionState, values); },
         async remove(key) { storageRemove(sessionState, key); },
       },
-      onChanged: {addListener() {}},
+      onChanged: {addListener(fn) { storageListeners.push(fn); }},
     },
     tabs: {
       async query(query) {
@@ -201,7 +212,7 @@ function installChrome(extraTabs = [], {local = {}, session = {}} = {}) {
       },
     },
   };
-  return {port, tabs, localState, sessionState};
+  return {port, tabs, localState, sessionState, emitStorageChange};
 }
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -267,7 +278,7 @@ function submissionNodes(elements, text = null) {
 
 function panelHarness(query) {
   const {elements, document} = installDom();
-  const {port, tabs, localState, sessionState} = installChrome([], {local: {viewStartSeq: 0}});
+  const {port, tabs, localState, sessionState} = installChrome([], {session: {[VIEW_START_KEY]: 0}});
   const panelURL = new URL(`../extension/panel.js?case=${query}`, import.meta.url).href;
   return {elements, document, port, tabs, localState, sessionState, panelURL};
 }
@@ -294,6 +305,204 @@ async function sendQuestion(harness, text) {
   await flush();
   return harness.port.sent.findLast((message) => message.type === "prompt");
 }
+
+test("panel sends its per-window conversation id in hello and prompts", async () => {
+  const {elements} = installDom();
+  const {port, sessionState, localState} = installChrome([], {
+    session: {
+      [CONVERSATION_KEY]: "conv-window-1",
+      [WORKSPACE_KEY]: "/tmp/project",
+      [VIEW_START_KEY]: 5,
+    },
+  });
+  const panelURL = new URL("../extension/panel.js?case=007-conversation", import.meta.url).href;
+  await import(panelURL);
+  for (let i = 0; i < 4; i += 1) await flush();
+
+  const hello = port.sent.find((message) => message.type === "hello");
+  assert.equal(hello.conversation_id, "conv-window-1");
+  assert.equal(hello.last_seq, 5);
+  assert.equal(sessionState[CONVERSATION_KEY], "conv-window-1");
+
+  port.emit({
+    v: 1,
+    type: "hello",
+    protocol_version: 1,
+    capabilities: ["pages", "project-tools"],
+    latest_seq: 6,
+  });
+  port.emit({v: 1, type: "workspaces", workspaces: [{path: "/tmp/project", name: "Project"}]});
+  for (let i = 0; i < 3; i += 1) await flush();
+  assert.equal(elements.get("workspace").value, "/tmp/project");
+  assert.equal(sessionState[WORKSPACE_KEY], "/tmp/project");
+  assert.equal(localState.workspace, undefined);
+  assert.equal(localState.viewStartSeq, undefined);
+
+  elements.get("prompt").value = "Window one question.";
+  elements.get("send").click();
+  await flush();
+  const prompt = port.sent.findLast((message) => message.type === "prompt");
+  assert.equal(prompt.conversation_id, "conv-window-1");
+  assert.equal(prompt.workspace, "/tmp/project");
+});
+
+test("panel creates and persists one conversation id per window", async () => {
+  installDom();
+  const {port, sessionState} = installChrome([], {session: {}});
+  const panelURL = new URL("../extension/panel.js?case=007-new-conversation", import.meta.url).href;
+  await import(panelURL);
+  for (let i = 0; i < 4; i += 1) await flush();
+
+  const hello = port.sent.find((message) => message.type === "hello");
+  assert.match(hello.conversation_id, /^[0-9a-f-]{36}$/);
+  assert.equal(sessionState[CONVERSATION_KEY], hello.conversation_id);
+  assert.equal(sessionState["conversation:2"], undefined);
+});
+
+test("workspace and view cursor are scoped to the current window", async () => {
+  const {elements} = installDom();
+  const {port, sessionState, localState} = installChrome([], {
+    session: {
+      "conversation:1": "conv-one",
+      "conversation:2": "conv-two",
+      "workspace:1": "/tmp/window-one",
+      "workspace:2": "/tmp/window-two",
+      "viewStartSeq:1": 9,
+      "viewStartSeq:2": 4,
+    },
+  });
+  globalThis.chrome.windows.getCurrent = async () => ({id: 2});
+  const panelURL = new URL("../extension/panel.js?case=007-window-scope", import.meta.url).href;
+  await import(panelURL);
+  for (let i = 0; i < 4; i += 1) await flush();
+
+  const hello = port.sent.find((message) => message.type === "hello");
+  assert.equal(hello.conversation_id, "conv-two");
+  assert.equal(hello.last_seq, 4);
+  assert.equal(sessionState["workspace:1"], "/tmp/window-one");
+  assert.equal(sessionState["viewStartSeq:1"], 9);
+
+  port.emit({
+    v: 1,
+    type: "hello",
+    protocol_version: 1,
+    capabilities: ["pages", "project-tools"],
+    latest_seq: 10,
+  });
+  port.emit({v: 1, type: "workspaces", workspaces: [{path: "/tmp/window-two", name: "Window two"}]});
+  for (let i = 0; i < 3; i += 1) await flush();
+  assert.equal(elements.get("workspace").value, "/tmp/window-two");
+  assert.equal(sessionState["workspace:2"], "/tmp/window-two");
+  assert.equal(sessionState["workspace:1"], "/tmp/window-one");
+  assert.equal(localState.workspace, undefined);
+  assert.equal(localState.viewStartSeq, undefined);
+});
+
+test("options page reads the current window's workspace selection", async () => {
+  const {elements} = installDom();
+  const {port, sessionState, emitStorageChange} = installChrome([], {
+    session: {"workspace:1": "/tmp/window-one", "workspace:2": "/tmp/window-two"},
+  });
+  globalThis.chrome.windows.getCurrent = async () => ({id: 2});
+  globalThis.chrome.runtime.getManifest = () => ({version: "0.2.0"});
+  const optionsURL = new URL("../extension/options.js?case=007-options", import.meta.url).href;
+  await import(optionsURL);
+  for (let i = 0; i < 4; i += 1) await flush();
+
+  assert.equal(
+    elements.get("current-workspace").textContent,
+    "Current selection: /tmp/window-two (not in the host allowlist).",
+  );
+  assert.equal(sessionState["workspace:1"], "/tmp/window-one");
+
+  port.emit({v: 1, type: "hello", protocol_version: 1, daemon_version: "dev"});
+  await flush();
+  const request = port.sent.find((message) => message.type === "workspaces");
+  assert.ok(request, "options page requests the workspace allowlist");
+  port.emit({
+    v: 1,
+    type: "workspaces",
+    request_id: request.request_id,
+    workspaces: [
+      {path: "/tmp/window-one", name: "One"},
+      {path: "/tmp/window-two", name: "Two"},
+    ],
+  });
+  await flush();
+  assert.equal(elements.get("current-workspace").textContent, "Current selection: Two — /tmp/window-two");
+
+  emitStorageChange({"workspace:2": {newValue: "/tmp/window-one"}}, "session");
+  await flush();
+  assert.equal(elements.get("current-workspace").textContent, "Current selection: One — /tmp/window-one");
+});
+
+test("panel shows the shared busy notice and ignores other conversations", async () => {
+  const {elements} = installDom();
+  const {port} = installChrome([], {
+    session: {[CONVERSATION_KEY]: "conv-a", [VIEW_START_KEY]: 0},
+  });
+  const panelURL = new URL("../extension/panel.js?case=007-busy", import.meta.url).href;
+  await import(panelURL);
+  for (let i = 0; i < 4; i += 1) await flush();
+  port.emit({v: 1, type: "hello", protocol_version: 1, capabilities: ["pages"], latest_seq: 1});
+  for (let i = 0; i < 3; i += 1) await flush();
+  elements.get("prompt").value = "Window A question";
+  elements.get("prompt").emit("input");
+  await flush();
+  assert.equal(elements.get("send").disabled, false);
+
+  port.emit({
+    v: 1,
+    type: "event",
+    seq: 1,
+    event: {type: "assistant.message", turn_id: "turn-b", conversation_id: "conv-b", text: "Other window"},
+  });
+  await flush();
+  assert.equal(transcriptEntries(elements).length, 0, "another conversation's event is ignored");
+
+  port.emit({
+    v: 1,
+    type: "state",
+    as_of_seq: 1,
+    operation: {
+      kind: "turn",
+      conversation_id: "conv-b",
+      turn_id: "turn-b",
+      request_id: "req-b",
+      workspace: "",
+      mode: "page",
+    },
+  });
+  await flush();
+  assert.equal(elements.get("stop").hidden, true, "another conversation's turn is ignored");
+
+  port.emit({
+    v: 1,
+    type: "state",
+    as_of_seq: 1,
+    operation: {kind: "idle", busy: true, busy_reason: "Cake is running in another window."},
+  });
+  await flush();
+  assert.equal(elements.get("remote-busy").hidden, false);
+  assert.equal(elements.get("send").disabled, true);
+  assert.match(elements.get("send-note").textContent, /another window/i);
+
+  port.emit({v: 1, type: "state", as_of_seq: 1, operation: {kind: "idle"}});
+  await flush();
+  assert.equal(elements.get("remote-busy").hidden, true);
+  assert.equal(elements.get("send").disabled, false);
+
+  port.emit({
+    v: 1,
+    type: "event",
+    seq: 1,
+    event: {type: "assistant.message", turn_id: "turn-a", conversation_id: "conv-a", text: "Own window"},
+  });
+  await flush();
+  const entries = transcriptEntries(elements);
+  assert.equal(entries.length, 1, "own conversation event is rendered");
+  assert.equal(entries[0].kind, "assistant");
+});
 
 test("page attachment edits are authoritative in save and send", async () => {
   const {elements} = installDom();
@@ -329,7 +538,7 @@ test("page attachment edits are authoritative in save and send", async () => {
   elements.get("page-save").click();
   await flush();
   assert.equal(elements.get("page-dialog").open, false);
-  assert.equal(sessionState[ATTACHMENT_DRAFT_KEY]?.pages[0]?.text, "Redacted body");
+  assert.equal(sessionState[ATTACHMENT_KEY]?.pages[0]?.text, "Redacted body");
 
   elements.get("prompt").value = "Summarize this page.";
   elements.get("send").click();
@@ -392,7 +601,7 @@ test("page attachment edits are authoritative in save and send", async () => {
   elements.get("page-save").click();
   await flush();
   assert.equal(elements.get("page-dialog").open, false);
-  assert.equal(sessionState[ATTACHMENT_DRAFT_KEY]?.pages[0]?.selection, "kept selection");
+  assert.equal(sessionState[ATTACHMENT_KEY]?.pages[0]?.selection, "kept selection");
 
   elements.get("prompt").value = "Use the selection.";
   elements.get("send").click();
@@ -472,7 +681,7 @@ test("multi-page preview edits, modes, reorder, and exact payload", async () => 
   assert.equal(elements.get("captured-dialog").open, false);
   assert.equal(elements.get("attachment-label").textContent, "Pages");
   assert.equal(elements.get("attachment-add").hidden, false);
-  assert.equal(sessionState[ATTACHMENT_DRAFT_KEY]?.pages.length, 2);
+  assert.equal(sessionState[ATTACHMENT_KEY]?.pages.length, 2);
 
   elements.get("prompt").value = "Compare these pages.";
   elements.get("send").click();
@@ -543,9 +752,10 @@ test("session attachment clears on a workspace change but survives New session",
     capturedAt: 1234,
   };
   const {port, localState, sessionState} = installChrome([], {
-    local: {workspace: "", viewStartSeq: 0},
     session: {
-      [ATTACHMENT_DRAFT_KEY]: {version: 1, workspace: "", pages: [page]},
+      [WORKSPACE_KEY]: "",
+      [VIEW_START_KEY]: 0,
+      [ATTACHMENT_KEY]: {version: 1, workspace: "", pages: [page]},
     },
   });
   const panelURL = new URL("../extension/panel.js?case=029d-lifecycle", import.meta.url).href;
@@ -555,12 +765,12 @@ test("session attachment clears on a workspace change but survives New session",
   assert.equal(elements.get("attachment-chip").hidden, false);
   assert.equal(elements.get("attachment-title").textContent, "Restored");
   assert.equal(JSON.stringify(localState).includes("Restored body"), false);
-  assert.equal(sessionState[ATTACHMENT_DRAFT_KEY].pages[0].text, "Restored body");
+  assert.equal(sessionState[ATTACHMENT_KEY].pages[0].text, "Restored body");
 
   elements.get("new-session").click();
   await flush();
   assert.equal(elements.get("attachment-chip").hidden, false);
-  assert.equal(sessionState[ATTACHMENT_DRAFT_KEY].pages[0].text, "Restored body");
+  assert.equal(sessionState[ATTACHMENT_KEY].pages[0].text, "Restored body");
 
   port.emit({v: 1, type: "hello", protocol_version: 1, capabilities: ["pages"], latest_seq: 0});
   await flush();
@@ -578,16 +788,17 @@ test("session attachment clears on a workspace change but survives New session",
   assert.equal(elements.get("attachment-chip").hidden, true);
   assert.equal(elements.get("attachment-note").hidden, false);
   assert.match(elements.get("attachment-note").textContent, /cleared/i);
-  assert.equal(sessionState[ATTACHMENT_DRAFT_KEY], undefined);
+  assert.equal(sessionState[ATTACHMENT_KEY], undefined);
   assert.equal(JSON.stringify(localState).includes("Restored body"), false);
 });
 
 test("a session attachment from another mode is discarded on reopen", async () => {
   const {elements} = installDom();
   const {sessionState} = installChrome([], {
-    local: {workspace: "/tmp/project", viewStartSeq: 0},
     session: {
-      [ATTACHMENT_DRAFT_KEY]: {
+      [WORKSPACE_KEY]: "/tmp/project",
+      [VIEW_START_KEY]: 0,
+      [ATTACHMENT_KEY]: {
         version: 1,
         workspace: "",
         pages: [{url: "https://active.example/", title: "Wrong mode", text: "Secret body"}],
@@ -601,7 +812,7 @@ test("a session attachment from another mode is discarded on reopen", async () =
   assert.equal(elements.get("attachment-chip").hidden, true);
   assert.equal(elements.get("attachment-note").hidden, false);
   assert.match(elements.get("attachment-note").textContent, /different workspace or mode/i);
-  assert.equal(sessionState[ATTACHMENT_DRAFT_KEY], undefined);
+  assert.equal(sessionState[ATTACHMENT_KEY], undefined);
 });
 
 test("turn timer starts on acceptance, survives turn.started, and clears on completion", async (t) => {
@@ -718,7 +929,7 @@ test("live send renders the accepted question once", async () => {
 
 test("panel reopen replays questions and answers in turn order without duplicates", async () => {
   const {elements} = installDom();
-  const {port} = installChrome([], {local: {viewStartSeq: 0}});
+  const {port} = installChrome([], {session: {[VIEW_START_KEY]: 0}});
   const panelURL = new URL("../extension/panel.js?case=008-reopen", import.meta.url).href;
   await import(panelURL);
   for (let i = 0; i < 3; i += 1) await flush();
@@ -758,7 +969,7 @@ test("panel reopen replays questions and answers in turn order without duplicate
 
 test("old host events without prompt keep the existing transcript", async () => {
   const {elements} = installDom();
-  const {port} = installChrome([], {local: {viewStartSeq: 0}});
+  const {port} = installChrome([], {session: {[VIEW_START_KEY]: 0}});
   const panelURL = new URL("../extension/panel.js?case=008-old-host", import.meta.url).href;
   await import(panelURL);
   for (let i = 0; i < 3; i += 1) await flush();
@@ -951,7 +1162,7 @@ test("follow-ups resume until New session, workspace switch, or mode change", as
 
 test("state snapshot restores Stop and Send after reconnecting mid-turn", async () => {
   const {elements} = installDom();
-  const {port} = installChrome([], {local: {viewStartSeq: 3}});
+  const {port} = installChrome([], {session: {[VIEW_START_KEY]: 3}});
   const panelURL = new URL("../extension/panel.js?case=006-state-turn", import.meta.url).href;
   await import(panelURL);
   for (let i = 0; i < 4; i += 1) await flush();
@@ -1038,7 +1249,7 @@ test("state snapshot restores Stop and Send after reconnecting mid-turn", async 
 
 test("state replay restores the history banner without clearing messages", async () => {
   const {elements, document} = installDom();
-  const {port} = installChrome([], {local: {viewStartSeq: 2}});
+  const {port} = installChrome([], {session: {[VIEW_START_KEY]: 2}});
   const panelURL = new URL("../extension/panel.js?case=006-state-replay", import.meta.url).href;
   await import(panelURL);
   for (let i = 0; i < 4; i += 1) await flush();
@@ -1551,7 +1762,7 @@ test("edit restores an in-memory prompt and attachment snapshot without overwrit
   h.elements.get("detach").click();
   for (let i = 0; i < 3; i += 1) await flush();
   assert.equal(h.elements.get("attachment-chip").hidden, true);
-  assert.equal(h.sessionState[ATTACHMENT_DRAFT_KEY], undefined);
+  assert.equal(h.sessionState[ATTACHMENT_KEY], undefined);
   assert.equal(findByAction(bubble, "edit").disabled, false);
 
   findByAction(bubble, "edit").click();
@@ -1559,7 +1770,7 @@ test("edit restores an in-memory prompt and attachment snapshot without overwrit
   assert.equal(h.elements.get("prompt").value, text);
   assert.equal(h.elements.get("attachment-chip").hidden, false);
   assert.equal(h.elements.get("attachment-title").textContent, "Active");
-  assert.equal(h.sessionState[ATTACHMENT_DRAFT_KEY], undefined, "snapshot restoration stays in memory");
+  assert.equal(h.sessionState[ATTACHMENT_KEY], undefined, "snapshot restoration stays in memory");
 
   h.elements.get("detach").click();
   for (let i = 0; i < 3; i += 1) await flush();

@@ -40,12 +40,15 @@ import {
   SUBMISSION_PENDING,
   SUBMISSION_REJECTED,
   SUBMISSION_UNCONFIRMED,
+  REMOTE_BUSY_REASON,
   errorGuidance,
+  eventConversationApplies,
   formatElapsed,
   helloCursor,
   historyEntryView,
   isNearBottom,
   newSessionView,
+  operationConversationApplies,
   pendingSendGate,
   resetView,
   sendGate,
@@ -64,6 +67,9 @@ const PAGE_EMPTY_NOTE = "Add page text or selected text, or remove the page.";
 const MAX_SESSIONS = 100;
 const REASONING_STATUS_DELAY_MS = 3000;
 const PROJECT_TOOLS_CAPABILITY = "project-tools";
+const CONVERSATION_STORAGE_PREFIX = "conversation:";
+const WORKSPACE_STORAGE_PREFIX = "workspace:";
+const VIEW_START_STORAGE_PREFIX = "viewStartSeq:";
 const SETUP_COMMANDS = "cake-chrome-host install\ncake-chrome-host doctor";
 const GROUP_COLORS = {
   grey: "#8a8f98",
@@ -102,6 +108,7 @@ const ui = {
   errorDismiss: document.getElementById("error-dismiss"),
   errorDetail: document.getElementById("error-detail"),
   errorDetailText: document.getElementById("error-detail-text"),
+  remoteBusy: document.getElementById("remote-busy"),
   workspace: document.getElementById("workspace"),
   workspaceMode: document.getElementById("workspace-mode"),
   authority: document.getElementById("authority"),
@@ -178,6 +185,8 @@ const ui = {
 };
 
 let client = null;
+let windowId = 0;
+let conversationId = "";
 let lastSeq = 0;
 let viewStartSeq = 0;
 let viewStartInitialized = false;
@@ -196,6 +205,7 @@ let turnStartedAt = 0;
 let modelWaitStartedAt = 0;
 let assistantTextSeen = false;
 let busy = false;
+let remoteBusy = false;
 let workspaces = [];
 let workspacesRefreshPending = false;
 let selectedWorkspace = "";
@@ -455,6 +465,28 @@ function updateTranscriptBusy() {
   ui.transcript.setAttribute("aria-busy", busy || replaying ? "true" : "false");
 }
 
+function updateRemoteBusyNotice() {
+  if (ui.remoteBusy) {
+    ui.remoteBusy.hidden = !remoteBusy;
+  }
+}
+
+function setRemoteBusy(next, {announceChange = true} = {}) {
+  const value = Boolean(next);
+  if (remoteBusy === value) {
+    updateRemoteBusyNotice();
+    return;
+  }
+  remoteBusy = value;
+  updateRemoteBusyNotice();
+  updateSend();
+  updateSessionControls();
+  updateSessionsNote();
+  if (announceChange && value) {
+    announce("Cake is running in another window.");
+  }
+}
+
 function refreshWorkspacesIfPending() {
   if (workspacesRefreshPending && hadHello && !busy && !replaying) {
     workspacesRefreshPending = false;
@@ -468,6 +500,7 @@ function updateSend() {
     connected: hadHello,
     busy,
     replaying,
+    remoteBusy,
     mode: viewMode,
     projectUnsupported,
     prompt: ui.prompt.value,
@@ -500,6 +533,7 @@ function submissionActionsFor(entry) {
     connected: hadHello,
     busy,
     replaying,
+    remoteBusy,
     composerPrompt: ui.prompt.value,
     submittedPrompt: entry.prompt,
     submittedDraft: entry.draft,
@@ -633,6 +667,9 @@ function buildPromptMessage(entry) {
     request_id: entry.requestId,
     prompt: entry.prompt,
   };
+  if (conversationId) {
+    message.conversation_id = conversationId;
+  }
   if (entry.sessionId) {
     message.session_id = entry.sessionId;
   }
@@ -839,61 +876,89 @@ function setReplaying(next) {
   }
 }
 
+function storageScope() {
+  return String(windowId);
+}
+
+function conversationStorageKey() {
+  return `${CONVERSATION_STORAGE_PREFIX}${storageScope()}`;
+}
+
+function workspaceStorageKey() {
+  return `${WORKSPACE_STORAGE_PREFIX}${storageScope()}`;
+}
+
+function viewStartStorageKey() {
+  return `${VIEW_START_STORAGE_PREFIX}${storageScope()}`;
+}
+
+function attachmentDraftStorageKey() {
+  return `${ATTACHMENT_DRAFT_KEY}:${storageScope()}`;
+}
+
+async function loadWindowIdentity() {
+  try {
+    const current = await chrome.windows.getCurrent();
+    if (Number.isInteger(current?.id)) {
+      windowId = current.id;
+      return;
+    }
+  } catch {
+    // Fall through to the shared fallback scope.
+  }
+  windowId = 0;
+}
+
+async function loadConversationId() {
+  const key = conversationStorageKey();
+  try {
+    const stored = await chrome.storage.session.get(key);
+    const existing = stored?.[key];
+    if (typeof existing === "string" && existing) {
+      conversationId = existing;
+      return;
+    }
+  } catch {
+    // A missing session store still gets an in-memory identity.
+  }
+  conversationId = crypto.randomUUID();
+  try {
+    await chrome.storage.session.set({[key]: conversationId});
+  } catch {
+    // The in-memory identity still scopes this panel instance.
+  }
+}
+
 function saveWorkspaceSelection() {
-  chrome.storage.local.set({workspace: selectedWorkspace}).catch(() => {});
+  chrome.storage.session.set({[workspaceStorageKey()]: selectedWorkspace}).catch(() => {});
 }
 
 async function loadWorkspaceSelection() {
   try {
-    const stored = await chrome.storage.local.get("workspace");
-    if (stored && stored.workspace !== undefined) {
-      selectedWorkspace = String(stored.workspace || "");
-      return;
-    }
-  } catch {
-    selectedWorkspace = "";
-    return;
-  }
-  try {
-    const legacy = await chrome.storage.session.get("workspace");
-    selectedWorkspace = String(legacy?.workspace || "");
-    if (selectedWorkspace) {
-      await chrome.storage.local.set({workspace: selectedWorkspace});
-    }
-    await chrome.storage.session.remove("workspace");
+    const key = workspaceStorageKey();
+    const stored = await chrome.storage.session.get(key);
+    selectedWorkspace = String(stored?.[key] || "");
   } catch {
     selectedWorkspace = "";
   }
 }
 
 function saveViewStartSeq() {
-  chrome.storage.local.set({viewStartSeq}).catch(() => {});
+  chrome.storage.session.set({[viewStartStorageKey()]: viewStartSeq}).catch(() => {});
 }
 
 async function loadViewStartSeq() {
   try {
-    const stored = await chrome.storage.local.get("viewStartSeq");
-    if (Number.isInteger(stored?.viewStartSeq) && stored.viewStartSeq >= 0) {
-      viewStartSeq = stored.viewStartSeq;
+    const key = viewStartStorageKey();
+    const stored = await chrome.storage.session.get(key);
+    if (Number.isInteger(stored?.[key]) && stored[key] >= 0) {
+      viewStartSeq = stored[key];
       lastSeq = viewStartSeq;
       viewStartInitialized = true;
       return;
     }
   } catch {
-    // Fall through to the legacy session cursor.
-  }
-  try {
-    const legacy = await chrome.storage.session.get("lastSeq");
-    if (legacy && Object.prototype.hasOwnProperty.call(legacy, "lastSeq")) {
-      viewStartSeq = Math.max(0, Number(legacy.lastSeq) || 0);
-      lastSeq = viewStartSeq;
-      viewStartInitialized = true;
-      await chrome.storage.local.set({viewStartSeq});
-      await chrome.storage.session.remove("lastSeq");
-      return;
-    }
-  } catch {
-    // A missing legacy cursor starts a fresh view.
+    // A missing session cursor starts a fresh view.
   }
   viewStartSeq = 0;
   lastSeq = 0;
@@ -1075,7 +1140,7 @@ function beginNewView({focus = true, clearError: clear = true, transition = null
 }
 
 function updateSessionControls() {
-  const unavailable = !hadHello || busy || replaying;
+  const unavailable = !hadHello || busy || replaying || remoteBusy;
   ui.sessions.disabled = unavailable || !sessions.length;
   ui.refreshSessions.disabled = !hadHello || busy || replaying;
   ui.loadSession.disabled = unavailable || !ui.sessions.value;
@@ -1096,6 +1161,10 @@ function updateSessionsNote() {
   }
   if (busy) {
     ui.sessionsNote.textContent = "Sessions are listed here; View is available when Cake is idle.";
+    return;
+  }
+  if (remoteBusy) {
+    ui.sessionsNote.textContent = "Cake is running in another window; View is available when it finishes.";
     return;
   }
   if (!sessionsLoaded) {
@@ -1244,7 +1313,7 @@ function shorten(value, limit) {
 
 function loadSelectedSession() {
   const sessionID = ui.sessions.value;
-  if (!sessionID || busy || replaying || !hadHello) {
+  if (!sessionID || busy || replaying || remoteBusy || !hadHello) {
     return;
   }
   const requestID = crypto.randomUUID();
@@ -1261,6 +1330,9 @@ function loadSelectedSession() {
     request_id: requestID,
     session_id: sessionID,
   };
+  if (conversationId) {
+    message.conversation_id = conversationId;
+  }
   if (selectedWorkspace) {
     message.workspace = selectedWorkspace;
   }
@@ -1286,6 +1358,7 @@ function connect() {
   hadHello = false;
   hasPagesCapability = false;
   hasProjectToolsCapability = false;
+  setRemoteBusy(false, {announceChange: false});
   renderWorkspaceMode();
   setStatus("Connecting…", "connecting");
   ui.setupRetry.disabled = true;
@@ -1296,7 +1369,7 @@ function connect() {
     onError: (message) => showError(message),
   });
   try {
-    if (!client.connect(attachedOnce ? lastSeq : viewStartSeq)) {
+    if (!client.connect(attachedOnce ? lastSeq : viewStartSeq, conversationId)) {
       client = null;
       hostUnavailable("could not send the protocol hello");
     }
@@ -1327,6 +1400,7 @@ function hostUnavailable(error) {
   workspacesRefreshPending = false;
   renderWorkspaceMode();
   markPendingSubmissionsUnconfirmed();
+  setRemoteBusy(false, {announceChange: false});
   setBusy(false);
   replayRequest = null;
   replaySession = "";
@@ -1349,6 +1423,7 @@ function handleDisconnect(error) {
   workspacesRefreshPending = false;
   renderWorkspaceMode();
   markPendingSubmissionsUnconfirmed();
+  setRemoteBusy(false, {announceChange: false});
   replayRequest = null;
   replaySession = "";
   replayResumeCommand = "";
@@ -1409,6 +1484,7 @@ function handleNativeMessage(message) {
       }
       clearError();
       hideSetup();
+      setRemoteBusy(false, {announceChange: false});
       renderWorkspaceMode();
       setStatus("Connected", "connected");
       updateWorkspaceControls();
@@ -1433,9 +1509,12 @@ function handleNativeMessage(message) {
     case "error":
       const requestID = String(message.request_id || "");
       const code = String(message.code || "");
-      const text = String(message.message || code || "The host rejected the request.");
+      const remote = code === "busy" && remoteBusy;
+      const text = remote
+        ? REMOTE_BUSY_REASON
+        : String(message.message || code || "The host rejected the request.");
       const matchedSubmission = rejectPendingSubmission(requestID, text, code);
-      showError(text, {code});
+      showError(text, remote ? {} : {code});
       if (requestID && requestID === sessionsRequest) {
         resetSessions();
       }
@@ -1487,6 +1566,9 @@ function handleNativeMessage(message) {
       if (!message.event || !Number.isInteger(message.seq) || message.seq <= lastSeq) {
         return;
       }
+      if (!eventConversationApplies(message.event, conversationId)) {
+        return;
+      }
       lastSeq = message.seq;
       applyEvent(message.event);
       break;
@@ -1530,8 +1612,12 @@ function applyState(message) {
   const operation = message.operation && typeof message.operation === "object"
     ? message.operation
     : {kind: "idle"};
+  if (!operationConversationApplies(operation, conversationId)) {
+    return;
+  }
   switch (operation.kind) {
     case "turn":
+      setRemoteBusy(false, {announceChange: false});
       currentTurn = operation.turn_id ? String(operation.turn_id) : null;
       currentRequest = operation.request_id ? String(operation.request_id) : null;
       currentWorkspace = String(operation.workspace || "");
@@ -1549,6 +1635,7 @@ function applyState(message) {
       announce("Reconnected to an active turn.");
       break;
     case "replay":
+      setRemoteBusy(false, {announceChange: false});
       currentTurn = null;
       currentRequest = null;
       currentWorkspace = String(operation.workspace || "");
@@ -1568,6 +1655,7 @@ function applyState(message) {
       replayRequest = null;
       setBusy(false);
       setReplaying(false);
+      setRemoteBusy(Boolean(operation.busy));
       setStatus("Connected", "connected");
       break;
     default:
@@ -1599,6 +1687,7 @@ function renderAcceptedPrompt(event) {
 function applyEvent(event) {
   switch (event.type) {
     case "turn.accepted":
+      setRemoteBusy(false, {announceChange: false});
       renderAcceptedPrompt(event);
       currentTurn = event.turn_id || null;
       currentRequest = event.request_id || currentRequest;
@@ -1642,6 +1731,7 @@ function applyEvent(event) {
       showUsage(event);
       break;
     case "session.replay.started":
+      setRemoteBusy(false, {announceChange: false});
       startSessionReplay(event);
       break;
     case "session.message":
@@ -2408,23 +2498,25 @@ function persistAttachments() {
     : null;
   attachmentPersist = attachmentPersist
     .then(() => {
+      const key = attachmentDraftStorageKey();
       if (!draft) {
-        return chrome.storage.session.remove(ATTACHMENT_DRAFT_KEY);
+        return chrome.storage.session.remove(key);
       }
-      return chrome.storage.session.set({[ATTACHMENT_DRAFT_KEY]: draft});
+      return chrome.storage.session.set({[key]: draft});
     })
     .catch(() => {});
   return attachmentPersist;
 }
 
 async function loadAttachmentDraft() {
+  const key = attachmentDraftStorageKey();
   let stored;
   try {
-    stored = await chrome.storage.session.get(ATTACHMENT_DRAFT_KEY);
+    stored = await chrome.storage.session.get(key);
   } catch {
     return;
   }
-  const draft = stored?.[ATTACHMENT_DRAFT_KEY];
+  const draft = stored?.[key];
   const result = restoreAttachmentDraft(draft, {workspace: selectedWorkspace});
   if (result.pages.length) {
     attachedPage = result.pages.length === 1 ? {...result.pages[0]} : null;
@@ -2439,7 +2531,7 @@ async function loadAttachmentDraft() {
   }
   if (draft) {
     try {
-      await chrome.storage.session.remove(ATTACHMENT_DRAFT_KEY);
+      await chrome.storage.session.remove(key);
     } catch {
       // A missing session store only means the draft cannot be restored.
     }
@@ -3410,7 +3502,7 @@ function closeTabsDialog() {
 
 function sendPrompt() {
   const prompt = ui.prompt.value.trim();
-  if (!prompt || !hadHello || busy || replaying || viewMode === "history") {
+  if (!prompt || !hadHello || busy || replaying || remoteBusy || viewMode === "history") {
     return;
   }
   if (pendingSendGate(activeSubmissionState()).disabled) {
@@ -3685,7 +3777,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
 });
 
 async function init() {
-  await Promise.all([loadViewStartSeq(), loadWorkspaceSelection()]);
+  await loadWindowIdentity();
+  await Promise.all([loadConversationId(), loadViewStartSeq(), loadWorkspaceSelection()]);
   await loadAttachmentDraft();
   ui.pageMode.value = CONTENT_MODE_BOTH;
   ui.pageUrl.maxLength = MAX_PAGE_URL;
@@ -3699,6 +3792,7 @@ async function init() {
   renderWorkspaceMode();
   setViewMode("compose");
   setBusy(false);
+  setRemoteBusy(false, {announceChange: false});
   updateWorkspaceControls();
   updateMenuControls();
   updateSend();

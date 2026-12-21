@@ -13,6 +13,8 @@ export const SUBMISSION_FAILED = "failed";
 
 const BOTTOM_THRESHOLD = 80;
 
+export const REMOTE_BUSY_REASON = "Cake is running in another window. Wait for it to finish before asking again.";
+
 export function normalizeViewMode(value) {
   if (value === VIEW_LIVE) {
     return VIEW_LIVE;
@@ -42,6 +44,26 @@ export function stateApplies({asOfSeq, lastSeq = 0} = {}) {
     return false;
   }
   return Math.floor(asOf) >= normalizeSeq(lastSeq);
+}
+
+// Events and state snapshots from an older host omit conversation_id; accept
+// those for compatibility. A tagged event or operation must match this panel.
+export function eventConversationApplies(event, conversationId = "") {
+  const eventConversation = String(event?.conversation_id || "");
+  if (!eventConversation) {
+    return true;
+  }
+  const own = String(conversationId || "");
+  return Boolean(own) && eventConversation === own;
+}
+
+export function operationConversationApplies(operation, conversationId = "") {
+  const operationConversation = String(operation?.conversation_id || "");
+  if (!operationConversation) {
+    return true;
+  }
+  const own = String(conversationId || "");
+  return Boolean(own) && operationConversation === own;
 }
 
 export function newSessionView({lastSeq = 0, workspace = ""} = {}) {
@@ -124,6 +146,7 @@ export function sendGate({
   connected = false,
   busy = false,
   replaying = false,
+  remoteBusy = false,
   mode = VIEW_COMPOSE,
   projectUnsupported = false,
   prompt = "",
@@ -135,6 +158,9 @@ export function sendGate({
   const pending = pendingSendGate(submissionState);
   if (pending.disabled) {
     return pending;
+  }
+  if (remoteBusy) {
+    return {disabled: true, reason: REMOTE_BUSY_REASON};
   }
   if (projectUnsupported) {
     return {
@@ -191,6 +217,7 @@ export function submissionActions({
   connected = false,
   busy = false,
   replaying = false,
+  remoteBusy = false,
   composerPrompt = "",
   submittedPrompt = "",
   submittedDraft = submittedPrompt,
@@ -203,6 +230,8 @@ export function submissionActions({
     retryReason = "Connect to the local Cake host before retrying.";
   } else if (busy) {
     retryReason = "Cake is running. Stop the current turn before retrying.";
+  } else if (remoteBusy) {
+    retryReason = REMOTE_BUSY_REASON;
   } else if (replaying) {
     retryReason = "A saved session is loading.";
   } else if (normalized === SUBMISSION_PENDING) {
