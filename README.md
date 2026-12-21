@@ -248,6 +248,7 @@ The direct release archives contain the same `extension/` directory and the
 just hooks
 just build
 just ci
+just integration
 just install-qa
 just dev-chrome
 just dev-chrome-test
@@ -300,6 +301,15 @@ manifest, removal of a legacy approval hook while preserving unrelated hooks,
 stale-daemon detection and replacement, origin mismatch, stale host path,
 scoped uninstall, and repeated uninstall under a temporary `HOME`; it starts no
 browser and makes no model calls.
+
+`just integration` is the deterministic Chrome for Testing suite: it drives the
+side panel against a fake Cake that records argv, environment, and stdin and
+emits fixture streams, so it makes no model calls and needs no provider keys. It
+covers reconnect, daemon restart, page/project isolation, fresh sessions,
+history restore, terminal handoff, rejected drafts, redaction, Unicode, multiple
+windows, and the tab picker matrix. It uses `.integration/` for throwaway
+profiles and state, runs as a separate CI job under Xvfb, and is not part of
+`just ci`.
 
 `just smoke` is a separate developer check that drives a real Chrome for
 Testing side panel through Settings workspace/environment checks, narrow dark
@@ -463,8 +473,11 @@ it.
 | `host/internal/protocol/` | Protocol v1 Go types and tests. |
 | `protocol/v1/` | Schema, fixtures, and the wire contract. |
 | `docs/design.md` | Process model, security boundaries, and phase plan. |
-| `docs/extension-development.md` | Repeatable Chrome for Testing and side-panel smoke workflow. |
+| `docs/extension-development.md` | Repeatable Chrome for Testing, deterministic integration, and side-panel smoke workflow. |
 | `docs/manual-qa.md` | Desktop Chrome QA matrix, expected results, and recorded runs. |
+| `scripts/chrome-harness.mjs` | Shared Chrome for Testing, CDP, LaunchServices, fixture-server, and process helpers used by smoke and integration. |
+| `scripts/integration-chrome.mjs` | Deterministic `just integration` browser suite with fake Cake; no model calls. |
+| `scripts/integration/fake-cake.mjs` | Recording fake Cake for the deterministic browser suite. |
 | `scripts/smoke-chrome.mjs` | Automated `just smoke` and `just smoke-installed` driver for options, layout, error mappings, copy actions, attachment, page question, scrolling, Stop, history, and project-policy checks. |
 | `packaging/` | Native-messaging manifest installer documentation and template. |
 

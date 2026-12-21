@@ -115,6 +115,7 @@ just install-qa     # offline manifest QA with a temporary HOME
 just dev-chrome     # desktop Chrome dev profile; first run needs Load unpacked
 just dev-chrome-test # fake-browser check of the dev-chrome recipe
 just doctor
+just integration    # deterministic Chrome for Testing suite with fake Cake; separate CI job
 just smoke          # real Chrome + model smoke; not run by CI
 just smoke-installed # same smoke against ~/bin; not run by CI
 just install        # builds into ~/bin; not run by CI

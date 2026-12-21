@@ -1997,6 +1997,7 @@ test("edit restores an in-memory prompt and attachment snapshot without overwrit
   assert.ok(bubble);
   assert.equal(bubble.dataset.state, "rejected");
   assert.equal(h.elements.get("prompt").value, text);
+  assert.equal(h.elements.get("error").hidden, false);
 
   const prompt = h.elements.get("prompt");
   prompt.value = "";
@@ -2028,6 +2029,7 @@ test("edit restores an in-memory prompt and attachment snapshot without overwrit
 
   findByAction(bubble, "retry").click();
   await flush();
+  assert.equal(h.elements.get("error").hidden, true, "Retry must clear the prior rejection banner");
   const prompts = h.port.sent.filter((message) => message.type === "prompt");
   assert.equal(prompts.length, 2);
   assert.equal(prompts[1].prompt, text);

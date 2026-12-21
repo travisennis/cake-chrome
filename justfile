@@ -59,6 +59,12 @@ dev-chrome-test: build
 doctor: build
     if [ -x "$HOME/bin/cake-chrome-host" ]; then CAKE_CHROME_HOST_BIN="$HOME/bin/cake-chrome-host" ./dist/cake-chrome-host doctor; else ./dist/cake-chrome-host doctor; fi
 
+# Deterministic Chrome for Testing integration suite with a fake Cake. Records
+# argv/env/stdin and emits fixture streams; makes no model calls. Runs as a
+# separate CI job, not inside `just ci`.
+integration: build
+    node scripts/integration-chrome.mjs
+
 # Real Chrome for Testing layout, error, copy, attachment, page-question,
 # scrolling, Stop, history, and project policy smoke. Not part of CI.
 # On macOS it launches Chrome through LaunchServices, so it also runs inside Cake's sandbox.

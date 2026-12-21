@@ -4,26 +4,42 @@
 // real model a question. On macOS it launches Chrome through LaunchServices so
 // it can run inside Cake's sandbox; export the provider variables Cake needs
 // first, or place them in the host private environment file.
-import {execFileSync, spawn, spawnSync} from "node:child_process";
-import {createHash} from "node:crypto";
+import {execFileSync} from "node:child_process";
 import {
   chmodSync,
-  closeSync,
   existsSync,
   mkdirSync,
-  openSync,
   readFileSync,
-  readdirSync,
   realpathSync,
   rmSync,
-  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import {createServer} from "node:http";
 import {dirname, join, resolve} from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
 import {fileURLToPath} from "node:url";
+import {
+  CDP,
+  childPids,
+  closeChromeLog,
+  commandFor,
+  discoverExtensionId as discoverChromeExtensionId,
+  ensureChrome as ensureChromeForTesting,
+  findExecutable,
+  isAlive,
+  killAndWait as killProcessAndWait,
+  launchChromeForTesting,
+  oneLine,
+  panelExpression,
+  processesForProfile,
+  shellQuote,
+  startHttpServer,
+  tail,
+  targetsOfType as cdpTargetsOfType,
+  waitFor,
+  waitForDevTools as waitForChromeDevTools,
+  writeNativeManifest as writeProfileNativeManifest,
+} from "./chrome-harness.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const smokeDir = resolve(process.env.CAKE_CHROME_SMOKE_DIR || join(root, ".smoke"));
@@ -37,9 +53,8 @@ const wrapperPath = join(smokeDir, "cake-wrapper");
 const browsersDir = join(smokeDir, "browsers");
 const launcherDir = join(smokeDir, "launcher");
 const launcherScriptPath = join(launcherDir, "run.sh");
-const launcherLogPath = join(launcherDir, "launcher.log");
 const daemonStopLogPath = join(launcherDir, "daemon-stop.log");
-const launcherAppPath = join(launcherDir, "CakeChromeSmoke.app");
+const launcherAppPath = join(launcherDir, "CakeChromeLauncher.app");
 const extensionDir = join(root, "dist", "extension");
 const installedMode = process.env.CAKE_CHROME_SMOKE_INSTALLED === "1";
 const hostBin = resolveHostBin();
@@ -55,11 +70,10 @@ const longQuestion =
 
 const output = [];
 let chrome;
+let chromeHandle = null;
 let chromeLaunchMode = "direct";
-let chromeLaunchStderr = "";
 let cdp;
 let server;
-let chromeLogFd;
 let success = false;
 
 function resolveHostBin() {
@@ -88,95 +102,8 @@ function writeSmokeLog() {
   writeFileSync(smokeLogPath, `${output.join("\n")}\n`);
 }
 
-function tail(path, count = 30) {
-  try {
-    return readFileSync(path, "utf8").split("\n").slice(-count).join("\n");
-  } catch {
-    return "";
-  }
-}
-
-function isExecutable(path) {
-  try {
-    const info = statSync(path);
-    return info.isFile() && (info.mode & 0o111) !== 0;
-  } catch {
-    return false;
-  }
-}
-
-function findExecutable(name, candidates = []) {
-  for (const candidate of candidates) {
-    if (candidate && isExecutable(candidate)) {
-      return realpathSync(candidate);
-    }
-  }
-  try {
-    const path = execFileSync("which", [name], {encoding: "utf8"}).trim();
-    return path && isExecutable(path) ? realpathSync(path) : null;
-  } catch {
-    return null;
-  }
-}
-
-function findChromeIn(directory) {
-  if (!existsSync(directory)) {
-    return null;
-  }
-  const found = [];
-  const walk = (current) => {
-    let entries;
-    try {
-      entries = readdirSync(current, {withFileTypes: true});
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      const path = join(current, entry.name);
-      if (entry.isDirectory()) {
-        walk(path);
-      } else if (entry.isFile() && isExecutable(path)) {
-        if (entry.name === "Google Chrome for Testing" || entry.name === "chrome") {
-          found.push(path);
-        }
-      }
-    }
-  };
-  walk(directory);
-  found.sort((left, right) => statSync(right).mtimeMs - statSync(left).mtimeMs);
-  return found[0] || null;
-}
-
 async function ensureChrome() {
-  if (process.env.CHROME_FOR_TESTING) {
-    if (!isExecutable(process.env.CHROME_FOR_TESTING)) {
-      throw new Error(`CHROME_FOR_TESTING is not executable: ${process.env.CHROME_FOR_TESTING}`);
-    }
-    return realpathSync(process.env.CHROME_FOR_TESTING);
-  }
-  const installed = findChromeIn(browsersDir);
-  if (installed) {
-    return realpathSync(installed);
-  }
-  if (process.env.CAKE_CHROME_SMOKE_NO_DOWNLOAD === "1") {
-    throw new Error(
-      `Chrome for Testing was not found under ${browsersDir}; unset CAKE_CHROME_SMOKE_NO_DOWNLOAD or set CHROME_FOR_TESTING`,
-    );
-  }
-  note("Installing Chrome for Testing (one-time; this can take a minute)…");
-  const result = spawnSync(
-    "npx",
-    ["--yes", "@puppeteer/browsers", "install", "chrome@stable", "--path", browsersDir],
-    {stdio: "inherit"},
-  );
-  if (result.status !== 0) {
-    throw new Error(`Chrome for Testing install failed with exit ${result.status}`);
-  }
-  const downloaded = findChromeIn(browsersDir);
-  if (!downloaded) {
-    throw new Error(`Chrome for Testing was installed but no executable was found under ${browsersDir}`);
-  }
-  return realpathSync(downloaded);
+  return await ensureChromeForTesting({browsersDir, note});
 }
 
 function resolveCake() {
@@ -190,101 +117,12 @@ function resolveCake() {
   ]);
 }
 
-function unpackedExtensionId(extension) {
-  const manifestPath = join(extension, "manifest.json");
-  let key = "";
-  try {
-    key = JSON.parse(readFileSync(manifestPath, "utf8")).key || "";
-  } catch {
-    // Fall back to the directory-derived ID if the manifest is unavailable.
-  }
-  if (key) {
-    const raw = Buffer.from(key, "base64");
-    if (raw.length === 0) {
-      throw new Error(`${manifestPath}: key is empty`);
-    }
-    const digest = createHash("sha256").update(raw).digest("hex").slice(0, 32);
-    return [...digest].map((digit) => String.fromCharCode(97 + Number.parseInt(digit, 16))).join("");
-  }
-  const absolute = realpathSync(extension);
-  const digest = createHash("sha256").update(absolute).digest("hex").slice(0, 32);
-  return [...digest].map((digit) => String.fromCharCode(97 + Number.parseInt(digit, 16))).join("");
-}
-
-function commandFor(pid) {
-  try {
-    return execFileSync("ps", ["-p", String(pid), "-o", "command="], {encoding: "utf8"}).trim();
-  } catch {
-    // ps is unavailable under some sandboxes; pgrep exposes the same command.
-  }
-  try {
-    const listing = execFileSync("pgrep", ["-fl", "."], {encoding: "utf8", maxBuffer: 16 << 20});
-    for (const line of listing.split("\n")) {
-      const match = line.match(/^\s*(\d+)\s+(.*)$/);
-      if (match && Number(match[1]) === pid) {
-        return match[2];
-      }
-    }
-  } catch {
-    // Neither process listing is available.
-  }
-  return "";
-}
-
-function isAlive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error.code === "EPERM";
-  }
-}
-
-async function killAndWait(pid, label) {
-  if (!isAlive(pid)) {
-    return;
-  }
-  try {
-    process.kill(pid, "SIGTERM");
-  } catch {
-    return;
-  }
-  const deadline = Date.now() + 3_000;
-  while (Date.now() < deadline && isAlive(pid)) {
-    await delay(100);
-  }
-  if (isAlive(pid)) {
-    note(`${label} ${pid} did not stop; sending SIGKILL`);
-    try {
-      process.kill(pid, "SIGKILL");
-    } catch {
-      // It exited between the check and the signal.
-    }
-  }
+function killAndWait(pid, label) {
+  return killProcessAndWait(pid, label, note);
 }
 
 function stopPreviousChrome() {
-  let listing = "";
-  try {
-    listing = execFileSync("ps", ["-axo", "pid=,command="], {encoding: "utf8", maxBuffer: 16 << 20});
-  } catch {
-    try {
-      listing = execFileSync("pgrep", ["-fl", "."], {encoding: "utf8", maxBuffer: 16 << 20});
-    } catch {
-      return [];
-    }
-  }
-  const pids = [];
-  for (const line of listing.split("\n")) {
-    const match = line.match(/^\s*(\d+)\s+(.*)$/);
-    if (!match) {
-      continue;
-    }
-    if (match[2].includes(`--user-data-dir=${profileDir}`)) {
-      pids.push(Number(match[1]));
-    }
-  }
-  return pids;
+  return processesForProfile(profileDir);
 }
 
 async function stopPreviousSmokeProcesses() {
@@ -393,8 +231,8 @@ function writeProviderEnvFile(guiLaunch = false) {
   note(`Provider env: wrote ${entries.length} variable(s) to ${envPath} (0600)`);
 }
 
-function serveFixture() {
-  server = createServer((request, response) => {
+async function serveFixture() {
+  const fixture = await startHttpServer((request, response) => {
     if (request.url !== "/" && request.url !== "/index.html") {
       response.writeHead(404, {"content-type": "text/plain"});
       response.end("not found");
@@ -416,133 +254,45 @@ function serveFixture() {
   </body>
 </html>`);
   });
-  return new Promise((resolvePromise, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      resolvePromise(`http://127.0.0.1:${address.port}/`);
-    });
-  });
+  server = fixture.server;
+  return fixture.url("/");
 }
 
 function writeNativeManifest(extensionId) {
-  const manifestDir = join(profileDir, "NativeMessagingHosts");
-  mkdirSync(manifestDir, {recursive: true});
-  const manifest = {
-    name: "com.travisennis.cake_chrome",
-    description: "Cake Chrome native host",
-    path: realpathSync(hostBin),
-    type: "stdio",
-    allowed_origins: [`chrome-extension://${extensionId}/`],
-  };
-  const manifestPath = join(manifestDir, "com.travisennis.cake_chrome.json");
-  writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
-  return {path: manifestPath, host: manifest.path};
-}
-
-function ensureLauncherApp() {
-  const contents = join(launcherAppPath, "Contents");
-  const macos = join(contents, "MacOS");
-  mkdirSync(macos, {recursive: true});
-  writeFileSync(join(contents, "Info.plist"), `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>CFBundleExecutable</key><string>run</string>
-<key>CFBundleIdentifier</key><string>com.travisennis.cake-chrome-smoke</string>
-<key>CFBundleName</key><string>Cake Chrome Smoke</string>
-<key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.0</string>
-<key>CFBundleVersion</key><string>1</string>
-</dict></plist>
-`);
-  const runner = join(macos, "run");
-  writeFileSync(
-    runner,
-    `#!/bin/sh\nexec /bin/sh ${shellQuote(launcherScriptPath)} >${shellQuote(launcherLogPath)} 2>&1\n`,
-    {mode: 0o700},
-  );
-  chmodSync(runner, 0o700);
-  try {
-    execFileSync("codesign", ["--force", "--deep", "--sign", "-", launcherAppPath], {stdio: "pipe"});
-  } catch (error) {
-    note(`Launcher signing warning: ${oneLine(error.stderr?.toString() || error.message)}`);
-  }
-  return launcherAppPath;
-}
-
-function launchChromeViaOpen(openPath, appPath, chromePath, args, env) {
-  chromeLaunchMode = "open";
-  const lines = ["#!/bin/sh", "set -eu"];
-  for (const name of [
-    "CAKE_CHROME_STATE_DIR",
-    "CAKE_BIN",
-    "CAKE_CHROME_HOST",
-    "CAKE_CHROME_HOST_BIN",
-    "XDG_CONFIG_HOME",
-    "HOME",
-    "PATH",
-    "TMPDIR",
-  ]) {
-    const value = env[name];
-    if (typeof value === "string" && value !== "") {
-      lines.push(`export ${name}=${shellQuote(value)}`);
-    }
-  }
-  lines.push(
-    `${shellQuote(chromePath)} ${args.map((arg) => shellQuote(arg)).join(" ")} >${shellQuote(chromeLogPath)} 2>&1 &`,
-  );
-  lines.push("wait $!");
-  writeFileSync(launcherScriptPath, `${lines.join("\n")}\n`, {mode: 0o700});
-  chmodSync(launcherScriptPath, 0o700);
-  note(`Chrome launch: LaunchServices helper (${appPath})`);
-  chrome = spawn(openPath, ["-n", "-W", "-a", appPath], {stdio: ["ignore", "ignore", "pipe"]});
-  chrome.stderr.on("data", (chunk) => {
-    chromeLaunchStderr += chunk;
-  });
+  return writeProfileNativeManifest({profileDir, hostBin, extensionId});
 }
 
 function launchChrome(chromePath, cakeBin, extraEnv = {}) {
-  const args = [
-    `--user-data-dir=${profileDir}`,
-    `--load-extension=${realpathSync(extensionDir)}`,
-    `--disable-extensions-except=${realpathSync(extensionDir)}`,
-    "--remote-debugging-port=0",
-    "--remote-debugging-address=127.0.0.1",
-    "--remote-allow-origins=*",
-    "--enable-unsafe-extension-debugging",
-    "--no-first-run",
-    "--no-default-browser-check",
-    "--window-size=1100,850",
-    "about:blank",
-  ];
-  const env = {...process.env, ...extraEnv, CAKE_CHROME_STATE_DIR: stateDir};
-  if (cakeBin) {
-    env.CAKE_BIN = cakeBin;
-  }
-  const openPath = process.platform === "darwin" && process.env.CAKE_CHROME_SMOKE_DIRECT !== "1"
+  const direct = process.env.CAKE_CHROME_SMOKE_DIRECT === "1";
+  const openPath = process.platform === "darwin" && !direct
     ? findExecutable("open", ["/usr/bin/open"])
     : null;
   writeProviderEnvFile(openPath !== null);
-  if (openPath) {
-    launchChromeViaOpen(openPath, ensureLauncherApp(), chromePath, args, env);
-  } else {
-    if (process.platform === "darwin" && process.env.CAKE_CHROME_SMOKE_DIRECT !== "1") {
-      note("Chrome launch: open was not found; using the direct executable");
-    }
-    chromeLaunchMode = "direct";
-    note("Chrome launch: direct executable");
-    chromeLogFd = openSync(chromeLogPath, "w");
-    chrome = spawn(chromePath, args, {
-      env,
-      stdio: ["ignore", chromeLogFd, chromeLogFd],
-    });
+  const launchEnv = {...extraEnv};
+  if (cakeBin) {
+    launchEnv.CAKE_BIN = cakeBin;
   }
+  chromeHandle = launchChromeForTesting({
+    chromePath,
+    profileDir,
+    extensionDir,
+    stateDir,
+    logPath: chromeLogPath,
+    launcherDir,
+    extraEnv: launchEnv,
+    extraArgs: ["about:blank"],
+    direct,
+    note,
+    exportEnvNames: Object.keys(launchEnv),
+  });
+  chrome = chromeHandle.chrome;
+  chromeLaunchMode = chromeHandle.launchMode;
   chrome.once("exit", (code, signal) => {
     if (success) {
       return;
     }
-    if (chromeLaunchStderr.trim()) {
-      note(`open: ${oneLine(chromeLaunchStderr)}`);
+    if (chromeHandle.launchStderr.trim()) {
+      note(`open: ${oneLine(chromeHandle.launchStderr)}`);
     }
     if (chromeLaunchMode === "open" && code === 0 && signal === null) {
       return;
@@ -552,160 +302,19 @@ function launchChrome(chromePath, cakeBin, extraEnv = {}) {
 }
 
 async function waitForDevTools() {
-  const activePort = join(profileDir, "DevToolsActivePort");
-  const deadline = Date.now() + 30_000;
-  while (Date.now() < deadline) {
-    if (existsSync(activePort)) {
-      const lines = readFileSync(activePort, "utf8").trim().split("\n");
-      if (lines.length >= 2 && lines[0] && lines[1]) {
-        return `ws://127.0.0.1:${lines[0]}${lines[1]}`;
-      }
-    }
-    if (chromeLaunchMode === "direct" && (chrome.exitCode !== null || chrome.signalCode !== null)) {
-      throw new Error(`Chrome exited before opening DevTools (direct launch).\n${tail(chromeLogPath)}`);
-    }
-    if (chromeLaunchMode === "open" && chrome.exitCode !== null && chrome.exitCode !== 0) {
-      throw new Error(
-        `LaunchServices could not open Chrome (exit ${chrome.exitCode}).\n${tail(chromeLogPath)}\n${chromeLaunchStderr}`,
-      );
-    }
-    await delay(100);
-  }
-  throw new Error(
-    `Chrome did not open DevTools at ${activePort} (${chromeLaunchMode} launch).\n${tail(chromeLogPath)}`,
-  );
-}
-
-class CDP {
-  constructor(url) {
-    this.url = url;
-    this.nextId = 1;
-    this.pending = new Map();
-    this.socket = null;
-  }
-
-  connect(timeout = 10_000) {
-    return new Promise((resolvePromise, reject) => {
-      const timer = setTimeout(() => reject(new Error(`Timed out connecting to ${this.url}`)), timeout);
-      const socket = new WebSocket(this.url);
-      this.socket = socket;
-      socket.addEventListener("open", () => {
-        clearTimeout(timer);
-        resolvePromise();
-      });
-      socket.addEventListener("message", (event) => this.receive(event.data));
-      socket.addEventListener("error", () => {
-        clearTimeout(timer);
-        reject(new Error(`WebSocket error connecting to ${this.url}`));
-      });
-      socket.addEventListener("close", () => {
-        clearTimeout(timer);
-        for (const {reject: rejectPending} of this.pending.values()) {
-          rejectPending(new Error("CDP connection closed"));
-        }
-        this.pending.clear();
-      });
-    });
-  }
-
-  receive(data) {
-    let message;
-    try {
-      message = JSON.parse(typeof data === "string" ? data : Buffer.from(data).toString("utf8"));
-    } catch {
-      return;
-    }
-    if (!message.id) {
-      return;
-    }
-    const pending = this.pending.get(message.id);
-    if (!pending) {
-      return;
-    }
-    this.pending.delete(message.id);
-    if (message.error) {
-      pending.reject(new Error(`${pending.method}: ${message.error.message}`));
-    } else {
-      pending.resolve(message.result || {});
-    }
-  }
-
-  send(method, params = {}, sessionId = undefined) {
-    if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
-      return Promise.reject(new Error(`CDP is not connected (${method})`));
-    }
-    const id = this.nextId++;
-    const message = {id, method, params};
-    if (sessionId) {
-      message.sessionId = sessionId;
-    }
-    return new Promise((resolvePromise, reject) => {
-      this.pending.set(id, {resolve: resolvePromise, reject, method});
-      this.socket.send(JSON.stringify(message));
-    });
-  }
-
-  close() {
-    if (this.socket) {
-      try {
-        this.socket.close();
-      } catch {
-        // Already closed.
-      }
-      this.socket = null;
-    }
-  }
-}
-
-async function waitFor(label, check, timeout = 30_000, interval = 100) {
-  const deadline = Date.now() + timeout;
-  let last;
-  while (Date.now() < deadline) {
-    last = await check();
-    if (last) {
-      return last;
-    }
-    await delay(interval);
-  }
-  throw new Error(`${label} timed out after ${Math.round(timeout / 1000)}s${last ? ` (last: ${String(last)})` : ""}`);
+  return await waitForChromeDevTools(profileDir, chromeHandle);
 }
 
 async function targetsOfType(type) {
-  try {
-    const result = await cdp.send("Target.getTargets", {
-      filter: [{type, exclude: false}],
-    });
-    return result.targetInfos || [];
-  } catch {
-    const result = await cdp.send("Target.getTargets");
-    return (result.targetInfos || []).filter((target) => target.type === type);
-  }
-}
-
-function panelExpression(body) {
-  return `(() => { ${body} })()`;
+  return await cdpTargetsOfType(cdp, type);
 }
 
 function pageUrlMatches(target, pageUrl) {
   return target.url === pageUrl || target.url === `${pageUrl}index.html`;
 }
 
-async function extensionServiceWorkerId() {
-  const expected = unpackedExtensionId(extensionDir);
-  const result = await cdp.send("Target.getTargets");
-  const target = (result.targetInfos || []).find((candidate) =>
-    candidate.type === "service_worker" &&
-    candidate.url === `chrome-extension://${expected}/background.js`,
-  );
-  return target ? expected : null;
-}
-
 async function discoverExtensionId() {
-  return await waitFor("extension service worker", extensionServiceWorkerId, 20_000);
-}
-
-function shellQuote(value) {
-  return `'${String(value).replaceAll("'", "'\\''")}'`;
+  return await discoverChromeExtensionId(cdp, extensionDir);
 }
 
 function prepareProjectCake(realCake) {
@@ -1859,22 +1468,6 @@ async function runSmoke() {
   note(`PASS: ${installedMode ? "installed" : "dist"} host layout, error mapping, copy actions, page attachment, scrolling, page question, Stop, history, and project policy completed`);
 }
 
-function childPids(pid) {
-  try {
-    const text = execFileSync("pgrep", ["-P", String(pid)], {encoding: "utf8"}).trim();
-    return text ? text.split(/\s+/).map(Number) : [];
-  } catch (error) {
-    if (error.status === 1) {
-      return [];
-    }
-    throw error;
-  }
-}
-
-function oneLine(value) {
-  return String(value).replace(/\s+/g, " ").trim();
-}
-
 async function cleanup() {
   try {
     if (cdp) {
@@ -1903,13 +1496,7 @@ async function cleanup() {
       // The fixture server may not have started.
     }
   }
-  if (chromeLogFd !== undefined) {
-    try {
-      closeSync(chromeLogFd);
-    } catch {
-      // Already closed.
-    }
-  }
+  closeChromeLog(chromeHandle);
   const daemonPid = await stopSmokeDaemon();
   rmSync(join(stateDir, "env"), {force: true});
   if (success) {

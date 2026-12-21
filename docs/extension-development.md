@@ -51,6 +51,48 @@ selects `~/bin/cake-chrome-host`. The full manual matrix, including lifecycle
 recovery, workspace/tool authority, hook migration, and install boundaries, is
 in [manual-qa.md](manual-qa.md).
 
+## Automated integration
+
+`just integration` builds the host and runs the deterministic Chrome for Testing
+suite in `scripts/integration-chrome.mjs`. It installs Chrome for Testing under
+`.integration/browsers` if needed, uses throwaway profiles, state, config, and
+project directories under `.integration/run-<pid>/`, and never calls a model or
+reads a provider key. Instead of the real `cake`, it invokes
+`scripts/integration/fake-cake.mjs` through a wrapper that records every
+invocation (argv, cwd, stdin, and environment) in `cake-records.jsonl` and emits
+fixture stream-json records.
+
+The fake Cake understands prompt markers used by the fixtures: `[unicode]` for
+a Unicode/Markdown answer, `[slow]` or `[slow:N]` for a streaming turn that can
+be stopped with SIGINT, `[missing-credential]` for a start failure with raw
+stderr, `[failed]` for an error completion, and `[tool]` for a project-mode tool
+call (project turns also emit a tool call without the marker). The fixture HTTP
+server serves page text and selection sentinels with Unicode, large pages for
+the attachment budget, grouped tabs, a discarded tab, and a second-window page.
+The suite covers page attachment and terminal handoff, fresh sessions and
+resume, page/project isolation across workspace and mode changes, rejected
+drafts (Edit and Retry), sanitized error surfaces, history restore and read-only
+replay, reconnect during a slow turn, daemon restart with sequence
+continuation, multiple windows and remote-busy scoping, a final redaction sweep
+of history, logs, storage, and fake Cake records, and the tab picker
+(optional-permission deny/allow, window/all-windows scope, groups, restricted
+and discarded rows, duplicate collapse, search, the 150,000-byte budget and
+**Trim to fit**, and project-mode link capture). The picker runs against a
+copied test manifest that promotes the optional permissions while keeping the
+manifest key and extension ID unchanged.
+
+It writes `.integration/integration.log` and
+`.integration/integration-result.json` and removes the run directory on
+success; a failed run stays under `.integration/run-<pid>/` for inspection.
+`CHROME_FOR_TESTING` selects an existing browser,
+`CAKE_CHROME_INTEGRATION_NO_DOWNLOAD=1` forbids a download,
+`CAKE_CHROME_INTEGRATION_DIR` changes the base directory, and
+`CAKE_CHROME_INTEGRATION_DIRECT=1` forces a direct Chrome spawn on macOS. On
+macOS it uses the same LaunchServices helper as `just smoke`, so it can run
+inside Cake's sandbox. On Linux run it under `xvfb-run -a`; CI has a separate
+`integration` job for that. It is not part of `just ci`, and `just smoke`
+remains the real-model check.
+
 ## Manual workflow
 
 Run the checks in [manual-qa.md](manual-qa.md) for lifecycle, workspace/tool

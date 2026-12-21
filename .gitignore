@@ -3,6 +3,7 @@
 /node_modules/
 .smoke/
 .dev-chrome/
+.integration/
 .DS_Store
 .env
 *.log

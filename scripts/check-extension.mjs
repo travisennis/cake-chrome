@@ -233,13 +233,34 @@ for (const relative of ["background.js", "panel.js", "markdown.js", "native-clie
   assert(result.status === 0, `${relative} does not parse:\n${result.stderr}`);
 }
 
-for (const relative of ["smoke-chrome.mjs", "markdown.test.mjs", "native-client.test.mjs", "view-state.test.mjs", "attachments.test.mjs", "panel.test.mjs"]) {
+for (const relative of [
+  "smoke-chrome.mjs",
+  "chrome-harness.mjs",
+  "integration/fake-cake.mjs",
+  "integration-chrome.mjs",
+  "markdown.test.mjs",
+  "native-client.test.mjs",
+  "view-state.test.mjs",
+  "attachments.test.mjs",
+  "panel.test.mjs",
+]) {
   const result = spawnSync(process.execPath, ["--check", join(root, "scripts", relative)], {
     encoding: "utf8",
   });
   assert(result.status === 0, `scripts/${relative} does not parse:\n${result.stderr}`);
   assert(existsSync(join(root, "scripts", relative)), `scripts/${relative} is missing`);
 }
+
+assert(
+  readFileSync(join(root, "scripts", "smoke-chrome.mjs"), "utf8").includes('from "./chrome-harness.mjs"'),
+  "smoke-chrome.mjs must use the shared Chrome harness",
+);
+assert(
+  !/child_process|\b(?:spawn|spawnSync|execFile|execFileSync|execSync)\s*\(/.test(
+    readFileSync(join(root, "scripts", "integration", "fake-cake.mjs"), "utf8"),
+  ),
+  "integration fake Cake must not spawn a process or call a model",
+);
 
 const panel = readFileSync(join(extension, "panel.js"), "utf8");
 assert(

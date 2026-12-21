@@ -721,6 +721,7 @@ function retrySubmission(entry) {
   if (actions.retry.disabled) {
     return;
   }
+  clearError();
   submissions.delete(entry.requestId);
   entry.requestId = crypto.randomUUID();
   entry.state = SUBMISSION_PENDING;
