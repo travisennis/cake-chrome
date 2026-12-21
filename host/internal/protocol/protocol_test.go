@@ -58,7 +58,7 @@ func TestSchemaIsJSON(t *testing.T) {
 
 func TestHelloAdvertisesCapabilities(t *testing.T) {
 	hello := Hello("dev")
-	if !reflect.DeepEqual(hello.Capabilities, []string{CapabilityPages, CapabilityProjectTools}) {
+	if !reflect.DeepEqual(hello.Capabilities, []string{CapabilityPages, CapabilityProjectTools, CapabilityProjectLinks}) {
 		t.Fatalf("hello capabilities = %v", hello.Capabilities)
 	}
 	raw, err := json.Marshal(hello)
@@ -222,7 +222,7 @@ func TestPromptPagesValidation(t *testing.T) {
 		{
 			name: "empty page",
 			message: ClientMessage{
-				V: Version, Type: "prompt", RequestID: "req", Prompt: "Compare.", Pages: []Page{{URL: "https://example.com/", Title: "Empty"}},
+				V: Version, Type: "prompt", RequestID: "req", Prompt: "Compare.", Pages: []Page{{Title: "Empty"}},
 			},
 			want: "page 1 is empty",
 		},
@@ -271,6 +271,47 @@ func TestPromptPagesValidation(t *testing.T) {
 	}
 	if err := emptyFromJSON.Validate(); err == nil || !strings.Contains(err.Error(), "pages is empty") {
 		t.Fatalf("JSON empty pages = %v, want pages is empty", err)
+	}
+}
+
+func TestPromptAcceptsProjectLinkPages(t *testing.T) {
+	message := ClientMessage{
+		V:         Version,
+		Type:      "prompt",
+		RequestID: "req-links",
+		Prompt:    "Check these pages.",
+		Pages: []Page{
+			{URL: "https://example.com/alpha", Title: "Alpha"},
+			{URL: "https://example.com/beta", Title: "Beta"},
+		},
+	}
+	if err := message.Validate(); err != nil {
+		t.Fatalf("URL-only pages rejected by structural validation: %v", err)
+	}
+	if err := message.ValidatePromptMode(true); err != nil {
+		t.Fatalf("project link pages rejected: %v", err)
+	}
+	if err := message.ValidatePromptMode(false); err == nil || !strings.Contains(err.Error(), "page 1 is empty") {
+		t.Fatalf("page-mode link pages error = %v", err)
+	}
+
+	single := ClientMessage{
+		V:         Version,
+		Type:      "prompt",
+		RequestID: "req-link",
+		Prompt:    "Check this page.",
+		Page:      &Page{URL: "https://example.com/", Title: "Example"},
+	}
+	if err := single.Validate(); err != nil {
+		t.Fatalf("single link page rejected: %v", err)
+	}
+	if err := single.ValidatePromptMode(true); err != nil {
+		t.Fatalf("project single link page rejected: %v", err)
+	}
+	empty := single
+	empty.Page = &Page{}
+	if err := empty.ValidatePromptMode(true); err == nil || !strings.Contains(err.Error(), "page is empty") {
+		t.Fatalf("empty project page error = %v", err)
 	}
 }
 

@@ -99,7 +99,10 @@ default.
 If the panel is connected to an older host that lacks the `project-tools`
 capability, it keeps page mode usable and shows **Project unavailable · update
 host**. Update the host and run `cake-chrome-host install`; that command also
-removes any retired tagged approval hook.
+removes any retired tagged approval hook. Page mode is unchanged: attachments
+still read and send page text and selections. Project-mode page attachments
+carry only the URL and title and require the host's `project-links` capability;
+an older host shows update guidance instead of reading page content.
 
 ## Chrome for Testing
 

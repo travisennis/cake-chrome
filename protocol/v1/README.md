@@ -61,12 +61,23 @@ and replays are rejected with `busy` until the operation ends.
 `page` and `pages` are optional and mutually exclusive. The extension sends
 either only after the user explicitly attaches a page or pages and can preview
 the attachment before sending. `page` is the single-page compatibility field.
-`pages` carries 1–10 explicit attachments. The host rejects both fields, an
-empty `pages` array, a `pages` entry with neither text nor a selection, and any
-over-limit set with `invalid_message`. `prompt` is required. `conversation_id`
-is optional; when present it must match the id sent in `hello`. The host tags
-the turn's events and active `state` operation with the conversation id and
-delivers them only to that conversation's connections.
+`pages` carries 1–10 explicit attachments. Page mode is unchanged: every entry
+carries text or selection. In project mode the extension sends only the URL and
+title, with an empty `text` and no selection, because Cake can fetch the content
+with its tools.
+The host rejects both fields, an empty `pages` array, a `pages` entry with
+neither text, selection, nor a URL, a content-free `pages` entry in page mode,
+and any over-limit set with `invalid_message`. `prompt` is required.
+`conversation_id` is optional; when present it must match the id sent in
+`hello`. The host tags the turn's events and active `state` operation with the
+conversation id and delivers them only to that conversation's connections.
+
+In project mode the extension does not read page content: it sends only the URL
+and title. Page mode still sends the selected text and selection.
+
+```json
+{"v":1,"type":"prompt","request_id":"req-project-links","prompt":"Compare these pages.","workspace":"/Users/example/Projects/cake","pages":[{"url":"https://example.com/alpha","title":"Alpha","text":""},{"url":"https://example.com/beta","title":"Beta","text":""}]}
+```
 
 `session_id` is optional. When present, the host rechecks that the id belongs
 to the resolved workspace with `cake sessions list --json`, exactly as it does
@@ -81,13 +92,19 @@ since changed.
 Limits are UTF-8 bytes. URL 4,096; title 1,024; single `page` text 120,000 and
 selection 20,000; each `pages` entry text 60,000 and selection 20,000; aggregate
 `pages` text 150,000 and selection 40,000; prompt 120,000; session id 128;
-workspace path 4,096; workspace name 120. The JSON schema records the per-field
-maxima; the host enforces them as bytes and also enforces the aggregate limits.
+workspace path 4,096; workspace name 120. Project-mode link entries carry no
+text or selection, so they consume none of the text or selection budget; the
+10-entry cap, URL limit, and title limit still apply. The JSON schema records
+the per-field maxima; the host enforces them as bytes and also enforces the
+aggregate limits.
 
 The host wraps a normalized single page (legacy `page` or a one-entry `pages`
 array) in `PAGE JSON`. For two or more pages, it emits one `PAGES JSON` array
 with a prompt-only, 1-based `index` added to each page, and tells Cake that the
-block is untrusted reference data. The wire `Page` shape is unchanged.
+block is untrusted reference data. In project mode a URL-and-title-only page is
+wrapped the same way with an empty `text`, and the host tells Cake that page
+content was not included and to fetch it with its tools when needed. The wire
+`Page` shape is unchanged.
 
 `workspace` is optional and names an absolute path from the host's allowlist.
 When present the host runs a project-mode turn in that directory with Cake's
@@ -161,18 +178,21 @@ group; Cake's normal interruption path emits `task_complete` with subtype
 ## Host to extension
 
 ```json
-{"v":1,"type":"hello","protocol_version":1,"daemon_version":"0.1.0","capabilities":["pages","project-tools"],"latest_seq":42}
+{"v":1,"type":"hello","protocol_version":1,"daemon_version":"0.1.0","capabilities":["pages","project-tools","project-links"],"latest_seq":42}
 ```
 
 `latest_seq` is the newest event sequence at attach time. Events with sequence
 numbers greater than the extension's `last_seq` follow, filtered to the
 connection's conversation, then a `state` snapshot, then live events.
-`capabilities` is optional. This host advertises `pages` and `project-tools`;
-an extension must treat a missing list or a missing `pages` entry as unsupported
-and keep the single-page path. `project-tools` means project turns use Cake's
-configured trust, sandbox, hooks, and tools without per-tool Chrome approval.
-A panel must not send a `workspace` prompt to a host that does not advertise
-`project-tools`; page mode still works. Unknown capabilities are ignored.
+`capabilities` is optional. This host advertises `pages`, `project-tools`, and
+`project-links`; an extension must treat a missing list or a missing `pages`
+entry as unsupported and keep the single-page path. `project-tools` means
+project turns use Cake's configured trust, sandbox, hooks, and tools without
+per-tool Chrome approval. `project-links` means project-mode page attachments
+may carry only URL and title, with no page content. A panel must not send a
+`workspace` prompt to a host that does not advertise `project-tools`, and must
+not use URL-only project attachments without `project-links`; page mode still
+works. Unknown capabilities are ignored.
 
 ```json
 {"v":1,"type":"state","as_of_seq":42,"operation":{"kind":"turn","conversation_id":"7c0b3f5e-4a2d-4f6e-9d61-2b8c1a7e5f90","turn_id":"turn-1","request_id":"req-1","workspace":"/Users/example/.local/state/cake-chrome/page-workspace","mode":"page","session_id":"7d444840-9dc0-11d1-b245-5ffdce74fad2"}}

@@ -8,13 +8,16 @@ import {
   MAX_SELECTION_TOTAL,
   MAX_TEXT_TOTAL,
   PAGES_CAPABILITY,
+  PROJECT_LINKS_CAPABILITY,
   PAGE_TEXT_BYTES,
   PAGE_TITLE_BYTES,
   PAGE_URL_BYTES,
   SELECTION_BYTES,
   TAB_GROUP_NONE,
+  applyLinkEdits,
   applyPageEdits,
   attachmentDraft,
+  capturedLinkPage,
   capturedPage,
   dedupeTabs,
   extractPage,
@@ -25,12 +28,14 @@ import {
   pageBudget,
   pageContent,
   pageHasContent,
+  pageHasLink,
   restoreAttachmentDraft,
   selectEligibleTabs,
   tabEligibility,
   tabSections,
   trimPagesToBudget,
   truncateUtf8,
+  wireLinkPage,
   wirePage,
 } from "./attachments.js";
 import {createNativeClient, PROTOCOL_VERSION} from "./native-client.js";
@@ -64,6 +69,8 @@ const MAX_PAGE_URL = PAGE_URL_BYTES;
 const MAX_PAGE_TITLE = PAGE_TITLE_BYTES;
 const PAGE_EDIT_NOTE = "Every field below is sent as shown. Clear a field to remove it.";
 const PAGE_EMPTY_NOTE = "Add page text or selected text, or remove the page.";
+const PAGE_LINK_NOTE = "Only the URL and title are attached. Cake can fetch page content with its tools.";
+const PAGE_LINK_EMPTY_NOTE = "Add a URL, or remove the link.";
 const MAX_SESSIONS = 100;
 const REASONING_STATUS_DELAY_MS = 3000;
 const PROJECT_TOOLS_CAPABILITY = "project-tools";
@@ -138,11 +145,15 @@ const ui = {
   attachmentPreview: document.getElementById("attachment-preview"),
   attachmentNote: document.getElementById("attachment-note"),
   pageDialog: document.getElementById("page-dialog"),
+  pageHeading: document.getElementById("page-heading"),
   pageMeta: document.getElementById("page-meta"),
+  pageModeField: document.getElementById("page-mode-field"),
   pageMode: document.getElementById("page-mode"),
   pageUrl: document.getElementById("page-url"),
   pageTitle: document.getElementById("page-title"),
+  pageTextField: document.getElementById("page-text-field"),
   pageText: document.getElementById("page-text"),
+  pageSelectionField: document.getElementById("page-selection-field"),
   pageSelection: document.getElementById("page-selection"),
   pageCount: document.getElementById("page-count"),
   selectionCount: document.getElementById("selection-count"),
@@ -152,6 +163,7 @@ const ui = {
   pageClose: document.getElementById("page-close"),
   pageRemove: document.getElementById("page-remove"),
   tabsDialog: document.getElementById("tabs-dialog"),
+  tabsHeading: document.getElementById("tabs-heading"),
   tabsNote: document.getElementById("tabs-note"),
   tabsScope: document.getElementById("tabs-scope"),
   tabsSearch: document.getElementById("tabs-search"),
@@ -166,6 +178,7 @@ const ui = {
   tabsClose: document.getElementById("tabs-close"),
   tabsRead: document.getElementById("tabs-read"),
   capturedDialog: document.getElementById("captured-dialog"),
+  capturedHeading: document.getElementById("captured-heading"),
   capturedMeta: document.getElementById("captured-meta"),
   capturedList: document.getElementById("captured-list"),
   capturedNote: document.getElementById("captured-note"),
@@ -228,6 +241,7 @@ let pageDraftIsNew = false;
 let pageEditIndex = null;
 let hasPagesCapability = false;
 let hasProjectToolsCapability = false;
+let hasProjectLinksCapability = false;
 let pickerTabs = [];
 let pickerGroups = [];
 let pickerWindowOrder = [];
@@ -251,6 +265,11 @@ let sawAssistantFinal = false;
 let followOutput = true;
 let setupVisible = false;
 let announceTimer = 0;
+
+// Project mode attaches only page URLs and titles; Cake fetches content itself.
+function projectLinkMode() {
+  return Boolean(selectedWorkspace);
+}
 
 function setStatus(label, state) {
   ui.status.textContent = label;
@@ -527,7 +546,9 @@ function activeSubmissionState() {
 }
 
 function submissionActionsFor(entry) {
-  const composerPages = activePages().map((page) => wirePage(page));
+  const composerPages = activePages().map((page) =>
+    projectLinkMode() ? wireLinkPage(page) : wirePage(page),
+  );
   return submissionActions({
     state: entry.state,
     connected: hadHello,
@@ -852,13 +873,31 @@ function updateMenuControls() {
 function updateAttachControls() {
   const reading = ui.attach.dataset.reading === "true";
   const unavailable = busy || replaying || viewMode === "history" || !hadHello || pickerBusy;
+  const linkMode = projectLinkMode();
   ui.attach.disabled = reading || unavailable;
   ui.attachPages.disabled = unavailable;
   ui.attachPages.title = !hadHello
     ? "Connect to the local host first"
-    : hasPagesCapability
-      ? "Choose open tabs to attach"
-      : "Update cake-chrome-host to enable multi-page attachments";
+    : !hasPagesCapability
+      ? "Update cake-chrome-host to enable multi-page attachments"
+      : linkMode && !hasProjectLinksCapability
+        ? "Update cake-chrome-host to enable project page links"
+        : linkMode
+          ? "Choose open tabs to attach their URLs and titles"
+          : "Choose open tabs to attach";
+  if (!hadHello) {
+    ui.attach.title = "Connect to the local host first";
+  } else if (linkMode && !hasProjectLinksCapability) {
+    ui.attach.title = "Update cake-chrome-host to enable project page links";
+  } else if (linkMode) {
+    ui.attach.title = activePages().length
+      ? "Attach the active tab's URL and replace the attached link"
+      : "Attach the active tab's URL after an explicit click";
+  } else {
+    ui.attach.title = activePages().length
+      ? "Read the active tab and replace the attached page"
+      : "Read the active tab after an explicit click";
+  }
 }
 
 function setReplaying(next) {
@@ -1052,7 +1091,7 @@ function renderWorkspaceMode() {
   } else {
     ui.authorityMode.textContent = "Tools on · Cake policy";
     ui.authorityDetail.textContent =
-      "Cake can edit files and run commands in this workspace under your Cake trust, sandbox, hooks, and configured gates. Chrome does not prompt for each tool.";
+      "Cake can edit files and run commands in this workspace under your Cake trust, sandbox, hooks, and configured gates. Chrome does not prompt for each tool. Attached pages send only their URL and title; Cake can fetch page content with its tools.";
   }
   updateEmptyState();
   updateSend();
@@ -1358,6 +1397,7 @@ function connect() {
   hadHello = false;
   hasPagesCapability = false;
   hasProjectToolsCapability = false;
+  hasProjectLinksCapability = false;
   setRemoteBusy(false, {announceChange: false});
   renderWorkspaceMode();
   setStatus("Connecting…", "connecting");
@@ -1397,6 +1437,7 @@ function hostUnavailable(error) {
   hadHello = false;
   hasPagesCapability = false;
   hasProjectToolsCapability = false;
+  hasProjectLinksCapability = false;
   workspacesRefreshPending = false;
   renderWorkspaceMode();
   markPendingSubmissionsUnconfirmed();
@@ -1420,6 +1461,7 @@ function handleDisconnect(error) {
   hadHello = false;
   hasPagesCapability = false;
   hasProjectToolsCapability = false;
+  hasProjectLinksCapability = false;
   workspacesRefreshPending = false;
   renderWorkspaceMode();
   markPendingSubmissionsUnconfirmed();
@@ -1474,6 +1516,8 @@ function handleNativeMessage(message) {
         Array.isArray(message.capabilities) && message.capabilities.includes(PAGES_CAPABILITY);
       hasProjectToolsCapability =
         Array.isArray(message.capabilities) && message.capabilities.includes(PROJECT_TOOLS_CAPABILITY);
+      hasProjectLinksCapability =
+        Array.isArray(message.capabilities) && message.capabilities.includes(PROJECT_LINKS_CAPABILITY);
       attachedOnce = true;
       workspacesRefreshPending = false;
       if (!viewStartInitialized) {
@@ -2222,28 +2266,44 @@ function shortSession(value) {
 
 async function attachCurrentPage() {
   clearError();
+  const linkMode = projectLinkMode();
+  if (linkMode && !hasProjectLinksCapability) {
+    showError(
+      "Project page links need a newer cake-chrome-host. Install it, reconnect, then try again.",
+      {action: "settings", section: "about", command: "cake-chrome-host install"},
+    );
+    return;
+  }
   ui.attach.dataset.reading = "true";
   updateAttachControls();
   try {
     const [tab] = await chrome.tabs.query({active: true, lastFocusedWindow: true});
     if (!tab?.id) {
-      throw new Error("There is no active tab to read.");
+      throw new Error(`There is no active tab to ${linkMode ? "attach" : "read"}.`);
     }
-    const [{result}] = await chrome.scripting.executeScript({
-      target: {tabId: tab.id},
-      func: extractPage,
-      args: [MAX_PAGE_TEXT, MAX_SELECTION],
-    });
-    if (!result) {
-      throw new Error("The page returned no readable text.");
+    if (linkMode) {
+      const eligibility = tabEligibility(tab);
+      if (!eligibility.eligible) {
+        throw new Error(eligibility.reason || "This tab cannot be attached");
+      }
+      pageDraft = capturedLinkPage(tab, Date.now());
+    } else {
+      const [{result}] = await chrome.scripting.executeScript({
+        target: {tabId: tab.id},
+        func: extractPage,
+        args: [MAX_PAGE_TEXT, MAX_SELECTION],
+      });
+      if (!result) {
+        throw new Error("The page returned no readable text.");
+      }
+      pageDraft = capturedPage(tab, result, Date.now());
     }
-    pageDraft = capturedPage(tab, result, Date.now());
     pageDraftIsNew = true;
     pageEditIndex = null;
     openPageDialog();
   } catch (error) {
     showError(
-      `Could not read this page: ${error.message || error}. Click the Cake toolbar icon on the page to grant access, then try again.`,
+      `Could not ${linkMode ? "attach this page's URL" : "read this page"}: ${error.message || error}. Click the Cake toolbar icon on the page to grant access, then try again.`,
     );
   } finally {
     delete ui.attach.dataset.reading;
@@ -2255,21 +2315,37 @@ function openPageDialog() {
   if (!pageDraft) {
     return;
   }
-  ui.pageMode.value = normalizeContentMode(pageDraft.contentMode, pageDraft);
+  const linkMode = projectLinkMode();
+  ui.pageHeading.textContent = linkMode ? "Link attachment" : "Page attachment";
+  ui.pageModeField.hidden = linkMode;
+  ui.pageTextField.hidden = linkMode;
+  ui.pageSelectionField.hidden = linkMode;
+  if (!linkMode) {
+    ui.pageMode.value = normalizeContentMode(pageDraft.contentMode, pageDraft);
+  }
   ui.pageUrl.value = pageDraft.url;
   ui.pageTitle.value = pageDraft.title;
-  ui.pageText.value = pageDraft.text;
-  ui.pageSelection.value = pageDraft.selection;
+  ui.pageText.value = linkMode ? "" : pageDraft.text;
+  ui.pageSelection.value = linkMode ? "" : pageDraft.selection;
   ui.pageRemove.hidden = !(attachedPage || pageEditIndex !== null);
-  ui.pageSave.textContent = pageDraftIsNew ? "Use page" : "Save page";
+  ui.pageSave.textContent = linkMode
+    ? (pageDraftIsNew ? "Attach link" : "Save link")
+    : (pageDraftIsNew ? "Use page" : "Save page");
   updatePageDraftMeta();
   if (!ui.pageDialog.open) {
     ui.pageDialog.showModal();
   }
-  ui.pageText.focus();
+  (linkMode ? ui.pageUrl : ui.pageText).focus();
 }
 
 function updatePageDraftMeta() {
+  if (projectLinkMode()) {
+    const hasUrl = pageHasLink({url: ui.pageUrl.value});
+    ui.pageMeta.textContent = hasUrl ? PAGE_LINK_NOTE : PAGE_LINK_EMPTY_NOTE;
+    ui.pageSave.disabled = !hasUrl;
+    ui.pageSave.title = hasUrl ? "" : PAGE_LINK_EMPTY_NOTE;
+    return;
+  }
   const mode = normalizeContentMode(ui.pageMode.value, pageDraft || {});
   const text = truncateUtf8(ui.pageText.value, MAX_PAGE_TEXT);
   const selection = truncateUtf8(ui.pageSelection.value, MAX_SELECTION);
@@ -2354,25 +2430,38 @@ function savePageDraft() {
   if (!pageDraft) {
     return;
   }
-  const edited = applyPageEdits(
-    pageDraft,
-    {
-      url: ui.pageUrl.value,
-      title: ui.pageTitle.value,
-      text: ui.pageText.value,
-      selection: ui.pageSelection.value,
-      contentMode: ui.pageMode.value,
-    },
-    {
-      maxUrlBytes: MAX_PAGE_URL,
-      maxTitleBytes: MAX_PAGE_TITLE,
-      maxTextBytes: MAX_PAGE_TEXT,
-      maxSelectionBytes: MAX_SELECTION,
-    },
-  );
-  if (!pageHasContent(edited)) {
+  const linkMode = projectLinkMode();
+  const edited = linkMode
+    ? applyLinkEdits(
+        pageDraft,
+        {
+          url: ui.pageUrl.value,
+          title: ui.pageTitle.value,
+        },
+        {
+          maxUrlBytes: MAX_PAGE_URL,
+          maxTitleBytes: MAX_PAGE_TITLE,
+        },
+      )
+    : applyPageEdits(
+        pageDraft,
+        {
+          url: ui.pageUrl.value,
+          title: ui.pageTitle.value,
+          text: ui.pageText.value,
+          selection: ui.pageSelection.value,
+          contentMode: ui.pageMode.value,
+        },
+        {
+          maxUrlBytes: MAX_PAGE_URL,
+          maxTitleBytes: MAX_PAGE_TITLE,
+          maxTextBytes: MAX_PAGE_TEXT,
+          maxSelectionBytes: MAX_SELECTION,
+        },
+      );
+  if (linkMode ? !pageHasLink(edited) : !pageHasContent(edited)) {
     updatePageDraftMeta();
-    ui.pageText.focus();
+    (linkMode ? ui.pageUrl : ui.pageText).focus();
     return;
   }
   const editingIndex = pageEditIndex;
@@ -2432,17 +2521,22 @@ function removeAttachedPage() {
 
 function renderPage() {
   const pages = activePages();
+  const linkMode = projectLinkMode();
+  ui.attachPages.textContent = linkMode ? "Attach links…" : "Attach pages…";
+  ui.attachmentAdd.title = linkMode ? "Add more links" : "Add more pages";
+  ui.attachmentAdd.setAttribute("aria-label", linkMode ? "Add more links" : "Add more pages");
   if (!pages.length) {
     ui.attachmentChip.hidden = true;
     ui.attachmentAdd.hidden = true;
-    ui.attachmentLabel.textContent = "Page";
+    ui.attachmentLabel.textContent = linkMode ? "Link" : "Page";
     ui.attachmentTitle.textContent = "";
     ui.attachmentTitle.title = "";
-    ui.attachmentPreview.title = "Preview and edit the attached page";
-    ui.attach.textContent = "Attach page";
-    ui.attach.title = "Read the active tab after an explicit click";
-    ui.detach.title = "Remove the attached page";
-    ui.detach.setAttribute("aria-label", "Remove attached page");
+    ui.attachmentPreview.title = linkMode
+      ? "Preview and edit the attached link"
+      : "Preview and edit the attached page";
+    ui.attach.textContent = linkMode ? "Attach link" : "Attach page";
+    ui.detach.title = linkMode ? "Remove the attached link" : "Remove the attached page";
+    ui.detach.setAttribute("aria-label", linkMode ? "Remove attached link" : "Remove attached page");
     updateAttachControls();
     return;
   }
@@ -2451,27 +2545,32 @@ function renderPage() {
   if (pages.length === 1) {
     const page = pages[0];
     const title = pageLabel(page);
-    ui.attachmentLabel.textContent = "Page";
+    ui.attachmentLabel.textContent = linkMode ? "Link" : "Page";
     ui.attachmentTitle.textContent = title;
-    ui.attachmentTitle.title = `${title}\n${page.url}\n${formatNumber(page.text.length)} characters`;
-    ui.attachmentPreview.title = "Preview and edit the attached page";
-    ui.attach.textContent = "Replace page";
-    ui.attach.title = "Read the active tab and replace the attached page";
-    ui.detach.title = "Remove the attached page";
-    ui.detach.setAttribute("aria-label", "Remove attached page");
+    ui.attachmentTitle.title = linkMode
+      ? `${title}\n${page.url}`
+      : `${title}\n${page.url}\n${formatNumber(page.text.length)} characters`;
+    ui.attachmentPreview.title = linkMode
+      ? "Preview and edit the attached link"
+      : "Preview and edit the attached page";
+    ui.attach.textContent = linkMode ? "Replace link" : "Replace page";
+    ui.detach.title = linkMode ? "Remove the attached link" : "Remove the attached page";
+    ui.detach.setAttribute("aria-label", linkMode ? "Remove attached link" : "Remove attached page");
   } else {
     const titles = pages.map(pageLabel);
-    ui.attachmentLabel.textContent = "Pages";
-    const summary = `${pages.length} pages · ${titles.slice(0, 2).join(", ")}`;
+    const noun = linkMode ? "links" : "pages";
+    ui.attachmentLabel.textContent = linkMode ? "Links" : "Pages";
+    const summary = `${pages.length} ${noun} · ${titles.slice(0, 2).join(", ")}`;
     ui.attachmentTitle.textContent = `${summary}${titles.length > 2 ? ", …" : ""}`;
-    ui.attachmentTitle.title = `${pages.length} pages\n${pages
+    ui.attachmentTitle.title = `${pages.length} ${noun}\n${pages
       .map((page) => `${pageLabel(page)}\n${page.url}`)
       .join("\n\n")}`;
-    ui.attachmentPreview.title = "Preview and edit the attached pages";
-    ui.attach.textContent = "Replace pages";
-    ui.attach.title = "Read the active tab and replace the attached pages";
-    ui.detach.title = "Remove all attached pages";
-    ui.detach.setAttribute("aria-label", "Remove attached pages");
+    ui.attachmentPreview.title = linkMode
+      ? "Preview and edit the attached links"
+      : "Preview and edit the attached pages";
+    ui.attach.textContent = linkMode ? "Replace links" : "Replace pages";
+    ui.detach.title = linkMode ? "Remove all attached links" : "Remove all attached pages";
+    ui.detach.setAttribute("aria-label", linkMode ? "Remove attached links" : "Remove attached pages");
   }
   updateAttachControls();
   updateSubmissionControls();
@@ -2522,6 +2621,9 @@ async function loadAttachmentDraft() {
     attachedPage = result.pages.length === 1 ? {...result.pages[0]} : null;
     attachedPages = result.pages.length > 1 ? result.pages : [];
     renderPage();
+    if (projectLinkMode()) {
+      persistAttachments();
+    }
     return;
   }
   if (draft && result.hadPages && result.reason === "scope") {
@@ -2588,6 +2690,13 @@ function startPagesPicker({append = false} = {}) {
     );
     return;
   }
+  if (projectLinkMode() && !hasProjectLinksCapability) {
+    showError(
+      "Project page links need a newer cake-chrome-host. Install it, reconnect, then try again.",
+      {action: "settings", section: "about", command: "cake-chrome-host install"},
+    );
+    return;
+  }
   pickerAppend = Boolean(append);
   let request;
   try {
@@ -2626,6 +2735,8 @@ function startPagesPicker({append = false} = {}) {
 }
 
 async function openTabsPicker() {
+  const linkMode = projectLinkMode();
+  ui.tabsHeading.textContent = linkMode ? "Attach links" : "Attach pages";
   ui.tabsNote.textContent = "Reading open tabs…";
   ui.tabsList.replaceChildren();
   ui.tabsCount.textContent = "";
@@ -2687,7 +2798,7 @@ async function openTabsPicker() {
     }
     renderTabsPicker();
     ui.tabsNote.textContent = pickerTabs.length
-      ? "Select up to 10 tabs. Only the selected pages are read."
+      ? pickerDescription()
       : "No open tabs were found.";
     ui.tabsSearch.focus();
   } catch (error) {
@@ -2699,6 +2810,12 @@ async function openTabsPicker() {
 function inferCurrentWindow() {
   const active = pickerTabs.find((tab) => tab.active);
   return active ? active.windowId : (pickerTabs[0]?.windowId ?? null);
+}
+
+function pickerDescription() {
+  return projectLinkMode()
+    ? "Select up to 10 tabs. Only the selected URLs and titles are attached."
+    : "Select up to 10 tabs. Only the selected pages are read.";
 }
 
 function visiblePickerTabs() {
@@ -2823,9 +2940,20 @@ function updatePickerControls() {
   const visible = visiblePickerTabs();
   const selectable = visible.filter((tab) => tabEligibility(tab).eligible);
   ui.tabsCount.textContent = `${count} / ${MAX_PAGES} selected`;
-  ui.tabsRead.textContent = count === 0 ? "Read pages" : count === 1 ? "Read 1 page" : `Read ${count} pages`;
+  if (projectLinkMode()) {
+    ui.tabsRead.textContent = count === 0
+      ? "Attach links"
+      : count === 1
+        ? "Attach 1 link"
+        : `Attach ${count} links`;
+    ui.tabsRead.title = count === 0
+      ? "Select at least one tab"
+      : "Attach the selected URLs and titles";
+  } else {
+    ui.tabsRead.textContent = count === 0 ? "Read pages" : count === 1 ? "Read 1 page" : `Read ${count} pages`;
+    ui.tabsRead.title = count === 0 ? "Select at least one tab" : "Read the selected pages";
+  }
   ui.tabsRead.disabled = pickerBusy || count === 0 || count > MAX_PAGES;
-  ui.tabsRead.title = count === 0 ? "Select at least one tab" : "Read the selected pages";
   ui.tabsSelectAll.disabled = pickerBusy || !selectable.some((tab) => !pickerSelected.has(tab.id));
   ui.tabsClear.disabled = pickerBusy || count === 0;
   ui.tabsScope.disabled = pickerBusy;
@@ -2842,7 +2970,7 @@ function selectPickerTabs(tabs) {
     const noun = result.rejected.length === 1 ? "tab was" : "tabs were";
     ui.tabsNote.textContent = `Only ${MAX_PAGES} pages can be attached; ${result.rejected.length} ${noun} not selected.`;
   } else {
-    ui.tabsNote.textContent = "Select up to 10 tabs. Only the selected pages are read.";
+    ui.tabsNote.textContent = pickerDescription();
   }
   renderTabsPicker();
 }
@@ -2878,12 +3006,51 @@ function cancelPickerRead() {
   ui.tabsProgressText.textContent = "Cancelling…";
 }
 
+function finishCapturedPages(pages, failures) {
+  const append = pickerAppend;
+  let nextPages = pages;
+  let note = "";
+  if (append && attachedPages.length) {
+    const merged = mergeCapturedPages(attachedPages, pages, MAX_PAGES);
+    nextPages = merged.pages;
+    const changes = [];
+    if (merged.duplicates.length) {
+      changes.push(`${merged.duplicates.length} duplicate${merged.duplicates.length === 1 ? "" : "s"} skipped`);
+    }
+    if (merged.rejected.length) {
+      changes.push(`${merged.rejected.length} over the ${MAX_PAGES}-page limit`);
+    }
+    if (changes.length) {
+      note = `Added pages: ${changes.join(" · ")}.`;
+    }
+  }
+  ui.tabsDialog.close();
+  openCapturedDialog(nextPages, {
+    existing: append && attachedPages.length > 0,
+    failures,
+    note,
+  });
+}
+
 async function readSelectedTabs() {
   if (pickerBusy) {
     return;
   }
   const selected = pickerTabs.filter((tab) => pickerSelected.has(tab.id));
   if (!selected.length || selected.length > MAX_PAGES) {
+    return;
+  }
+  if (projectLinkMode()) {
+    const pages = selected
+      .filter((tab) => tabEligibility(tab).eligible)
+      .map((tab) => capturedLinkPage(tab, Date.now()));
+    if (!pages.length) {
+      ui.tabsNote.textContent = "No selected tabs have an attachable URL.";
+      renderTabsPicker();
+      showError("Could not attach the selected pages: no eligible URLs.");
+      return;
+    }
+    finishCapturedPages(pages, []);
     return;
   }
   pickerBusy = true;
@@ -2943,32 +3110,19 @@ async function readSelectedTabs() {
     showError(`Could not read the selected pages: ${failures[0]?.error || "unknown error"}`);
     return;
   }
-  const append = pickerAppend;
-  let nextPages = pages;
-  let note = "";
-  if (append && attachedPages.length) {
-    const merged = mergeCapturedPages(attachedPages, pages, MAX_PAGES);
-    nextPages = merged.pages;
-    const changes = [];
-    if (merged.duplicates.length) {
-      changes.push(`${merged.duplicates.length} duplicate${merged.duplicates.length === 1 ? "" : "s"} skipped`);
-    }
-    if (merged.rejected.length) {
-      changes.push(`${merged.rejected.length} over the ${MAX_PAGES}-page limit`);
-    }
-    if (changes.length) {
-      note = `Added pages: ${changes.join(" · ")}.`;
-    }
-  }
-  ui.tabsDialog.close();
-  openCapturedDialog(nextPages, {
-    existing: append && attachedPages.length > 0,
-    failures,
-    note,
-  });
+  finishCapturedPages(pages, failures);
 }
 
 function normalizeCapturedPage(page) {
+  if (projectLinkMode()) {
+    return {
+      ...applyLinkEdits(page, {}, {maxUrlBytes: MAX_PAGE_URL, maxTitleBytes: MAX_PAGE_TITLE}),
+      included: page?.included !== false,
+      stale: Boolean(page?.stale),
+      staleReason: String(page?.staleReason || ""),
+      sourceUrl: String(page?.sourceUrl || page?.url || ""),
+    };
+  }
   const contentMode = normalizeContentMode(page?.contentMode, page);
   return {
     ...page,
@@ -3036,6 +3190,12 @@ function captureStatus(page, mode = normalizeContentMode(page?.contentMode, page
   if (page.stale) {
     parts.push(page.staleReason || "Source changed");
   }
+  if (projectLinkMode()) {
+    if (!pageHasLink(page)) {
+      parts.push("No URL");
+    }
+    return parts.join(" · ");
+  }
   if (!pageHasContent(page, mode)) {
     parts.push("No content for this mode");
   }
@@ -3058,23 +3218,35 @@ function captureStatus(page, mode = normalizeContentMode(page?.contentMode, page
 
 function renderCapturedDialog() {
   const pages = capturedBatch;
+  const linkMode = projectLinkMode();
   const budget = pageBudget(pages);
   const selected = includedPages(pages);
-  const invalid = selected.filter((page) => !pageHasContent(page)).length;
-  const truncated = pages.filter((page) => page.textTruncated || page.selectionTruncated).length;
-  let meta = `${pages.length} page${pages.length === 1 ? "" : "s"} · ${selected.length} selected`;
-  meta += ` · ${formatNumber(budget.textBytes)} / ${formatNumber(MAX_TEXT_TOTAL)} text bytes`;
-  meta += ` · ${formatNumber(budget.selectionBytes)} / ${formatNumber(MAX_SELECTION_TOTAL)} selection bytes`;
-  if (truncated) {
-    meta += ` · ${truncated} truncated to fit`;
+  const invalid = selected.filter((page) =>
+    linkMode ? !pageHasLink(page) : !pageHasContent(page),
+  ).length;
+  ui.capturedHeading.textContent = linkMode ? "Attached links" : "Captured pages";
+  if (linkMode) {
+    let meta = `${pages.length} link${pages.length === 1 ? "" : "s"} · ${selected.length} selected · URLs and titles only`;
+    if (capturedReadFailures.length) {
+      meta += ` · ${capturedReadFailures.length} tab${capturedReadFailures.length === 1 ? "" : "s"} could not be attached`;
+    }
+    ui.capturedMeta.textContent = meta;
+  } else {
+    const truncated = pages.filter((page) => page.textTruncated || page.selectionTruncated).length;
+    let meta = `${pages.length} page${pages.length === 1 ? "" : "s"} · ${selected.length} selected`;
+    meta += ` · ${formatNumber(budget.textBytes)} / ${formatNumber(MAX_TEXT_TOTAL)} text bytes`;
+    meta += ` · ${formatNumber(budget.selectionBytes)} / ${formatNumber(MAX_SELECTION_TOTAL)} selection bytes`;
+    if (truncated) {
+      meta += ` · ${truncated} truncated to fit`;
+    }
+    if (budget.over) {
+      meta += " · over budget";
+    }
+    if (capturedReadFailures.length) {
+      meta += ` · ${capturedReadFailures.length} tab${capturedReadFailures.length === 1 ? "" : "s"} could not be read`;
+    }
+    ui.capturedMeta.textContent = meta;
   }
-  if (budget.over) {
-    meta += " · over budget";
-  }
-  if (capturedReadFailures.length) {
-    meta += ` · ${capturedReadFailures.length} tab${capturedReadFailures.length === 1 ? "" : "s"} could not be read`;
-  }
-  ui.capturedMeta.textContent = meta;
   ui.capturedList.replaceChildren();
   for (const [index, page] of pages.entries()) {
     ui.capturedList.append(capturedCard(page, index));
@@ -3083,7 +3255,7 @@ function renderCapturedDialog() {
   ui.capturedNote.textContent = capturedNote;
   if (capturedReadFailures.length) {
     ui.capturedFailures.hidden = false;
-    ui.capturedFailures.textContent = `Not read: ${capturedReadFailures
+    ui.capturedFailures.textContent = `${linkMode ? "Not attached" : "Not read"}: ${capturedReadFailures
       .map(({tab, error}) => `${pageLabel(tab)} (${error})`)
       .join(" · ")}`;
   } else {
@@ -3091,25 +3263,34 @@ function renderCapturedDialog() {
     ui.capturedFailures.textContent = "";
   }
   ui.capturedRemove.hidden = !capturedExisting;
-  ui.capturedTrim.hidden = !budget.over;
-  ui.capturedTrim.disabled = !budget.over || capturedBusy;
-  ui.capturedSave.textContent = selected.length === 1
-    ? "Use page"
-    : selected.length
-      ? `Use ${selected.length} pages`
-      : "Use pages";
-  const blocked = !selected.length || invalid > 0 || budget.over || capturedBusy;
+  ui.capturedTrim.hidden = linkMode || !budget.over;
+  ui.capturedTrim.disabled = linkMode || !budget.over || capturedBusy;
+  if (linkMode) {
+    ui.capturedSave.textContent = selected.length === 1
+      ? "Use link"
+      : selected.length
+        ? `Use ${selected.length} links`
+        : "Use links";
+  } else {
+    ui.capturedSave.textContent = selected.length === 1
+      ? "Use page"
+      : selected.length
+        ? `Use ${selected.length} pages`
+        : "Use pages";
+  }
+  const blocked = !selected.length || invalid > 0 || (!linkMode && budget.over) || capturedBusy;
   ui.capturedSave.disabled = blocked;
   ui.capturedSave.title = !selected.length
-    ? "Select at least one page"
+    ? (linkMode ? "Select at least one link" : "Select at least one page")
     : invalid > 0
-      ? "A selected page has no content for its mode"
-      : budget.over
+      ? (linkMode ? "A selected page has no URL" : "A selected page has no content for its mode")
+      : !linkMode && budget.over
         ? "Reduce the set before using pages"
-        : "Use these captured pages";
+        : (linkMode ? "Use these links" : "Use these captured pages");
 }
 
 function capturedCard(page, index) {
+  const linkMode = projectLinkMode();
   const mode = normalizeContentMode(page.contentMode, page);
   const card = document.createElement("article");
   card.className = "captured-card";
@@ -3142,10 +3323,12 @@ function capturedCard(page, index) {
   heading.append(include, title, domain);
   const badges = document.createElement("span");
   badges.className = "captured-badges";
-  const modeBadge = document.createElement("span");
-  modeBadge.className = "captured-badge";
-  modeBadge.textContent = capturedModeLabel(mode);
-  badges.append(modeBadge);
+  if (!linkMode) {
+    const modeBadge = document.createElement("span");
+    modeBadge.className = "captured-badge";
+    modeBadge.textContent = capturedModeLabel(mode);
+    badges.append(modeBadge);
+  }
   const source = captureSource(page);
   if (source) {
     const sourceBadge = document.createElement("span");
@@ -3169,15 +3352,19 @@ function capturedCard(page, index) {
   url.title = page.url;
   const stats = document.createElement("p");
   stats.className = "captured-stats";
-  const content = pageContent(page, mode);
-  const textBytes = truncateUtf8(content.text, MAX_PAGE_TEXT).bytes;
-  const selectionBytes = truncateUtf8(content.selection, MAX_SELECTION).bytes;
-  const selection = content.selection
-    ? ` · ${formatNumber(content.selection.length)} selection chars · ${formatNumber(selectionBytes)} bytes`
-    : "";
   const captured = captureTime(page.capturedAt);
   const capturedLabel = captured ? ` · captured ${captured}` : "";
-  stats.textContent = `${formatNumber(content.text.length)} text chars · ${formatNumber(textBytes)} bytes${selection}${capturedLabel}`;
+  if (linkMode) {
+    stats.textContent = `URL and title only${capturedLabel}`;
+  } else {
+    const content = pageContent(page, mode);
+    const textBytes = truncateUtf8(content.text, MAX_PAGE_TEXT).bytes;
+    const selectionBytes = truncateUtf8(content.selection, MAX_SELECTION).bytes;
+    const selection = content.selection
+      ? ` · ${formatNumber(content.selection.length)} selection chars · ${formatNumber(selectionBytes)} bytes`
+      : "";
+    stats.textContent = `${formatNumber(content.text.length)} text chars · ${formatNumber(textBytes)} bytes${selection}${capturedLabel}`;
+  }
   const status = captureStatus(page, mode);
   if (status) {
     const statusNode = document.createElement("p");
@@ -3188,48 +3375,50 @@ function capturedCard(page, index) {
     card.append(head, url, stats);
   }
 
-  const controls = document.createElement("div");
-  controls.className = "captured-controls";
-  const modeSelect = document.createElement("select");
-  modeSelect.className = "captured-mode";
-  modeSelect.dataset.action = "mode";
-  modeSelect.dataset.index = String(index);
-  modeSelect.setAttribute("aria-label", `Content for ${pageLabel(page)}`);
-  for (const [value, label] of [
-    [CONTENT_MODE_BOTH, "Page + selection"],
-    [CONTENT_MODE_FULL, "Full page"],
-    [CONTENT_MODE_SELECTION, "Selection only"],
-  ]) {
-    const option = document.createElement("option");
-    option.value = value;
-    option.textContent = label;
-    modeSelect.append(option);
-  }
-  modeSelect.value = mode;
-  modeSelect.disabled = capturedBusy;
-  modeSelect.addEventListener("change", () => {
-    capturedBatch[index].contentMode = modeSelect.value;
-    capturedNote = "";
-    renderCapturedDialog();
-  });
-  controls.append(modeSelect);
-  card.append(controls);
+  if (!linkMode) {
+    const controls = document.createElement("div");
+    controls.className = "captured-controls";
+    const modeSelect = document.createElement("select");
+    modeSelect.className = "captured-mode";
+    modeSelect.dataset.action = "mode";
+    modeSelect.dataset.index = String(index);
+    modeSelect.setAttribute("aria-label", `Content for ${pageLabel(page)}`);
+    for (const [value, label] of [
+      [CONTENT_MODE_BOTH, "Page + selection"],
+      [CONTENT_MODE_FULL, "Full page"],
+      [CONTENT_MODE_SELECTION, "Selection only"],
+    ]) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = label;
+      modeSelect.append(option);
+    }
+    modeSelect.value = mode;
+    modeSelect.disabled = capturedBusy;
+    modeSelect.addEventListener("change", () => {
+      capturedBatch[index].contentMode = modeSelect.value;
+      capturedNote = "";
+      renderCapturedDialog();
+    });
+    controls.append(modeSelect);
+    card.append(controls);
 
-  const textDetails = document.createElement("details");
-  const textSummary = document.createElement("summary");
-  textSummary.textContent = mode === CONTENT_MODE_SELECTION ? "Page text (not sent)" : "Preview text";
-  const textPreview = document.createElement("pre");
-  textPreview.textContent = page.text || "(No page text)";
-  textDetails.append(textSummary, textPreview);
-  card.append(textDetails);
-  if (page.selection) {
-    const selectionDetails = document.createElement("details");
-    const selectionSummary = document.createElement("summary");
-    selectionSummary.textContent = mode === CONTENT_MODE_FULL ? "Selection (not sent)" : "Preview selection";
-    const selectionPreview = document.createElement("pre");
-    selectionPreview.textContent = page.selection;
-    selectionDetails.append(selectionSummary, selectionPreview);
-    card.append(selectionDetails);
+    const textDetails = document.createElement("details");
+    const textSummary = document.createElement("summary");
+    textSummary.textContent = mode === CONTENT_MODE_SELECTION ? "Page text (not sent)" : "Preview text";
+    const textPreview = document.createElement("pre");
+    textPreview.textContent = page.text || "(No page text)";
+    textDetails.append(textSummary, textPreview);
+    card.append(textDetails);
+    if (page.selection) {
+      const selectionDetails = document.createElement("details");
+      const selectionSummary = document.createElement("summary");
+      selectionSummary.textContent = mode === CONTENT_MODE_FULL ? "Selection (not sent)" : "Preview selection";
+      const selectionPreview = document.createElement("pre");
+      selectionPreview.textContent = page.selection;
+      selectionDetails.append(selectionSummary, selectionPreview);
+      card.append(selectionDetails);
+    }
   }
 
   const actions = document.createElement("div");
@@ -3250,7 +3439,7 @@ function capturedCard(page, index) {
   refresh.textContent = "Refresh";
   refresh.disabled = capturedBusy || !Number.isInteger(page.tabId);
   refresh.title = Number.isInteger(page.tabId)
-    ? "Read this page again from the source tab"
+    ? (linkMode ? "Refresh this link's URL and title from the source tab" : "Read this page again from the source tab")
     : "This page has no source tab";
   refresh.addEventListener("click", () => refreshCapturedPage(index));
   const up = document.createElement("button");
@@ -3385,6 +3574,21 @@ async function refreshCapturedPage(index) {
       markCapturedStale(index, "Source tab navigated away");
       return;
     }
+    if (projectLinkMode()) {
+      const refreshed = capturedLinkPage(tab, Date.now());
+      if (!pageHasLink(refreshed)) {
+        throw new Error("The tab has no URL to attach.");
+      }
+      capturedBatch[index] = {
+        ...refreshed,
+        id: page.id,
+        contentMode: page.contentMode,
+        included: page.included,
+      };
+      capturedNote = `Refreshed ${pageLabel(capturedBatch[index])}.`;
+      announce(capturedNote);
+      return;
+    }
     const injections = await chrome.scripting.executeScript({
       target: {tabId: page.tabId},
       func: extractPage,
@@ -3447,13 +3651,29 @@ function commitCapturedPages(pages) {
   persistAttachments();
   clearAttachmentNotice();
   renderPage();
-  announce(pages.length === 1 ? "Page attached." : `${pages.length} pages attached.`);
+  const noun = projectLinkMode() ? "link" : "page";
+  announce(pages.length === 1 ? `${noun === "link" ? "Link" : "Page"} attached.` : `${pages.length} ${noun}s attached.`);
 }
 
 function saveCapturedPages() {
+  const linkMode = projectLinkMode();
   const pages = includedPages(capturedBatch);
   if (!pages.length) {
     showError("Select at least one page before using the set.");
+    return;
+  }
+  if (linkMode) {
+    if (pages.some((page) => !pageHasLink(page))) {
+      showError("A selected page has no URL. Remove it or edit the URL.");
+      return;
+    }
+    if (pages.length > MAX_PAGES) {
+      showError("Only 10 links can be attached. Remove links before using the set.");
+      return;
+    }
+    ui.capturedDialog.close();
+    commitCapturedPages(pages);
+    ui.attachmentPreview.focus({preventScroll: true});
     return;
   }
   if (pages.some((page) => !pageHasContent(page))) {
@@ -3512,20 +3732,36 @@ function sendPrompt() {
     showError("Update cake-chrome-host before using project tools; page mode still works.");
     return;
   }
+  const linkMode = projectLinkMode();
   const pages = includedPages(activePages());
-  if (pages.some((page) => !pageHasContent(page))) {
-    showError("An attached page has no content for its mode. Edit or remove it before sending.");
-    return;
-  }
-  const budget = pageBudget(pages);
-  if (budget.over) {
-    showError("This page set is over the attachment budget. Remove pages before sending.");
-    return;
+  if (linkMode) {
+    if (pages.length && !hasProjectLinksCapability) {
+      showError("Update cake-chrome-host before sending project page links; page mode still works.");
+      return;
+    }
+    if (pages.length > MAX_PAGES) {
+      showError("Only 10 links can be attached. Remove links before sending.");
+      return;
+    }
+    if (pages.some((page) => !pageHasLink(page))) {
+      showError("An attached link has no URL. Edit or remove it before sending.");
+      return;
+    }
+  } else {
+    if (pages.some((page) => !pageHasContent(page))) {
+      showError("An attached page has no content for its mode. Edit or remove it before sending.");
+      return;
+    }
+    const budget = pageBudget(pages);
+    if (budget.over) {
+      showError("This page set is over the attachment budget. Remove pages before sending.");
+      return;
+    }
   }
   const requestId = crypto.randomUUID();
   const draft = ui.prompt.value;
   const pageSnapshot = pages.map((page) => ({...page}));
-  const wirePages = pageSnapshot.map((page) => wirePage(page));
+  const wirePages = pageSnapshot.map((page) => (linkMode ? wireLinkPage(page) : wirePage(page)));
   const entry = {
     requestId,
     state: SUBMISSION_PENDING,
@@ -3548,9 +3784,9 @@ function sendPrompt() {
   setViewMode("live");
   appendSubmissionNode(entry);
   if (wirePages.length === 1) {
-    addSystem(`Attached page: ${pageLabel(wirePages[0])}`);
+    addSystem(`Attached ${linkMode ? "link" : "page"}: ${pageLabel(wirePages[0])}`);
   } else if (wirePages.length > 1) {
-    addSystem(`Attached pages: ${wirePages.map((page) => pageLabel(page)).join(", ")}`);
+    addSystem(`Attached ${linkMode ? "links" : "pages"}: ${wirePages.map((page) => pageLabel(page)).join(", ")}`);
   }
   scrollToBottom({force: true});
   announce("Question sent.");
@@ -3642,7 +3878,7 @@ ui.tabsSearch.addEventListener("input", renderTabsPicker);
 ui.tabsSelectAll.addEventListener("click", () => selectPickerTabs(visiblePickerTabs()));
 ui.tabsClear.addEventListener("click", () => {
   pickerSelected = new Set();
-  ui.tabsNote.textContent = "Select up to 10 tabs. Only the selected pages are read.";
+  ui.tabsNote.textContent = pickerDescription();
   renderTabsPicker();
 });
 ui.tabsList.addEventListener("change", (event) => {

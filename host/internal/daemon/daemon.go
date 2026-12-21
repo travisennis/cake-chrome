@@ -297,6 +297,10 @@ func (d *Daemon) prompt(client *client, message protocol.ClientMessage) {
 		d.reject(client, message.RequestID, workspaceErrorCode(err), err.Error())
 		return
 	}
+	if err := message.ValidatePromptMode(mode == "project"); err != nil {
+		d.reject(client, message.RequestID, "invalid_message", err.Error())
+		return
+	}
 
 	d.activeMu.Lock()
 	if d.active != nil || d.replaying {

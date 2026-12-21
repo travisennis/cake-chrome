@@ -166,7 +166,7 @@
         <button id="page-close" class="icon-button" type="button" title="Close without keeping changes" aria-label="Close">×</button>
       </div>
       <div class="sheet-body">
-        <div class="page-field">
+        <div id="page-mode-field" class="page-field">
           <label for="page-mode">Content to send</label>
           <select id="page-mode">
             <option value="both">Page + selection</option>
@@ -182,14 +182,14 @@
           <label for="page-title">Page title</label>
           <input id="page-title" type="text" autocomplete="off" />
         </div>
-        <div class="page-field">
+        <div id="page-text-field" class="page-field">
           <label for="page-text">Page text</label>
           <textarea id="page-text" spellcheck="false"></textarea>
           <div class="sheet-meta">
             <span id="page-count" class="muted"></span>
           </div>
         </div>
-        <div class="page-field">
+        <div id="page-selection-field" class="page-field">
           <label for="page-selection">Selected text</label>
           <textarea id="page-selection" spellcheck="false"></textarea>
           <div class="sheet-meta">

@@ -86,6 +86,16 @@ cannot be sent. A multi-page chip reopens the editor, adds pages, or removes the
 set. **Attach page** remains the fast activeTab path, and a one-page capture
 keeps sending the single `page` field.
 
+Page mode is unchanged: **Attach page** and **Attach pages…** still read and
+send page text and selections, with the same editor, content modes, and
+budgets. In project mode, page attachments are URL-and-title links only. The
+extension does not read or send page content: **Attach page** and
+**Attach pages…** capture only the tab URL and title, the preview omits content
+controls and budgets, and the host tells Cake that content was not attached so
+it can fetch the page with its tools when needed. Project link attachments need
+the host's `project-links` capability; a panel connected to an older host asks
+you to update it instead, while page mode remains usable.
+
 Host errors are reduced to a short message with **Open Settings**, **Retry**,
 **Stop**, or a copyable operator command when one applies. The daemon text stays
 under **Technical detail**. If the host is missing or offline, the panel shows
@@ -137,7 +147,8 @@ canonical path. It explains that Cake can edit files and run commands under the
 user's Cake policy and that Chrome does not prompt for each tool. The path is
 visible text that wraps, so similar names and narrow panels remain
 distinguishable without hover or color. Page-only shows **No tools · no project
-config**.
+config**. Attached pages in project mode send only their URL and title; Cake can
+fetch page content with its tools.
 
 Older installs may still have the retired tagged `PreToolUse` approval hook in
 Cake's global `hooks.json`. Run `cake-chrome-host install` once after upgrading;
@@ -145,7 +156,9 @@ it removes only the recognizable Cake Chrome entry, preserves every unrelated
 hook and user edit, and is safe to repeat. New hosts never install or read that
 hook. A panel connected to an older host that lacks the `project-tools`
 capability disables project sends and tells you to update the host; page mode
-continues to work.
+continues to work. Project page links similarly require the host's
+`project-links` capability; without it, project attaches explain how to update
+the host and page mode still works.
 
 ## History
 

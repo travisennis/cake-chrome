@@ -9,9 +9,12 @@ import {
   PAGE_TEXT_BYTES,
   PAGE_TITLE_BYTES,
   PAGE_URL_BYTES,
+  PROJECT_LINKS_CAPABILITY,
   SELECTION_BYTES,
+  applyLinkEdits,
   applyPageEdits,
   attachmentDraft,
+  capturedLinkPage,
   capturedPage,
   dedupeTabs,
   extractPage,
@@ -20,12 +23,14 @@ import {
   pageBudget,
   pageContent,
   pageHasContent,
+  pageHasLink,
   restoreAttachmentDraft,
   selectEligibleTabs,
   trimPagesToBudget,
   tabEligibility,
   tabSections,
   truncateUtf8,
+  wireLinkPage,
   wirePage,
 } from "../extension/attachments.js";
 
@@ -157,6 +162,61 @@ test("extractPage uses the documented defaults", () => {
     globalThis.location = original.location;
     globalThis.window = original.window;
   }
+});
+
+test("project link helpers keep only the URL and title", () => {
+  assert.equal(PROJECT_LINKS_CAPABILITY, "project-links");
+  const page = capturedLinkPage(
+    {
+      id: 7,
+      windowId: 3,
+      groupId: 4,
+      title: "Example",
+      url: "https://example.com/article",
+      pageText: "Not read",
+    },
+    1234,
+  );
+  assert.equal(page.url, "https://example.com/article");
+  assert.equal(page.sourceUrl, "https://example.com/article");
+  assert.equal(page.title, "Example");
+  assert.equal(page.text, "");
+  assert.equal(page.selection, "");
+  assert.equal(page.tabId, 7);
+  assert.equal(page.windowId, 3);
+  assert.equal(page.groupId, 4);
+  assert.equal(page.capturedAt, 1234);
+  assert.equal(pageHasLink(page), true);
+  assert.equal(pageHasLink({url: "   "}), false);
+  assert.deepEqual(wireLinkPage(page), {
+    url: "https://example.com/article",
+    title: "Example",
+    text: "",
+  });
+
+  const edited = applyLinkEdits(page, {
+    url: "https://example.com/edited",
+    title: "Edited",
+    text: "must not survive",
+    selection: "must not survive",
+  });
+  assert.equal(edited.url, "https://example.com/edited");
+  assert.equal(edited.title, "Edited");
+  assert.equal(edited.text, "");
+  assert.equal(edited.selection, "");
+  assert.equal(edited.tabId, 7);
+  assert.equal(edited.sourceUrl, "https://example.com/article");
+  assert.deepEqual(wireLinkPage(edited), {
+    url: "https://example.com/edited",
+    title: "Edited",
+    text: "",
+  });
+  const bounded = applyLinkEdits(page, {
+    url: "é".repeat(PAGE_URL_BYTES),
+    title: "t".repeat(PAGE_TITLE_BYTES + 5),
+  });
+  assert.equal(bounded.url.length, PAGE_URL_BYTES / 2);
+  assert.equal(bounded.title.length, PAGE_TITLE_BYTES);
 });
 
 test("wirePage keeps only the fields sent to the host", () => {
@@ -546,7 +606,7 @@ test("capturedPage bounds transmitted URL and title but keeps the source URL", (
 
 test("session attachment drafts are workspace-scoped and memory-only shaped", () => {
   const draft = attachmentDraft({
-    workspace: "/tmp/project",
+    workspace: "",
     pages: [
       {id: "1:2", url: "https://example.com/", title: "Example", text: "Body", selection: "", contentMode: "full"},
       {id: "1:3", url: "https://example.com/two", title: "Two", text: "", selection: "Selected", contentMode: "selection"},
@@ -554,25 +614,46 @@ test("session attachment drafts are workspace-scoped and memory-only shaped", ()
     ],
   });
   assert.equal(draft.version, ATTACHMENT_DRAFT_VERSION);
-  assert.equal(draft.workspace, "/tmp/project");
+  assert.equal(draft.workspace, "");
   assert.equal(draft.pages.length, 3);
 
-  const restored = restoreAttachmentDraft(draft, {workspace: "/tmp/project"});
+  const restored = restoreAttachmentDraft(draft, {workspace: ""});
   assert.equal(restored.reason, "");
   assert.equal(restored.hadPages, true);
   assert.equal(restored.pages.length, 2);
   assert.deepEqual(restored.pages.map((page) => page.text), ["Body", ""]);
   assert.equal(restored.pages[1].selection, "Selected");
 
-  const mismatch = restoreAttachmentDraft(draft, {workspace: ""});
+  const mismatch = restoreAttachmentDraft(draft, {workspace: "/tmp/project"});
   assert.equal(mismatch.reason, "scope");
   assert.equal(mismatch.hadPages, true);
   assert.deepEqual(mismatch.pages, []);
 
   assert.deepEqual(
-    restoreAttachmentDraft({...draft, version: 99}, {workspace: "/tmp/project"}).pages,
+    restoreAttachmentDraft({...draft, version: 99}, {workspace: ""}).pages,
     [],
   );
+});
+
+test("project session drafts restore only URL and title links", () => {
+  const draft = attachmentDraft({
+    workspace: "/tmp/project",
+    pages: [
+      {id: "1:2", url: "https://example.com/one", title: "One", text: "Old body", selection: "Old selection"},
+      {id: "1:3", url: "", title: "No URL", text: "Content without a URL"},
+      {id: "1:4", url: "https://example.com/two", title: "Two", text: "", selection: ""},
+    ],
+  });
+  const restored = restoreAttachmentDraft(draft, {workspace: "/tmp/project"});
+  assert.equal(restored.reason, "");
+  assert.equal(restored.pages.length, 2);
+  assert.deepEqual(restored.pages.map((page) => page.url), [
+    "https://example.com/one",
+    "https://example.com/two",
+  ]);
+  assert.deepEqual(restored.pages.map((page) => page.title), ["One", "Two"]);
+  assert.equal(restored.pages.every((page) => page.text === "" && page.selection === ""), true);
+  assert.equal(restored.pages.every(pageHasLink), true);
 });
 
 test("restored session drafts drop invalid pages and cap the list", () => {

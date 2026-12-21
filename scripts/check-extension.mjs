@@ -120,11 +120,15 @@ for (const id of [
   "attachment-note",
   "detach",
   "page-dialog",
+  "page-heading",
   "page-meta",
+  "page-mode-field",
   "page-mode",
   "page-url",
   "page-title",
+  "page-text-field",
   "page-text",
+  "page-selection-field",
   "page-selection",
   "page-count",
   "selection-count",
@@ -132,6 +136,7 @@ for (const id of [
   "page-cancel",
   "page-remove",
   "tabs-dialog",
+  "tabs-heading",
   "tabs-note",
   "tabs-scope",
   "tabs-search",
@@ -146,6 +151,7 @@ for (const id of [
   "tabs-close",
   "tabs-read",
   "captured-dialog",
+  "captured-heading",
   "captured-meta",
   "captured-list",
   "captured-note",
@@ -399,6 +405,17 @@ for (const marker of ['type: "approval"', '"approval.request"', '"approval.resol
   assert(!panel.includes(marker), `panel.js must not handle retired ${marker}`);
 }
 assert(panel.includes('"project-tools"'), "panel.js must gate project mode on the project-tools capability");
+assert(
+  panel.includes("PROJECT_LINKS_CAPABILITY") &&
+    panel.includes("projectLinkMode") &&
+    panel.includes("wireLinkPage"),
+  "panel.js must gate project link attachments on the project-links capability",
+);
+const attachmentsSource = readFileSync(join(extension, "attachments.js"), "utf8");
+assert(
+  attachmentsSource.includes('PROJECT_LINKS_CAPABILITY = "project-links"'),
+  "attachments.js must advertise the project-links capability",
+);
 for (const marker of ['"session.replay.started"', '"session.message"', '"session.replay.completed"', '"session.replay.failed"']) {
   assert(panel.includes(marker), `panel.js must handle ${marker}`);
 }

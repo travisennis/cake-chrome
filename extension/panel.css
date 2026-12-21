@@ -1453,6 +1453,10 @@ button.primary {
   margin-bottom: 0.7rem;
 }
 
+.page-field[hidden] {
+  display: none;
+}
+
 .page-field label {
   color: var(--muted);
   font-size: 11px;

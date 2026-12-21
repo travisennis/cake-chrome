@@ -519,6 +519,121 @@ func TestMultiPagePromptReachesCake(t *testing.T) {
 	wait()
 }
 
+func TestProjectLinkPagesReachCake(t *testing.T) {
+	root := shortTempDir(t)
+	promptFile := filepath.Join(root, "prompt.txt")
+	t.Setenv("CAKE_CHROME_TEST_PROMPT", promptFile)
+	binary := writeCake(t, root, normalCake)
+	workspace := filepath.Join(root, "project")
+	if err := os.MkdirAll(workspace, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	allowed, err := config.AddWorkspace(root, workspace, "project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	socket, wait := startDaemon(t, ctx, root, binary)
+
+	conn := dial(t, socket)
+	defer conn.Close()
+	hello := sendHello(t, conn, 0)
+	if !slices.Contains(hello.Capabilities, protocol.CapabilityProjectLinks) {
+		t.Fatalf("hello lacks the project-links capability: %+v", hello)
+	}
+	expectIdleState(t, conn, nil)
+	sendClient(t, conn, protocol.ClientMessage{
+		V:         1,
+		Type:      "prompt",
+		RequestID: "req-project-links",
+		Prompt:    "Compare these pages.",
+		Workspace: allowed.Path,
+		Pages: []protocol.Page{
+			{URL: "https://example.com/alpha", Title: "Alpha"},
+			{URL: "https://example.com/beta", Title: "Beta"},
+		},
+	})
+
+	var accepted *protocol.Event
+	var completed *protocol.Event
+	for completed == nil {
+		message := readServer(t, conn)
+		if message.Type == "error" {
+			t.Fatalf("server error: %+v", message)
+		}
+		if message.Type != "event" || message.Event == nil {
+			continue
+		}
+		switch message.Event.Type {
+		case "turn.accepted":
+			copy := *message.Event
+			accepted = &copy
+		case "turn.completed":
+			copy := *message.Event
+			completed = &copy
+		}
+	}
+	if accepted == nil || accepted.Mode != "project" || accepted.Workspace != allowed.Path {
+		t.Fatalf("project link acceptance = %+v", accepted)
+	}
+
+	prompt, err := os.ReadFile(promptFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"PAGES JSON",
+		"only URLs and titles",
+		"use your available tools",
+		`"url":"https://example.com/alpha"`,
+		`"url":"https://example.com/beta"`,
+		`"title":"Alpha"`,
+		`"text":""`,
+	} {
+		if !strings.Contains(string(prompt), want) {
+			t.Fatalf("cake prompt lacks %q:\n%s", want, prompt)
+		}
+	}
+	cancel()
+	wait()
+}
+
+func TestPageModeRejectsLinkOnlyPages(t *testing.T) {
+	root := shortTempDir(t)
+	promptFile := filepath.Join(root, "prompt.txt")
+	startedFile := filepath.Join(root, "started.txt")
+	t.Setenv("CAKE_CHROME_TEST_PROMPT", promptFile)
+	t.Setenv("CAKE_CHROME_TEST_STARTED", startedFile)
+	binary := writeCake(t, root, markerCake)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	socket, wait := startDaemon(t, ctx, root, binary)
+
+	conn := dial(t, socket)
+	defer conn.Close()
+	sendHello(t, conn, 0)
+	expectIdleState(t, conn, nil)
+	sendClient(t, conn, protocol.ClientMessage{
+		V:         1,
+		Type:      "prompt",
+		RequestID: "req-page-links",
+		Prompt:    "Compare these pages.",
+		Pages: []protocol.Page{
+			{URL: "https://example.com/alpha", Title: "Alpha"},
+		},
+	})
+	rejected := readServer(t, conn)
+	if rejected.Type != "error" || rejected.Code != "invalid_message" || rejected.Message != clientErrorInvalidMessage {
+		t.Fatalf("page-mode link pages response = %+v", rejected)
+	}
+	if _, err := os.Stat(startedFile); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Cake started for page-mode link-only pages: %v", err)
+	}
+	cancel()
+	wait()
+}
+
 func TestProjectMode(t *testing.T) {
 	root := t.TempDir()
 	promptFile := filepath.Join(root, "project-prompt.txt")

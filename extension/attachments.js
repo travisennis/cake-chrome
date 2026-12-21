@@ -8,6 +8,7 @@ export const MAX_PAGES = 10;
 export const MAX_TEXT_TOTAL = 150000;
 export const MAX_SELECTION_TOTAL = 40000;
 export const PAGES_CAPABILITY = "pages";
+export const PROJECT_LINKS_CAPABILITY = "project-links";
 export const TAB_GROUP_NONE = -1;
 export const CONTENT_MODE_BOTH = "both";
 export const CONTENT_MODE_FULL = "full";
@@ -129,6 +130,39 @@ export function applyPageEdits(base, edits, {
   };
 }
 
+// Project-mode links carry only the URL and title. Keep this helper's output
+// compatible with the captured page shape so the preview and draft plumbing can
+// share it, but clear all content metadata.
+export function applyLinkEdits(base, edits, {
+  maxUrlBytes = PAGE_URL_BYTES,
+  maxTitleBytes = PAGE_TITLE_BYTES,
+} = {}) {
+  const original = base && typeof base === "object" ? base : {};
+  const edited = edits && typeof edits === "object" ? edits : {};
+  const value = (key) => String(edited[key] ?? original[key] ?? "");
+  return {
+    ...original,
+    url: truncateUtf8(value("url"), maxUrlBytes).text,
+    title: truncateUtf8(value("title"), maxTitleBytes).text,
+    text: "",
+    selection: "",
+    contentMode: CONTENT_MODE_FULL,
+    trimmed: null,
+    textTrimmed: false,
+    selectionTrimmed: false,
+    textLength: 0,
+    textBytes: 0,
+    textTruncated: false,
+    selectionLength: 0,
+    selectionBytes: 0,
+    selectionTruncated: false,
+  };
+}
+
+export function pageHasLink(page) {
+  return String(page?.url || "").trim() !== "";
+}
+
 function finiteOr(value, fallback) {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
@@ -172,6 +206,14 @@ export function wirePage(page, mode = normalizeContentMode(page?.contentMode, pa
     payload.selection = content.selection;
   }
   return payload;
+}
+
+export function wireLinkPage(page) {
+  return {
+    url: String(page?.url || ""),
+    title: String(page?.title || ""),
+    text: "",
+  };
 }
 
 export function mergeCapturedPages(existing, incoming, max = MAX_PAGES) {
@@ -382,6 +424,35 @@ export function capturedPage(tab, result, capturedAt = Date.now()) {
   };
 }
 
+export function capturedLinkPage(tab, capturedAt = Date.now()) {
+  const sourceUrl = String(tab?.url || tab?.pendingUrl || "");
+  const url = truncateUtf8(sourceUrl, PAGE_URL_BYTES).text;
+  const title = truncateUtf8(String(tab?.title || ""), PAGE_TITLE_BYTES).text;
+  return {
+    id: `${tab?.windowId ?? "window"}:${tab?.id ?? "tab"}`,
+    tabId: tab?.id,
+    windowId: tab?.windowId,
+    groupId: Number.isInteger(tab?.groupId) ? tab.groupId : TAB_GROUP_NONE,
+    url,
+    sourceUrl,
+    title,
+    text: "",
+    selection: "",
+    contentMode: CONTENT_MODE_FULL,
+    included: true,
+    stale: false,
+    staleReason: "",
+    trimmed: null,
+    textLength: 0,
+    textBytes: 0,
+    textTruncated: false,
+    selectionLength: 0,
+    selectionBytes: 0,
+    selectionTruncated: false,
+    capturedAt: Number.isFinite(capturedAt) ? capturedAt : Date.now(),
+  };
+}
+
 export function pageBudget(pages) {
   const list = includedPages(pages);
   const textBytes = list.reduce((total, page) => {
@@ -518,8 +589,19 @@ export function restoreAttachmentDraft(value, {workspace = ""} = {}) {
     return {pages: [], reason: "scope", hadPages};
   }
   const pages = [];
+  const projectScope = String(workspace || "") !== "";
   for (const raw of (Array.isArray(stored.pages) ? stored.pages : []).slice(0, MAX_PAGES)) {
     if (!raw || typeof raw !== "object") {
+      continue;
+    }
+    if (projectScope) {
+      const page = applyLinkEdits(raw, {}, {
+        maxUrlBytes: PAGE_URL_BYTES,
+        maxTitleBytes: PAGE_TITLE_BYTES,
+      });
+      if (pageHasLink(page)) {
+        pages.push(page);
+      }
       continue;
     }
     const page = applyPageEdits(raw, {}, {

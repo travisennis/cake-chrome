@@ -33,6 +33,7 @@ const (
 	MaxDiagnosticText           = 2_000
 	CapabilityPages             = "pages"
 	CapabilityProjectTools      = "project-tools"
+	CapabilityProjectLinks      = "project-links"
 	OperationIdle               = "idle"
 	OperationTurn               = "turn"
 	OperationReplay             = "replay"
@@ -176,7 +177,7 @@ func Hello(daemonVersion string) ServerMessage {
 		V:               Version,
 		Type:            "hello",
 		ProtocolVersion: Version,
-		Capabilities:    []string{CapabilityPages, CapabilityProjectTools},
+		Capabilities:    []string{CapabilityPages, CapabilityProjectTools, CapabilityProjectLinks},
 		DaemonVersion:   daemonVersion,
 	}
 }
@@ -328,6 +329,30 @@ func (p Page) Validate() error {
 	return p.validate(MaxPageText)
 }
 
+// ValidatePromptMode applies the page attachment rules that depend on the
+// host-resolved turn mode. Page mode has no tools, so every attached page must
+// carry text or a selection. Project mode also accepts URL-and-title links,
+// because Cake can fetch their content with its tools.
+func (m ClientMessage) ValidatePromptMode(projectMode bool) error {
+	if m.Type != "prompt" {
+		return nil
+	}
+	if projectMode {
+		if len(m.Pages) == 0 && m.Page != nil {
+			if m.Page.URL == "" && m.Page.Text == "" && m.Page.Selection == "" {
+				return errors.New("page is empty")
+			}
+		}
+		return nil
+	}
+	for index, page := range m.Pages {
+		if page.Text == "" && page.Selection == "" {
+			return fmt.Errorf("page %d is empty", index+1)
+		}
+	}
+	return nil
+}
+
 func (p Page) validate(maxText int) error {
 	if len(p.URL) > MaxURL {
 		return fmt.Errorf("page url exceeds %d bytes", MaxURL)
@@ -354,7 +379,10 @@ func validatePages(pages []Page) error {
 	textBytes := 0
 	selectionBytes := 0
 	for index, page := range pages {
-		if page.Text == "" && page.Selection == "" {
+		// Project-mode links may carry only a URL and title. Page mode still
+		// requires content, which ValidatePromptMode checks after the host
+		// resolves the prompt's workspace.
+		if page.URL == "" && page.Text == "" && page.Selection == "" {
 			return fmt.Errorf("page %d is empty", index+1)
 		}
 		if err := page.validate(MaxPageTextPerPage); err != nil {

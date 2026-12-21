@@ -8,7 +8,9 @@ the wire shape, or the page-first boundary.
 ## Boundaries
 
 - Page-first is the default. Page text is attached only by an explicit user
-  action, previewable, and editable. Never read tabs automatically.
+  action, previewable, and editable. Never read tabs automatically. In project
+  mode, page attachments are URL-and-title links only; do not read or send page
+  content. Page mode keeps the full text/selection attachment flow.
 - Do not use `sidePanel.setPanelBehavior({openPanelOnActionClick: true})` with
   `activeTab`. Chrome skips the activeTab grant when the action only toggles
   the side panel. Handle `action.onClicked` and call `sidePanel.open` there so

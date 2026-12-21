@@ -174,6 +174,58 @@ func TestPromptSkipsCompletelyEmptyPage(t *testing.T) {
 	}
 }
 
+func TestPromptSkipsLinkOnlyPageInPageMode(t *testing.T) {
+	prompt := Prompt([]protocol.Page{{URL: "https://example.com/", Title: "Example"}}, "Hello", false)
+	if strings.Contains(prompt, "PAGE JSON") {
+		t.Fatalf("page mode included a link-only page:\n%s", prompt)
+	}
+}
+
+func TestPromptIncludesProjectLinkPagesWithoutContent(t *testing.T) {
+	single := Prompt(
+		[]protocol.Page{{URL: "https://example.com/alpha", Title: "Alpha"}},
+		"Check this page.",
+		true,
+	)
+	for _, want := range []string{
+		"project-mode turn",
+		"only the URL and title",
+		"use your available tools",
+		"PAGE JSON",
+		`"url":"https://example.com/alpha"`,
+		`"title":"Alpha"`,
+		`"text":""`,
+		"Check this page.",
+	} {
+		if !strings.Contains(single, want) {
+			t.Fatalf("project link prompt lacks %q:\n%s", want, single)
+		}
+	}
+
+	multiple := Prompt(
+		[]protocol.Page{
+			{URL: "https://example.com/alpha", Title: "Alpha"},
+			{URL: "https://example.com/beta", Title: "Beta"},
+		},
+		"Compare these pages.",
+		true,
+	)
+	for _, want := range []string{
+		"attached 2 page links",
+		"only URLs and titles",
+		"use your available tools",
+		"PAGES JSON",
+		`"url":"https://example.com/alpha"`,
+		`"url":"https://example.com/beta"`,
+		`"index":1`,
+		`"index":2`,
+	} {
+		if !strings.Contains(multiple, want) {
+			t.Fatalf("project link pages prompt lacks %q:\n%s", want, multiple)
+		}
+	}
+}
+
 func TestWithoutLegacyApprovalStripsOnlyBridgeVariables(t *testing.T) {
 	environment := []string{
 		"PATH=/bin",

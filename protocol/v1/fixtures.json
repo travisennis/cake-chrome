@@ -42,6 +42,25 @@
     {
       "v": 1,
       "type": "prompt",
+      "request_id": "req-project-links",
+      "prompt": "Compare these pages.",
+      "workspace": "/Users/example/Projects/cake",
+      "pages": [
+        {
+          "url": "https://example.com/alpha",
+          "title": "Alpha",
+          "text": ""
+        },
+        {
+          "url": "https://example.com/beta",
+          "title": "Beta",
+          "text": ""
+        }
+      ]
+    },
+    {
+      "v": 1,
+      "type": "prompt",
       "request_id": "req-project",
       "prompt": "Fix the failing build.",
       "workspace": "/Users/example/Projects/cake",
@@ -98,7 +117,7 @@
       "type": "hello",
       "protocol_version": 1,
       "daemon_version": "dev",
-      "capabilities": ["pages", "project-tools"],
+      "capabilities": ["pages", "project-tools", "project-links"],
       "latest_seq": 0
     },
     {

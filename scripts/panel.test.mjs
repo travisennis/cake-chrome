@@ -152,6 +152,7 @@ function installChrome(extraTabs = [], {local = {}, session = {}} = {}) {
     ...extraTabs,
   ];
   const storageListeners = [];
+  const scriptingCalls = [];
   const emitStorageChange = (changes, area) => {
     for (const listener of storageListeners) listener(changes, area);
   };
@@ -194,6 +195,7 @@ function installChrome(extraTabs = [], {local = {}, session = {}} = {}) {
     permissions: {async request() { return true; }},
     scripting: {
       async executeScript({target}) {
+        scriptingCalls.push(target);
         const tab = tabs.find((candidate) => candidate.id === target.tabId);
         const text = tab.pageText ?? `Page ${tab.id} body`;
         const selection = tab.selectionText ?? "selected secret";
@@ -212,7 +214,7 @@ function installChrome(extraTabs = [], {local = {}, session = {}} = {}) {
       },
     },
   };
-  return {port, tabs, localState, sessionState, emitStorageChange};
+  return {port, tabs, localState, sessionState, emitStorageChange, scriptingCalls};
 }
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -283,7 +285,7 @@ function panelHarness(query) {
   return {elements, document, port, tabs, localState, sessionState, panelURL};
 }
 
-async function connectPanel(harness, {latest = 0, capabilities = ["pages", "project-tools"]} = {}) {
+async function connectPanel(harness, {latest = 0, capabilities = ["pages", "project-tools", "project-links"]} = {}) {
   await import(harness.panelURL);
   for (let i = 0; i < 3; i += 1) await flush();
   harness.port.emit({
@@ -738,6 +740,246 @@ test("multi-page preview blocks an over-budget set and trims it to the exact lim
   assert.equal(prompt.pages.length, 4);
   assert.equal(prompt.pages.reduce((total, page) => total + page.text.length, 0), 150000);
   assert.equal(prompt.pages.some((page) => page.text.length > 60000), false);
+});
+
+test("project mode attaches only the active tab URL and title without reading content", async () => {
+  const {elements} = installDom();
+  const project = "/tmp/project";
+  const {port, sessionState, scriptingCalls} = installChrome([], {
+    session: {
+      [WORKSPACE_KEY]: project,
+      [VIEW_START_KEY]: 0,
+    },
+  });
+  const panelURL = new URL("../extension/panel.js?case=project-link-single", import.meta.url).href;
+  await import(panelURL);
+  for (let i = 0; i < 4; i += 1) await flush();
+  port.emit({
+    v: 1,
+    type: "hello",
+    protocol_version: 1,
+    capabilities: ["pages", "project-tools", "project-links"],
+    latest_seq: 0,
+  });
+  port.emit({v: 1, type: "workspaces", workspaces: [{path: project, name: "Project"}]});
+  for (let i = 0; i < 3; i += 1) await flush();
+
+  assert.equal(elements.get("attach").textContent, "Attach link");
+  elements.get("attach").click();
+  for (let i = 0; i < 3; i += 1) await flush();
+  assert.equal(elements.get("page-dialog").open, true);
+  assert.equal(scriptingCalls.length, 0, "project mode must not inject into the page");
+  assert.equal(elements.get("page-mode-field").hidden, true);
+  assert.equal(elements.get("page-text-field").hidden, true);
+  assert.equal(elements.get("page-selection-field").hidden, true);
+  assert.equal(elements.get("page-url").value, "https://active.example/article");
+  assert.equal(elements.get("page-title").value, "Active");
+  assert.match(elements.get("page-meta").textContent, /Only the URL and title/);
+  assert.equal(elements.get("page-save").textContent, "Attach link");
+
+  const edit = (id, value) => {
+    const field = elements.get(id);
+    field.value = value;
+    field.emit("input");
+  };
+  edit("page-url", "");
+  assert.equal(elements.get("page-save").disabled, true);
+  assert.match(elements.get("page-meta").textContent, /Add a URL/);
+  edit("page-url", "https://example.com/edited");
+  edit("page-title", "Edited title");
+  assert.equal(elements.get("page-save").disabled, false);
+  elements.get("page-save").click();
+  await flush();
+  assert.equal(elements.get("page-dialog").open, false);
+  assert.equal(elements.get("attachment-label").textContent, "Link");
+  assert.equal(elements.get("attachment-title").textContent, "Edited title");
+  assert.equal(sessionState[ATTACHMENT_KEY]?.workspace, project);
+  assert.equal(sessionState[ATTACHMENT_KEY]?.pages[0]?.text, "");
+  assert.equal(sessionState[ATTACHMENT_KEY]?.pages[0]?.selection, "");
+
+  elements.get("prompt").value = "Check the page.";
+  elements.get("prompt").emit("input");
+  elements.get("send").click();
+  await flush();
+  const sent = port.sent.findLast((message) => message.type === "prompt");
+  assert.ok(sent);
+  assert.equal(sent.workspace, project);
+  assert.deepEqual(sent.page, {
+    url: "https://example.com/edited",
+    title: "Edited title",
+    text: "",
+  });
+  assert.equal(JSON.stringify(sent.page).includes("selected secret"), false);
+  assert.equal(scriptingCalls.length, 0, "sending a link must not read page content");
+});
+
+test("project mode multi-page attach keeps URLs and titles without reading content", async () => {
+  const {elements} = installDom();
+  const project = "/tmp/project";
+  const {port, sessionState, scriptingCalls} = installChrome(
+    [
+      {id: 3, windowId: 1, index: 2, title: "Second", url: "https://second.example/article", pageText: "Secret second body"},
+    ],
+    {session: {[WORKSPACE_KEY]: project, [VIEW_START_KEY]: 0}},
+  );
+  const panelURL = new URL("../extension/panel.js?case=project-link-multi", import.meta.url).href;
+  await import(panelURL);
+  for (let i = 0; i < 4; i += 1) await flush();
+  port.emit({
+    v: 1,
+    type: "hello",
+    protocol_version: 1,
+    capabilities: ["pages", "project-tools", "project-links"],
+    latest_seq: 0,
+  });
+  port.emit({v: 1, type: "workspaces", workspaces: [{path: project, name: "Project"}]});
+  for (let i = 0; i < 3; i += 1) await flush();
+
+  assert.equal(elements.get("attach-pages").textContent, "Attach links…");
+  elements.get("attach-pages").click();
+  for (let i = 0; i < 4; i += 1) await flush();
+  assert.equal(elements.get("tabs-dialog").open, true);
+  assert.equal(elements.get("tabs-heading").textContent, "Attach links");
+  assert.match(elements.get("tabs-note").textContent, /URLs and titles/);
+  const second = findByTabId(elements.get("tabs-list"), 3);
+  assert.ok(second, "second tab row is present");
+  second.checked = true;
+  elements.get("tabs-list").emit("change", {target: second});
+  assert.equal(elements.get("tabs-read").textContent, "Attach 2 links");
+  elements.get("tabs-read").click();
+  for (let i = 0; i < 4; i += 1) await flush();
+  assert.equal(elements.get("captured-dialog").open, true);
+  assert.equal(scriptingCalls.length, 0, "project capture must not inject into tabs");
+  assert.equal(elements.get("captured-heading").textContent, "Attached links");
+  assert.match(elements.get("captured-meta").textContent, /URLs and titles only/);
+  assert.equal(elements.get("captured-list").children.length, 2);
+  assert.equal(findByAction(elements.get("captured-list"), "mode", 0), null);
+  assert.equal(elements.get("captured-trim").hidden, true);
+
+  findByAction(elements.get("captured-list"), "refresh", 0).click();
+  for (let i = 0; i < 3; i += 1) await flush();
+  assert.equal(scriptingCalls.length, 0, "refreshing a link must not inject into the tab");
+  assert.match(elements.get("captured-note").textContent, /Refreshed/);
+
+  findByAction(elements.get("captured-list"), "edit", 0).click();
+  await flush();
+  assert.equal(elements.get("page-dialog").open, true);
+  assert.equal(elements.get("page-text-field").hidden, true);
+  assert.equal(elements.get("page-url").value, "https://active.example/article");
+  elements.get("page-cancel").click();
+  await flush();
+  assert.equal(elements.get("captured-dialog").open, true);
+
+  elements.get("captured-save").click();
+  await flush();
+  assert.equal(elements.get("captured-dialog").open, false);
+  assert.equal(elements.get("attachment-label").textContent, "Links");
+  assert.equal(sessionState[ATTACHMENT_KEY]?.pages.length, 2);
+  assert.equal(sessionState[ATTACHMENT_KEY]?.pages.every((page) => page.text === ""), true);
+  assert.equal(JSON.stringify(sessionState).includes("Secret second body"), false);
+
+  elements.get("prompt").value = "Compare these links.";
+  elements.get("prompt").emit("input");
+  elements.get("send").click();
+  await flush();
+  const sent = port.sent.findLast((message) => message.type === "prompt");
+  assert.ok(sent?.pages, "project link pages prompt sent");
+  assert.equal(sent.workspace, project);
+  assert.deepEqual(sent.pages, [
+    {url: "https://active.example/article", title: "Active", text: ""},
+    {url: "https://second.example/article", title: "Second", text: ""},
+  ]);
+  assert.equal(scriptingCalls.length, 0);
+});
+
+test("project links require the project-links host capability", async () => {
+  const {elements} = installDom();
+  const project = "/tmp/project";
+  const {port, scriptingCalls} = installChrome([], {
+    session: {[WORKSPACE_KEY]: project, [VIEW_START_KEY]: 0},
+  });
+  const panelURL = new URL("../extension/panel.js?case=project-link-old-host", import.meta.url).href;
+  await import(panelURL);
+  for (let i = 0; i < 4; i += 1) await flush();
+  port.emit({
+    v: 1,
+    type: "hello",
+    protocol_version: 1,
+    capabilities: ["pages", "project-tools"],
+    latest_seq: 0,
+  });
+  port.emit({v: 1, type: "workspaces", workspaces: [{path: project, name: "Project"}]});
+  for (let i = 0; i < 3; i += 1) await flush();
+
+  assert.match(elements.get("attach").title, /project page links/i);
+  elements.get("attach").click();
+  await flush();
+  assert.equal(elements.get("page-dialog").open, false);
+  assert.match(elements.get("error-text").textContent, /Project page links need a newer cake-chrome-host/);
+  assert.equal(elements.get("error-copy").hidden, false);
+  assert.equal(scriptingCalls.length, 0);
+
+  elements.get("workspace").value = "";
+  elements.get("workspace").emit("change");
+  await flush();
+  elements.get("attach").click();
+  for (let i = 0; i < 3; i += 1) await flush();
+  assert.equal(elements.get("page-dialog").open, true);
+  assert.equal(scriptingCalls.length, 1, "page mode still reads content");
+});
+
+test("project attachment drafts restore and persist URL and title only", async () => {
+  const {elements} = installDom();
+  const project = "/tmp/project";
+  const page = {
+    id: "1:2",
+    url: "https://active.example/article",
+    title: "Old project draft",
+    text: "Old body must not survive",
+    selection: "Old selection",
+    contentMode: "both",
+    capturedAt: 1234,
+  };
+  const {port, sessionState, scriptingCalls} = installChrome([], {
+    session: {
+      [WORKSPACE_KEY]: project,
+      [VIEW_START_KEY]: 0,
+      [ATTACHMENT_KEY]: {version: 1, workspace: project, pages: [page]},
+    },
+  });
+  const panelURL = new URL("../extension/panel.js?case=project-link-draft", import.meta.url).href;
+  await import(panelURL);
+  for (let i = 0; i < 4; i += 1) await flush();
+
+  assert.equal(elements.get("attachment-chip").hidden, false);
+  assert.equal(elements.get("attachment-label").textContent, "Link");
+  assert.equal(elements.get("attachment-title").textContent, "Old project draft");
+  assert.equal(sessionState[ATTACHMENT_KEY].pages[0].text, "");
+  assert.equal(sessionState[ATTACHMENT_KEY].pages[0].selection, "");
+  assert.equal(JSON.stringify(sessionState).includes("Old body"), false);
+
+  port.emit({
+    v: 1,
+    type: "hello",
+    protocol_version: 1,
+    capabilities: ["pages", "project-tools", "project-links"],
+    latest_seq: 0,
+  });
+  port.emit({v: 1, type: "workspaces", workspaces: [{path: project, name: "Project"}]});
+  for (let i = 0; i < 3; i += 1) await flush();
+  elements.get("prompt").value = "Check this link.";
+  elements.get("prompt").emit("input");
+  elements.get("send").click();
+  await flush();
+  const sent = port.sent.findLast((message) => message.type === "prompt");
+  assert.ok(sent?.page);
+  assert.equal(sent.workspace, project);
+  assert.deepEqual(sent.page, {
+    url: "https://active.example/article",
+    title: "Old project draft",
+    text: "",
+  });
+  assert.equal(scriptingCalls.length, 0);
 });
 
 test("session attachment clears on a workspace change but survives New session", async () => {

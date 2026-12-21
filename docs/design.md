@@ -195,9 +195,10 @@ from the panel or Settings.
 ## Page-first boundary
 
 Page text is untrusted reference data. The extension reads a tab only after an
-explicit user action: **Attach page** reads the active tab, and **Attach pages…**
-reads the selected tabs. **Attach page** opens an editor for the URL, title, page
-text, and selection before the attachment is kept. Every transmitted field is
+explicit user action: **Attach page** reads the active tab in page mode, and
+**Attach pages…** reads the selected tabs. In page mode, **Attach page** opens an
+editor for the URL, title, page text, and selection before the attachment is
+kept. Every transmitted field is
 visible and editable; save uses the current values and never restores a cleared
 field. The **Content to send** mode is **Page + selection**, **Full page**, or
 **Selection only**; it decides which stored fields enter the payload. An empty
@@ -211,15 +212,31 @@ injection but is not a security boundary. Page mode has no tools and ignores
 project configuration; project mode uses Cake's trust, sandbox, and tool
 controls.
 
+Page mode keeps its existing page-text and selection attachment flow unchanged.
+In project mode, page attachments are URL-and-title links only. **Attach page**
+takes the active tab's URL and title without injecting a script or reading page
+content, and **Attach pages…** does the same for every selected tab. The editor
+shows only URL and title fields, requires a non-empty URL, and keeps the title
+optional and editable. The wire `page` or `pages` entry carries the URL, title,
+and an empty `text` with no selection. The host still wraps the attachment in
+`PAGE JSON` or `PAGES JSON`, treats it as untrusted reference data, and tells
+Cake that page content was not included and to fetch it with its tools when
+needed. Project link attachments require the `project-links` hello capability;
+an older host refuses the attach action with update guidance while page mode
+stays usable. The panel never falls back to reading page content in project
+mode.
+
 **Attach pages…** adds no required permission and does not request the `tabs`
 permission. Its click requests the optional HTTP(S) host access and `tabGroups`
 permissions before listing titles and URLs. The picker groups tabs by window and
 tab group, starts with the active tab, filters by title or URL, disables
 restricted and discarded tabs with a reason, collapses exact duplicate URLs,
-and caps the set at 10. **Read N pages** extracts selected tabs with a small
-concurrency limit; a cancel discards the whole batch. Extraction runs inside the
-page and caps text at 60,000 UTF-8 bytes and selection at 20,000 bytes before
-transfer, preserving the original lengths and a truncation flag.
+and caps the set at 10. In page mode, **Read N pages** extracts selected tabs
+with a small concurrency limit; a cancel discards the whole batch. Extraction
+runs inside the page and caps text at 60,000 UTF-8 bytes and selection at 20,000
+bytes before transfer, preserving the original lengths and a truncation flag.
+In project mode, **Attach N links** captures only the selected tabs' URLs and
+titles without injecting a script or enforcing the content budget.
 
 After capture, an editable preview lists one card per page. Each card can be
 included or excluded, switch content mode, open the same URL/title/text/selection
@@ -237,15 +254,21 @@ page keeps the existing single-page chip and `page` field. The committed set
 stays in panel memory and is mirrored in `chrome.storage.session` under the
 window key so closing and reopening that window's panel within a browser session
 keeps it. Page text is never written to `chrome.storage.local` or host history;
-a browser restart clears the session draft.
+a browser restart clears the session draft. Project mode uses the same preview
+with URL-and-title cards only: no content-mode selector, page-text or selection
+preview, byte budget, or trim action. Refresh updates a link's URL and title
+from the source tab without scripting and keeps the same staleness rules. The
+committed link set is mirrored in session storage with empty text and no
+selection.
 
 The committed set survives **New session**. Changing the selected workspace or
 the page/project mode clears it and shows a visible notice, so page text is
 never silently carried into a different authority context. A draft restored
 from session storage is used only when its saved workspace matches the current
-selection; a mismatch is discarded. Project mode can attach a new set only
-after the user explicitly captures it in that mode. This is the #014 lifetime
-rule.
+selection; a mismatch is discarded. A draft restored in project mode is
+normalized to URL-and-title links, dropping any older stored content and any
+entry without a URL. Project mode can attach a new set only after the user
+explicitly captures it in that mode. This is the #014 lifetime rule.
 
 The dedicated page workspace is under the state directory, not a user's project.
 It remains page-only. Project mode runs in a directory from the host's
@@ -386,6 +409,13 @@ it keeps page mode usable, shows **Project unavailable · update host**, and
 tells the user to update the host and run `cake-chrome-host install`. An old
 panel connected to a current host receives no approval events but its project
 turn still runs under Cake's policy.
+
+The `project-links` hello capability gates URL-and-title-only project
+attachments. A current panel requires it before attaching in project mode and
+shows update guidance on an older host; page mode stays usable. A current host
+accepts URL-only pages in project mode and still rejects content-free `pages`
+entries in page mode as `invalid_message`. Old panels that send page content to
+a project turn continue to work.
 
 ## Browser action authorization (proposed, not implemented)
 
@@ -769,7 +799,9 @@ The host resolves `cake` from `CAKE_BIN`, then common install locations, then
 `PATH`. It writes the prompt to stdin and passes `-` as the prompt argument. The
 prompt includes the user's request and, when attached, one page object or an
 indexed array of page objects containing the URL, title, page text, and
-selection.
+selection. Page mode keeps that behavior unchanged. In project mode, pages are
+URL-and-title links only; they use the same block with empty text and add a
+note that page content was not attached and can be fetched with Cake's tools.
 
 The host inherits Chrome's environment. A browser launched from Finder receives
 the launchd environment, not shell exports, so provider variables named in
@@ -852,7 +884,9 @@ new session. The session picker lists sessions through
   captured page at 60,000 bytes, and edited URL, title, text, and selection are
   bounded on save. Full-page and page-plus-selection modes count text.
 - Selection: 20,000 UTF-8 bytes per page; 40,000 bytes across a `pages` set.
-  Selection-only and page-plus-selection modes count selection.
+  Selection-only and page-plus-selection modes count selection. Project-mode
+  link attachments carry no text or selection, so they do not consume either
+  budget; the 10-page cap, URL limit, and title limit still apply.
 - Tool output displayed by the extension: 64,000 characters.
 - Accepted-turn question: 120,000 UTF-8 bytes in `turn.accepted.prompt`; page
   attachment fields are not part of the event or host history.
@@ -885,6 +919,7 @@ to `http`, `https`, and `mailto`; unsafe schemes are rendered as plain text.
 | Workspace not allowlisted | The daemon rejects the prompt with `workspace_not_allowed` and a fixed safe message; no Cake process starts. The requested path stays in the host log. The panel shows **Open Settings** → Workspaces, a copyable `cake-chrome-host workspace list`, and collapsed safe detail. |
 | Allowlist unreadable | Project prompts fail with `workspaces_unavailable` and a fixed safe message; page mode still works. Raw allowlist detail stays in the host log and `doctor`; the panel shows **Open Settings** → Workspaces and the same copyable list command. |
 | Old host lacks `project-tools` | The panel shows **Project unavailable · update host**, disables project sends, and keeps page mode usable. Update the host and run `cake-chrome-host install`. |
+| Old host lacks `project-links` | Project page attaches refuse with update guidance and never fall back to reading content; page mode attachments keep working. Update the host and run `cake-chrome-host install`. |
 | Private env file unsafe | Prompts, sessions, and replay fail with the same fixed `environment_unavailable` message; no Cake process starts. The parser detail (path, line, mode, variable name) stays in the host log and `doctor`, never values. The panel shows **Open Settings** → Environment and a copyable `cake-chrome-host doctor`; Settings reports the file as unsafe with the doctor remediation. |
 | Provider credential missing | Missing-credential detection runs host-side from Cake's `Environment variable 'NAME' is not set` pattern. The fixed safe error points to `cake-chrome-host doctor` for the exact `env set` command without the variable name; `host.log` and `doctor` keep the full error and command. The next prompt uses the file without a daemon restart. Settings → Environment reports the credential as missing without a name. |
 | Invalid client message | The daemon returns fixed `invalid_json` or `invalid_message` text; parser and validation detail stays in the host log. |

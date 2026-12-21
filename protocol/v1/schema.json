@@ -22,10 +22,12 @@
     },
     "attached_page": {
       "type": "object",
+      "description": "Page mode entries carry text or selection. Project mode also accepts URL-and-title links with empty text.",
       "required": ["url", "title"],
       "anyOf": [
         {"required": ["text"], "properties": {"text": {"minLength": 1}}},
-        {"required": ["selection"], "properties": {"selection": {"minLength": 1}}}
+        {"required": ["selection"], "properties": {"selection": {"minLength": 1}}},
+        {"required": ["url"], "properties": {"url": {"minLength": 1}}}
       ],
       "properties": {
         "url": {"type": "string", "maxLength": 4096},
