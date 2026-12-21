@@ -95,6 +95,27 @@ GitHub-hosted runners block unprivileged user namespaces; they use disposable
 profiles and local fixtures only. It is not part of `just ci`, and `just smoke`
 remains the real-model check.
 
+### Troubleshooting: Chrome for Testing 159 navigation hang on macOS
+
+On some macOS hosts (observed on macOS 27.2.1), Chrome for Testing
+`159.0.8154.112` starts and accepts CDP commands but never completes a
+navigation to the local fixture server: `Network.requestWillBeSent` fires,
+the request never reaches the server, the page stays on `about:blank`, and
+`activeTab` is never granted, so step 1 times out. This is a browser hang, not
+a suite failure; the Linux 159 build works normally.
+
+For local runs, point `CHROME_FOR_TESTING` at a known-good Chrome for Testing
+binary instead of the cached 159 build under `.integration/browsers`, for
+example the arm64 Chrome 160 build already downloaded by `just smoke`:
+
+```sh
+CHROME_FOR_TESTING="$PWD/.smoke/browsers/chrome/mac_arm-160.0.8195.19/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" just integration
+```
+
+Adjust the architecture and version directory to match the installed browser.
+If no other build is present, install a newer Chrome for Testing and point
+`CHROME_FOR_TESTING` at its executable.
+
 ## Manual workflow
 
 Run the checks in [manual-qa.md](manual-qa.md) for lifecycle, workspace/tool
