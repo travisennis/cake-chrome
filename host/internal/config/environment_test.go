@@ -111,6 +111,22 @@ func TestPrivateEnvironmentRejectsUnsafeFiles(t *testing.T) {
 			want: "expected 0600",
 		},
 		{
+			name: "owner-readable-only permissions",
+			prepare: func(t *testing.T, root string) {
+				writeEnvironmentFile(t, root, "KEY=value\n", 0o400)
+			},
+			want: "expected 0600",
+		},
+		{
+			name: "not a regular file",
+			prepare: func(t *testing.T, root string) {
+				if err := os.Mkdir(EnvironmentPath(root), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: "is not a regular file",
+		},
+		{
 			name: "symlink",
 			prepare: func(t *testing.T, root string) {
 				target := filepath.Join(t.TempDir(), "target")

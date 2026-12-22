@@ -2,7 +2,6 @@ package config
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -95,25 +94,17 @@ func isLegacyApprovalEntry(entry hookEntry) bool {
 func loadHookDocument(path string) (map[string]json.RawMessage, map[string]json.RawMessage, []json.RawMessage, bool, error) {
 	top := make(map[string]json.RawMessage)
 	hooks := make(map[string]json.RawMessage)
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
+	raw, exists, err := ReadStateFile(StateFileOptions{
+		Path:      path,
+		Label:     "global hooks file",
+		MaxBytes:  maxHooksFileSize,
+		OwnerOnly: false,
+	})
+	if err != nil {
+		return nil, nil, nil, false, err
+	}
+	if !exists {
 		return top, hooks, nil, false, nil
-	}
-	if err != nil {
-		return nil, nil, nil, false, err
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return nil, nil, nil, false, fmt.Errorf("global hooks file %s is a symlink", path)
-	}
-	if !info.Mode().IsRegular() {
-		return nil, nil, nil, false, fmt.Errorf("global hooks file %s is not a regular file", path)
-	}
-	if info.Size() > maxHooksFileSize {
-		return nil, nil, nil, false, fmt.Errorf("global hooks file exceeds %d bytes", maxHooksFileSize)
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, nil, nil, false, err
 	}
 	if len(strings.TrimSpace(string(raw))) == 0 {
 		return nil, nil, nil, false, fmt.Errorf("global hooks file %s is empty", path)

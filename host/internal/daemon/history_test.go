@@ -745,6 +745,68 @@ func TestHistoryRestartRecoveryReplaysTerminalBeforeIdleState(t *testing.T) {
 	}
 }
 
+func TestHistoryRejectsUnsafeFiles(t *testing.T) {
+	tests := []struct {
+		name    string
+		prepare func(t *testing.T, path string)
+		want    string
+	}{
+		{
+			name: "wide permissions",
+			prepare: func(t *testing.T, path string) {
+				if _, err := writeHistory(path, []protocol.ServerMessage{
+					protocol.EventMessage(1, protocol.Event{Type: "turn.accepted", TurnID: "turn-1"}),
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(path, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: "expected 0600",
+		},
+		{
+			name: "not a regular file",
+			prepare: func(t *testing.T, path string) {
+				if err := os.Mkdir(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: "is not a regular file",
+		},
+		{
+			name: "oversized",
+			prepare: func(t *testing.T, path string) {
+				file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := file.Truncate(maxHistoryFileBytes + 1); err != nil {
+					_ = file.Close()
+					t.Fatal(err)
+				}
+				if err := file.Chmod(0o600); err != nil {
+					_ = file.Close()
+					t.Fatal(err)
+				}
+				if err := file.Close(); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: "exceeds",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			test.prepare(t, config.HistoryPath(root))
+			if _, _, _, err := openHistoryStore(root); err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("openHistoryStore error = %v, want %q", err, test.want)
+			}
+		})
+	}
+}
+
 func TestHistoryRejectsSymlink(t *testing.T) {
 	root := t.TempDir()
 	target := filepath.Join(root, "elsewhere")
@@ -754,7 +816,7 @@ func TestHistoryRejectsSymlink(t *testing.T) {
 	if err := os.Symlink(target, config.HistoryPath(root)); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := openHistoryStore(root); err == nil {
-		t.Fatal("openHistoryStore accepted a symlinked history file")
+	if _, _, _, err := openHistoryStore(root); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("openHistoryStore error = %v, want symlink rejection", err)
 	}
 }

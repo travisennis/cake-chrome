@@ -122,22 +122,17 @@ func WriteDaemonState(root string, state DaemonState) error {
 
 func ReadDaemonState(root string) (DaemonState, error) {
 	path := DaemonStatePath(root)
-	info, err := os.Lstat(path)
+	raw, exists, err := ReadStateFile(StateFileOptions{
+		Path:      path,
+		Label:     "daemon state",
+		MaxBytes:  maxDaemonStateSize,
+		OwnerOnly: true,
+	})
 	if err != nil {
 		return DaemonState{}, fmt.Errorf("read daemon state %s: %w", path, err)
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return DaemonState{}, fmt.Errorf("daemon state %s is a symlink", path)
-	}
-	if !info.Mode().IsRegular() {
-		return DaemonState{}, fmt.Errorf("daemon state %s is not a regular file", path)
-	}
-	if info.Size() > maxDaemonStateSize {
-		return DaemonState{}, fmt.Errorf("daemon state %s exceeds %d bytes", path, maxDaemonStateSize)
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return DaemonState{}, err
+	if !exists {
+		return DaemonState{}, fmt.Errorf("read daemon state %s: %w", path, os.ErrNotExist)
 	}
 	var state DaemonState
 	if err := json.Unmarshal(raw, &state); err != nil {

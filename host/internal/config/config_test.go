@@ -149,6 +149,50 @@ func TestWorkspaceAllowlistRejectsSymlinkFile(t *testing.T) {
 	}
 }
 
+func TestWorkspaceAllowlistRejectsUnsafeFiles(t *testing.T) {
+	tests := []struct {
+		name    string
+		prepare func(t *testing.T, root string)
+		want    string
+	}{
+		{
+			name: "wide permissions",
+			prepare: func(t *testing.T, root string) {
+				writeStateFile(t, WorkspacesPath(root), `{"version":1,"workspaces":[]}`, 0o644)
+			},
+			want: "expected 0600",
+		},
+		{
+			name: "not a regular file",
+			prepare: func(t *testing.T, root string) {
+				if err := os.Mkdir(WorkspacesPath(root), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: "is not a regular file",
+		},
+		{
+			name: "oversized",
+			prepare: func(t *testing.T, root string) {
+				writeSparseStateFile(t, WorkspacesPath(root), maxWorkspaceFileSize+1)
+			},
+			want: "exceeds",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "state")
+			if err := EnsureRoot(root); err != nil {
+				t.Fatal(err)
+			}
+			test.prepare(t, root)
+			if _, err := LoadWorkspaces(root); err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("LoadWorkspaces error = %v, want %q", err, test.want)
+			}
+		})
+	}
+}
+
 func TestWorkspaceAllowlistRejectsRelativePath(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "state")
 	if err := EnsureRoot(root); err != nil {

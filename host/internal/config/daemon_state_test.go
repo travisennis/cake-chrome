@@ -3,6 +3,7 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -100,6 +101,56 @@ func TestDaemonStateRoundTripAndDetectsReplacement(t *testing.T) {
 	}
 	if stored.Matches("1.2.3") {
 		t.Fatal("a replaced host binary was reported current")
+	}
+}
+
+func TestDaemonStateRejectsUnsafeFiles(t *testing.T) {
+	tests := []struct {
+		name    string
+		prepare func(t *testing.T, root string)
+		want    string
+	}{
+		{
+			name: "wide permissions",
+			prepare: func(t *testing.T, root string) {
+				writeStateFile(t, DaemonStatePath(root), `{"version":1}`, 0o644)
+			},
+			want: "expected 0600",
+		},
+		{
+			name: "not a regular file",
+			prepare: func(t *testing.T, root string) {
+				if err := os.Mkdir(DaemonStatePath(root), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: "is not a regular file",
+		},
+		{
+			name: "oversized",
+			prepare: func(t *testing.T, root string) {
+				writeSparseStateFile(t, DaemonStatePath(root), maxDaemonStateSize+1)
+			},
+			want: "exceeds",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "state")
+			if err := EnsureRoot(root); err != nil {
+				t.Fatal(err)
+			}
+			test.prepare(t, root)
+			if _, err := ReadDaemonState(root); err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("ReadDaemonState error = %v, want %q", err, test.want)
+			}
+		})
+	}
+}
+
+func TestDaemonStateMissingWrapsNotExist(t *testing.T) {
+	if _, err := ReadDaemonState(filepath.Join(t.TempDir(), "state")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("ReadDaemonState error = %v, want os.ErrNotExist", err)
 	}
 }
 

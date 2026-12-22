@@ -62,25 +62,17 @@ func openHistoryStore(root string) (*historyStore, []protocol.ServerMessage, uin
 }
 
 func readHistory(path string) ([]protocol.ServerMessage, uint64, error) {
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
+	raw, exists, err := config.ReadStateFile(config.StateFileOptions{
+		Path:      path,
+		Label:     "event history",
+		MaxBytes:  maxHistoryFileBytes,
+		OwnerOnly: true,
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	if !exists {
 		return nil, 0, nil
-	}
-	if err != nil {
-		return nil, 0, err
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return nil, 0, fmt.Errorf("event history %s is a symlink", path)
-	}
-	if !info.Mode().IsRegular() {
-		return nil, 0, fmt.Errorf("event history %s is not a regular file", path)
-	}
-	if info.Size() > maxHistoryFileBytes {
-		return nil, 0, fmt.Errorf("event history %s exceeds %d bytes", path, maxHistoryFileBytes)
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, 0, err
 	}
 
 	complete := len(raw)

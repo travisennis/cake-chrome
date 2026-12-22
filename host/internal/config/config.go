@@ -68,26 +68,17 @@ func WorkspacesPath(root string) string {
 }
 
 func LoadWorkspaces(root string) ([]protocol.Workspace, error) {
-	path := WorkspacesPath(root)
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
+	raw, exists, err := ReadStateFile(StateFileOptions{
+		Path:      WorkspacesPath(root),
+		Label:     "workspace allowlist",
+		MaxBytes:  maxWorkspaceFileSize,
+		OwnerOnly: true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
 		return []protocol.Workspace{}, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("workspace allowlist %s is a symlink", path)
-	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("workspace allowlist %s is not a regular file", path)
-	}
-	if info.Size() > maxWorkspaceFileSize {
-		return nil, fmt.Errorf("workspace allowlist exceeds %d bytes", maxWorkspaceFileSize)
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
 	}
 	var file workspaceFile
 	if err := json.Unmarshal(raw, &file); err != nil {

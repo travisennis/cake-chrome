@@ -283,6 +283,7 @@ done
 old_pid=$(sed -n 's/^  "pid": \([0-9][0-9]*\),$/\1/p' "$daemon_root/daemon.json")
 [ -n "$old_pid" ] || fail "daemon state has no pid"
 sed 's/"host_version": "dev"/"host_version": "stale-build"/' "$daemon_root/daemon.json" >"$daemon_root/daemon.tmp"
+chmod 600 "$daemon_root/daemon.tmp"
 mv "$daemon_root/daemon.tmp" "$daemon_root/daemon.json"
 grep -Fq '"host_version": "stale-build"' "$daemon_root/daemon.json" ||
   fail "could not mark the daemon state stale"

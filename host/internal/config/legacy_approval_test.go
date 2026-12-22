@@ -127,6 +127,83 @@ func TestRemoveLegacyApprovalPreservesEditedTaggedEntry(t *testing.T) {
 	}
 }
 
+func TestRemoveLegacyApprovalAcceptsUserHooksPermissions(t *testing.T) {
+	configHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", configHome)
+	path, err := CakeHooksPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	existing := `{
+  "version": 1,
+  "hooks": {
+    "PreToolUse": [
+      {"matcher": "*", "x-cake-chrome": "approval", "hooks": [{"type": "command", "command": "cake-chrome-host approval-hook"}]}
+    ]
+  }
+}`
+	writeStateFile(t, path, existing, 0o644)
+	removal, err := RemoveLegacyApprovalHook()
+	if err != nil {
+		t.Fatalf("user-owned hooks file was rejected: %v", err)
+	}
+	if !removal.Removed {
+		t.Fatalf("removal = %+v, want removal from a user-owned hooks file", removal)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "approval-hook") {
+		t.Fatalf("removal left the legacy approval entry:\n%s", raw)
+	}
+}
+
+func TestRemoveLegacyApprovalRejectsUnsafeHooksFile(t *testing.T) {
+	tests := []struct {
+		name    string
+		prepare func(t *testing.T, path string)
+		want    string
+	}{
+		{
+			name: "not a regular file",
+			prepare: func(t *testing.T, path string) {
+				if err := os.Mkdir(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: "is not a regular file",
+		},
+		{
+			name: "oversized",
+			prepare: func(t *testing.T, path string) {
+				writeSparseStateFile(t, path, maxHooksFileSize+1)
+			},
+			want: "exceeds",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			configHome := t.TempDir()
+			t.Setenv("XDG_CONFIG_HOME", configHome)
+			path, err := CakeHooksPath()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			test.prepare(t, path)
+			if _, err := RemoveLegacyApprovalHook(); err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("removal error = %v, want %q", err, test.want)
+			}
+		})
+	}
+}
+
 func TestRemoveLegacyApprovalRejectsSymlink(t *testing.T) {
 	configHome := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", configHome)

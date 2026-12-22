@@ -45,31 +45,17 @@ func ValidEnvironmentName(name string) bool {
 // whether the file exists. Values are never logged by this package.
 func LoadEnvironment(root string) (map[string]string, bool, error) {
 	path := EnvironmentPath(root)
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
+	raw, exists, err := ReadStateFile(StateFileOptions{
+		Path:      path,
+		Label:     "private environment file",
+		MaxBytes:  maxEnvironmentFileSize,
+		OwnerOnly: true,
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	if !exists {
 		return map[string]string{}, false, nil
-	}
-	if err != nil {
-		return nil, false, err
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return nil, false, fmt.Errorf("private environment file %s is a symlink", path)
-	}
-	if !info.Mode().IsRegular() {
-		return nil, false, fmt.Errorf("private environment file %s is not a regular file", path)
-	}
-	if info.Mode().Perm()&0o077 != 0 {
-		return nil, false, fmt.Errorf("private environment file %s has permissions %04o; expected 0600", path, info.Mode().Perm())
-	}
-	if info.Mode().Perm()&0o400 == 0 {
-		return nil, false, fmt.Errorf("private environment file %s is not readable by its owner", path)
-	}
-	if info.Size() > maxEnvironmentFileSize {
-		return nil, false, fmt.Errorf("private environment file %s exceeds %d bytes", path, maxEnvironmentFileSize)
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, false, err
 	}
 	values := make(map[string]string)
 	for index, line := range strings.Split(string(raw), "\n") {
