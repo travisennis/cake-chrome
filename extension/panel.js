@@ -74,6 +74,9 @@ const PAGE_LINK_EMPTY_NOTE = "Add a URL, or remove the link.";
 const MAX_SESSIONS = 100;
 const REASONING_STATUS_DELAY_MS = 3000;
 const PROJECT_TOOLS_CAPABILITY = "project-tools";
+const MCP_SERVER_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
+const MCP_REASON_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+const MAX_MCP_HINT = 200;
 const CONVERSATION_STORAGE_PREFIX = "conversation:";
 const WORKSPACE_STORAGE_PREFIX = "workspace:";
 const VIEW_START_STORAGE_PREFIX = "viewStartSeq:";
@@ -116,6 +119,8 @@ const ui = {
   errorDetail: document.getElementById("error-detail"),
   errorDetailText: document.getElementById("error-detail-text"),
   remoteBusy: document.getElementById("remote-busy"),
+  mcpStatus: document.getElementById("mcp-status"),
+  mcpList: document.getElementById("mcp-list"),
   workspace: document.getElementById("workspace"),
   workspaceMode: document.getElementById("workspace-mode"),
   authority: document.getElementById("authority"),
@@ -234,6 +239,12 @@ let replaySession = "";
 let replayResumeCommand = "";
 let liveSession = "";
 const newSessionRequests = new Set();
+let mcpState = emptyMCPState();
+const mcpFeedback = new Map();
+let mcpPendingRequest = "";
+let mcpPendingServer = "";
+let mcpAttachPending = false;
+let mcpAuthoritative = false;
 let compactingRows = [];
 let attachedPage = null;
 let attachedPages = [];
@@ -1118,6 +1129,7 @@ function renderWorkspaceMode() {
   }
   updateEmptyState();
   updateSend();
+  renderMCPStatus();
 }
 
 function emptyStateText() {
@@ -1421,6 +1433,10 @@ function connect() {
   hasPagesCapability = false;
   hasProjectToolsCapability = false;
   hasProjectLinksCapability = false;
+  mcpAttachPending = false;
+  mcpAuthoritative = false;
+  mcpPendingRequest = "";
+  mcpPendingServer = "";
   setRemoteBusy(false, {announceChange: false});
   renderWorkspaceMode();
   setStatus("Connecting…", "connecting");
@@ -1461,6 +1477,10 @@ function hostUnavailable(error) {
   hasPagesCapability = false;
   hasProjectToolsCapability = false;
   hasProjectLinksCapability = false;
+  mcpAttachPending = false;
+  mcpAuthoritative = false;
+  mcpPendingRequest = "";
+  mcpPendingServer = "";
   workspacesRefreshPending = false;
   renderWorkspaceMode();
   markPendingSubmissionsUnconfirmed();
@@ -1485,6 +1505,10 @@ function handleDisconnect(error) {
   hasPagesCapability = false;
   hasProjectToolsCapability = false;
   hasProjectLinksCapability = false;
+  mcpAttachPending = false;
+  mcpAuthoritative = false;
+  mcpPendingRequest = "";
+  mcpPendingServer = "";
   workspacesRefreshPending = false;
   renderWorkspaceMode();
   markPendingSubmissionsUnconfirmed();
@@ -1521,6 +1545,273 @@ function scheduleReconnect() {
   }, 1500);
 }
 
+function emptyMCPState() {
+  return {owner: "", reconnect: false, revision: 0, pending: "", servers: []};
+}
+
+function validMCPServerName(value) {
+  return typeof value === "string" && MCP_SERVER_PATTERN.test(value);
+}
+
+function normalizeMCPServerStatus(raw) {
+  if (!raw || typeof raw !== "object") {
+    return null;
+  }
+  const server = String(raw.server || "");
+  if (!validMCPServerName(server) || raw.state !== "unavailable") {
+    return null;
+  }
+  const reason = typeof raw.reason === "string" && MCP_REASON_PATTERN.test(raw.reason)
+    ? raw.reason
+    : "";
+  const hint = typeof raw.hint === "string"
+    ? Array.from(raw.hint).slice(0, MAX_MCP_HINT).join("")
+    : "";
+  return {server, state: "unavailable", reason, hint};
+}
+
+function normalizeMCPSnapshot(raw) {
+  if (!raw || typeof raw !== "object") {
+    return null;
+  }
+  const revision = Number(raw.revision);
+  if (!Number.isInteger(revision) || revision < 0) {
+    return null;
+  }
+  const owner = typeof raw.owner === "string" ? raw.owner.slice(0, 64) : "";
+  if (!owner) {
+    return {owner: "", reconnect: false, revision, pending: "", servers: []};
+  }
+  const pending = validMCPServerName(raw.pending) ? raw.pending : "";
+  const byServer = new Map();
+  if (Array.isArray(raw.servers)) {
+    for (const item of raw.servers) {
+      const status = normalizeMCPServerStatus(item);
+      if (status) {
+        byServer.set(status.server, status);
+      }
+    }
+  }
+  const servers = [...byServer.values()].sort((left, right) =>
+    left.server < right.server ? -1 : left.server > right.server ? 1 : 0,
+  );
+  return {owner, reconnect: raw.reconnect === true, revision, pending, servers};
+}
+
+function normalizeMCPReconnectResult(raw) {
+  if (!raw || typeof raw !== "object") {
+    return null;
+  }
+  const server = String(raw.server || "");
+  const owner = typeof raw.owner === "string" ? raw.owner : "";
+  const requestID = typeof raw.request_id === "string" ? raw.request_id : "";
+  const revision = Number(raw.revision);
+  const state = String(raw.state || "");
+  if (!validMCPServerName(server) || !owner || !requestID || !Number.isInteger(revision) || revision < 0) {
+    return null;
+  }
+  if (state !== "ready" && state !== "deferred" && state !== "unavailable") {
+    return null;
+  }
+  const normalized = normalizeMCPServerStatus({...raw, state: "unavailable"});
+  return {
+    request_id: requestID,
+    owner,
+    server,
+    state,
+    reason: state === "unavailable" ? normalized?.reason || "" : "",
+    hint: state === "unavailable" ? normalized?.hint || "" : "",
+    revision,
+  };
+}
+
+function applyMCPStatus(message) {
+  const next = normalizeMCPSnapshot(message?.mcp);
+  if (!next || next.revision < mcpState.revision) {
+    return false;
+  }
+  const ownerChanged = next.owner !== mcpState.owner;
+  if (ownerChanged || !next.owner) {
+    mcpPendingRequest = "";
+    mcpPendingServer = "";
+    mcpFeedback.clear();
+  }
+  const present = new Set(next.servers.map((item) => item.server));
+  for (const server of [...mcpFeedback.keys()]) {
+    if (!present.has(server)) {
+      mcpFeedback.delete(server);
+    }
+  }
+  mcpState = next;
+  mcpAuthoritative = true;
+  renderMCPStatus();
+  return true;
+}
+
+function clearMCPStatus() {
+  mcpState = emptyMCPState();
+  mcpFeedback.clear();
+  mcpPendingRequest = "";
+  mcpPendingServer = "";
+  renderMCPStatus();
+}
+
+function handleMCPReconnectResult(message) {
+  if (message.conversation_id && !eventConversationApplies({conversation_id: message.conversation_id}, conversationId)) {
+    return;
+  }
+  const result = normalizeMCPReconnectResult(message.mcp_reconnect_result);
+  if (!result || !mcpState.owner || result.owner !== mcpState.owner || result.revision < mcpState.revision) {
+    return;
+  }
+  const servers = mcpState.servers.slice();
+  const index = servers.findIndex((item) => item.server === result.server);
+  let notice = "";
+  if (result.state === "unavailable") {
+    const entry = {server: result.server, state: "unavailable", reason: result.reason, hint: result.hint};
+    if (index >= 0) {
+      servers[index] = entry;
+    } else {
+      servers.push(entry);
+    }
+    servers.sort((left, right) =>
+      left.server < right.server ? -1 : left.server > right.server ? 1 : 0,
+    );
+    mcpFeedback.set(result.server, {kind: "failed", text: ""});
+    notice = `MCP server ${result.server} is still unavailable.`;
+  } else {
+    if (index >= 0) {
+      servers.splice(index, 1);
+    }
+    mcpFeedback.delete(result.server);
+    notice = `MCP server ${result.server} reconnected.`;
+  }
+  const pending = mcpState.pending === result.server ? "" : mcpState.pending;
+  mcpState = {
+    ...mcpState,
+    revision: Math.max(mcpState.revision, result.revision),
+    pending,
+    servers,
+  };
+  if (result.request_id === mcpPendingRequest) {
+    mcpPendingRequest = "";
+    mcpPendingServer = "";
+  }
+  renderMCPStatus();
+  announce(notice);
+}
+
+function renderMCPStatus() {
+  const visible = Boolean(
+    selectedWorkspace &&
+    mcpState.owner &&
+    mcpState.servers.length > 0
+  );
+  ui.mcpStatus.hidden = !visible;
+  ui.mcpList.replaceChildren();
+  if (!visible) {
+    return;
+  }
+  const pendingAny = Boolean(mcpState.pending) || Boolean(mcpPendingRequest);
+  for (const entry of mcpState.servers) {
+    const notice = document.createElement("article");
+    notice.className = "mcp-notice";
+    notice.dataset.server = entry.server;
+
+    const head = document.createElement("div");
+    head.className = "mcp-notice-head";
+    const title = document.createElement("p");
+    title.className = "mcp-notice-title";
+    title.textContent = `MCP server "${entry.server}" unavailable.`;
+    head.append(title);
+
+    const pendingHere = mcpState.pending === entry.server ||
+      (Boolean(mcpPendingRequest) && mcpPendingServer === entry.server);
+    if (mcpState.reconnect) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "quiet mcp-reconnect";
+      button.dataset.action = "mcp-reconnect";
+      button.dataset.server = entry.server;
+      button.disabled = !hadHello || !mcpAuthoritative || pendingAny;
+      button.textContent = pendingHere ? "Reconnecting…" : "Reconnect";
+      if (!button.disabled) {
+        button.title = "Reconnect this MCP server on the current Cake session";
+      } else if (pendingAny && !pendingHere) {
+        button.title = "Wait for the current MCP reconnect to finish";
+      }
+      button.addEventListener("click", () => reconnectMCP(entry.server));
+      head.append(button);
+    }
+    notice.append(head);
+
+    if (entry.reason) {
+      const reason = document.createElement("p");
+      reason.className = "mcp-notice-reason";
+      reason.textContent = `Reason: ${entry.reason}.`;
+      notice.append(reason);
+    }
+    if (entry.hint) {
+      const hint = document.createElement("p");
+      hint.className = "mcp-notice-hint";
+      hint.textContent = `Hint: ${entry.hint}`;
+      notice.append(hint);
+    }
+
+    const feedback = mcpFeedback.get(entry.server);
+    const note = document.createElement("p");
+    note.className = "mcp-notice-note";
+    if (pendingHere) {
+      note.textContent = "Reconnecting with the current Cake session settings…";
+    } else if (feedback?.kind === "failed") {
+      note.textContent = "Reconnect failed. The server is still unavailable.";
+    } else if (feedback?.kind === "rejected") {
+      note.textContent = `Reconnect rejected: ${feedback.text}`;
+    } else if (!mcpState.reconnect) {
+      note.textContent =
+        "Live reconnect is not available for this Cake session owner. Repair the server externally, then start a new session or restart the Cake session.";
+    } else {
+      note.textContent =
+        "Reconnect attempts this server with the current session settings. Configuration or environment changes require a new session.";
+    }
+    notice.append(note);
+    ui.mcpList.append(notice);
+  }
+}
+
+function reconnectMCP(server) {
+  if (
+    !hadHello ||
+    !mcpAuthoritative ||
+    !mcpState.owner ||
+    !mcpState.reconnect ||
+    mcpState.pending ||
+    mcpPendingRequest ||
+    !validMCPServerName(server) ||
+    !mcpState.servers.some((entry) => entry.server === server)
+  ) {
+    return;
+  }
+  const requestID = crypto.randomUUID();
+  mcpPendingRequest = requestID;
+  mcpPendingServer = server;
+  mcpFeedback.delete(server);
+  renderMCPStatus();
+  const sent = post({
+    v: PROTOCOL_VERSION,
+    type: "mcp_reconnect",
+    request_id: requestID,
+    conversation_id: conversationId,
+    owner: mcpState.owner,
+    server,
+  });
+  if (!sent && mcpPendingRequest === requestID) {
+    mcpPendingRequest = "";
+    mcpPendingServer = "";
+    renderMCPStatus();
+  }
+}
+
 function handleNativeMessage(message) {
   if (!message || typeof message !== "object") {
     return;
@@ -1541,6 +1832,12 @@ function handleNativeMessage(message) {
         Array.isArray(message.capabilities) && message.capabilities.includes(PROJECT_TOOLS_CAPABILITY);
       hasProjectLinksCapability =
         Array.isArray(message.capabilities) && message.capabilities.includes(PROJECT_LINKS_CAPABILITY);
+      mcpAttachPending = true;
+      mcpAuthoritative = false;
+      mcpPendingRequest = "";
+      mcpPendingServer = "";
+      mcpState = emptyMCPState();
+      mcpFeedback.clear();
       attachedOnce = true;
       workspacesRefreshPending = false;
       if (!viewStartInitialized) {
@@ -1584,6 +1881,19 @@ function handleNativeMessage(message) {
         ? REMOTE_BUSY_REASON
         : String(message.message || code || "The host rejected the request.");
       const matchedSubmission = rejectPendingSubmission(requestID, text, code);
+      if (requestID && requestID === mcpPendingRequest) {
+        const server = mcpPendingServer;
+        mcpPendingRequest = "";
+        mcpPendingServer = "";
+        if (mcpState.pending) {
+          mcpState = {...mcpState, pending: ""};
+        }
+        if (server && mcpState.servers.some((entry) => entry.server === server)) {
+          const guidance = errorGuidance(code);
+          mcpFeedback.set(server, {kind: "rejected", text: guidance?.message || text});
+        }
+        renderMCPStatus();
+      }
       showError(text, remote ? {} : {code});
       if (requestID && requestID === sessionsRequest) {
         resetSessions();
@@ -1627,6 +1937,16 @@ function handleNativeMessage(message) {
       break;
     case "reset":
       resetStream(message);
+      break;
+    case "mcp_status":
+      if (message.conversation_id && !eventConversationApplies({conversation_id: message.conversation_id}, conversationId)) {
+        break;
+      }
+      mcpAttachPending = false;
+      applyMCPStatus(message);
+      break;
+    case "mcp_reconnect_result":
+      handleMCPReconnectResult(message);
       break;
     case "state":
       applyState(message);
@@ -1684,6 +2004,18 @@ function applyState(message) {
     : {kind: "idle"};
   if (!operationConversationApplies(operation, conversationId)) {
     return;
+  }
+  if (mcpAttachPending) {
+    mcpAttachPending = false;
+    mcpAuthoritative = true;
+    if (message.mcp && typeof message.mcp === "object") {
+      applyMCPStatus(message);
+    } else {
+      clearMCPStatus();
+    }
+    renderMCPStatus();
+  } else if (message.mcp && typeof message.mcp === "object") {
+    applyMCPStatus(message);
   }
   switch (operation.kind) {
     case "turn":

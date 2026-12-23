@@ -31,6 +31,10 @@ const (
 	MaxSessionText              = 64_000
 	MaxDiagnosticID             = 64
 	MaxDiagnosticText           = 2_000
+	MaxMCPServer                = 32
+	MaxMCPOwner                 = 64
+	MaxMCPReason                = 64
+	MaxMCPHint                  = 200
 	CapabilityPages             = "pages"
 	CapabilityProjectTools      = "project-tools"
 	CapabilityProjectLinks      = "project-links"
@@ -79,6 +83,31 @@ type DiagnosticsReport struct {
 	Checks    []DiagnosticCheck `json:"checks"`
 }
 
+type MCPReconnectResult struct {
+	RequestID string `json:"request_id"`
+	Owner     string `json:"owner"`
+	Server    string `json:"server"`
+	State     string `json:"state"`
+	Reason    string `json:"reason,omitempty"`
+	Hint      string `json:"hint,omitempty"`
+	Revision  uint64 `json:"revision"`
+}
+
+type MCPServerStatus struct {
+	Server string `json:"server"`
+	State  string `json:"state"`
+	Reason string `json:"reason,omitempty"`
+	Hint   string `json:"hint,omitempty"`
+}
+
+type MCPStatus struct {
+	Owner     string            `json:"owner"`
+	Reconnect bool              `json:"reconnect"`
+	Revision  uint64            `json:"revision"`
+	Pending   string            `json:"pending,omitempty"`
+	Servers   []MCPServerStatus `json:"servers"`
+}
+
 type OperationSnapshot struct {
 	Kind           string `json:"kind"`
 	ConversationID string `json:"conversation_id,omitempty"`
@@ -104,29 +133,34 @@ type ClientMessage struct {
 	Workspace      string  `json:"workspace,omitempty"`
 	SessionID      string  `json:"session_id,omitempty"`
 	TurnID         string  `json:"turn_id,omitempty"`
+	Owner          string  `json:"owner,omitempty"`
+	Server         string  `json:"server,omitempty"`
 }
 
 type ServerMessage struct {
-	V               int                `json:"v"`
-	Type            string             `json:"type"`
-	ProtocolVersion int                `json:"protocol_version,omitempty"`
-	Capabilities    []string           `json:"capabilities,omitempty"`
-	DaemonVersion   string             `json:"daemon_version,omitempty"`
-	LatestSeq       *uint64            `json:"latest_seq,omitempty"`
-	AsOfSeq         *uint64            `json:"as_of_seq,omitempty"`
-	Operation       *OperationSnapshot `json:"operation,omitempty"`
-	Seq             uint64             `json:"seq,omitempty"`
-	Event           *Event             `json:"event,omitempty"`
-	RequestID       string             `json:"request_id,omitempty"`
-	Code            string             `json:"code,omitempty"`
-	Message         string             `json:"message,omitempty"`
-	OldestSeq       *uint64            `json:"oldest_seq,omitempty"`
-	Reason          string             `json:"reason,omitempty"`
-	Workspaces      *[]Workspace       `json:"workspaces,omitempty"`
-	Sessions        *[]Session         `json:"sessions,omitempty"`
-	Diagnostics     *DiagnosticsReport `json:"diagnostics,omitempty"`
-	Workspace       string             `json:"workspace,omitempty"`
-	Mode            string             `json:"mode,omitempty"`
+	V                  int                 `json:"v"`
+	Type               string              `json:"type"`
+	ConversationID     string              `json:"conversation_id,omitempty"`
+	ProtocolVersion    int                 `json:"protocol_version,omitempty"`
+	Capabilities       []string            `json:"capabilities,omitempty"`
+	DaemonVersion      string              `json:"daemon_version,omitempty"`
+	LatestSeq          *uint64             `json:"latest_seq,omitempty"`
+	AsOfSeq            *uint64             `json:"as_of_seq,omitempty"`
+	Operation          *OperationSnapshot  `json:"operation,omitempty"`
+	Seq                uint64              `json:"seq,omitempty"`
+	Event              *Event              `json:"event,omitempty"`
+	RequestID          string              `json:"request_id,omitempty"`
+	Code               string              `json:"code,omitempty"`
+	Message            string              `json:"message,omitempty"`
+	OldestSeq          *uint64             `json:"oldest_seq,omitempty"`
+	Reason             string              `json:"reason,omitempty"`
+	Workspaces         *[]Workspace        `json:"workspaces,omitempty"`
+	Sessions           *[]Session          `json:"sessions,omitempty"`
+	Diagnostics        *DiagnosticsReport  `json:"diagnostics,omitempty"`
+	Workspace          string              `json:"workspace,omitempty"`
+	Mode               string              `json:"mode,omitempty"`
+	MCP                *MCPStatus          `json:"mcp,omitempty"`
+	MCPReconnectResult *MCPReconnectResult `json:"mcp_reconnect_result,omitempty"`
 }
 
 type Event struct {
@@ -249,6 +283,44 @@ func DiagnosticsMessage(requestID string, report DiagnosticsReport) ServerMessag
 	return ServerMessage{V: Version, Type: "diagnostics", RequestID: requestID, Diagnostics: &report}
 }
 
+func MCPStatusMessage(conversationID string, status MCPStatus) ServerMessage {
+	if status.Servers == nil {
+		status.Servers = []MCPServerStatus{}
+	} else {
+		status.Servers = append([]MCPServerStatus{}, status.Servers...)
+	}
+	return ServerMessage{
+		V:              Version,
+		Type:           "mcp_status",
+		ConversationID: conversationID,
+		MCP:            &status,
+	}
+}
+
+func MCPReconnectResultMessage(conversationID string, result MCPReconnectResult) ServerMessage {
+	return ServerMessage{
+		V:                  Version,
+		Type:               "mcp_reconnect_result",
+		ConversationID:     conversationID,
+		MCPReconnectResult: &result,
+	}
+}
+
+func ValidMCPServerName(value string) bool {
+	if len(value) < 1 || len(value) > MaxMCPServer {
+		return false
+	}
+	for index := 0; index < len(value); index++ {
+		char := value[index]
+		if (char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z') ||
+			(char >= '0' && char <= '9') || char == '_' || char == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 func (m ClientMessage) Validate() error {
 	if m.V != Version {
 		return fmt.Errorf("unsupported protocol version %d", m.V)
@@ -282,6 +354,20 @@ func (m ClientMessage) Validate() error {
 	case "new_session":
 		if m.RequestID == "" {
 			return errors.New("new_session requires request_id")
+		}
+		return nil
+	case "mcp_reconnect":
+		if m.RequestID == "" {
+			return errors.New("mcp_reconnect requires request_id")
+		}
+		if m.Owner == "" {
+			return errors.New("mcp_reconnect requires owner")
+		}
+		if len(m.Owner) > MaxMCPOwner {
+			return fmt.Errorf("owner exceeds %d characters", MaxMCPOwner)
+		}
+		if !ValidMCPServerName(m.Server) {
+			return errors.New("mcp_reconnect requires a valid server name")
 		}
 		return nil
 	case "replay":

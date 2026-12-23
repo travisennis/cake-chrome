@@ -2433,3 +2433,409 @@ test("idle owner state restores the live session for the matching mode", async (
   sent = await sendQuestion(h, "Still the page owner");
   assert.equal(sent.session_id, "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb");
 });
+
+function mcpNotices(elements) {
+  return (elements.get("mcp-list").children || [])
+    .filter((node) => node.className === "mcp-notice");
+}
+
+function mcpNotice(elements, server) {
+  return mcpNotices(elements).find((node) => node.dataset.server === server) || null;
+}
+
+function mcpPart(notice, className) {
+  return (notice?.children || []).find((node) => node.className === className) || null;
+}
+
+function mcpText(node) {
+  if (!node) {
+    return "";
+  }
+  if (node.textContent) {
+    return String(node.textContent);
+  }
+  return (node.children || []).map(mcpText).filter(Boolean).join("\n");
+}
+
+async function selectProjectWorkspace(h, workspace = "/tmp/project") {
+  h.port.emit({v: 1, type: "workspaces", workspaces: [{path: workspace, name: "Project"}]});
+  await flush();
+  h.elements.get("workspace").value = workspace;
+  h.elements.get("workspace").emit("change");
+  await flush();
+  return workspace;
+}
+
+test("project MCP warnings restore, coalesce, and reconnect only on explicit click", async () => {
+  const h = panelHarness("066-mcp-restore-reconnect");
+  await connectPanel(h);
+  const conversationId = h.port.sent.find((message) => message.type === "hello")?.conversation_id;
+  assert.ok(conversationId);
+  await selectProjectWorkspace(h);
+  assert.equal(h.elements.get("mcp-status").hidden, true);
+
+  h.port.emit({
+    v: 1,
+    type: "state",
+    as_of_seq: 0,
+    operation: {kind: "idle"},
+    mcp: {
+      owner: "mcp-owner-1",
+      reconnect: true,
+      revision: 2,
+      pending: "",
+      servers: [
+        {server: "xapi", state: "unavailable", reason: "initialize_timeout", hint: "Run xurl auth login", ignored: "field"},
+        {server: "xapi", state: "unavailable", reason: "initialize_timeout", hint: "Run xurl auth login"},
+        {server: "ok", state: "ready"},
+      ],
+    },
+  });
+  await flush();
+  assert.equal(h.elements.get("mcp-status").hidden, false);
+  let notices = mcpNotices(h.elements);
+  assert.equal(notices.length, 1);
+  let notice = notices[0];
+  assert.equal(notice.dataset.server, "xapi");
+  assert.match(mcpText(notice), /MCP server "xapi" unavailable\./);
+  assert.match(mcpText(notice), /Reason: initialize_timeout\./);
+  assert.match(mcpText(notice), /Hint: Run xurl auth login/);
+  assert.equal(h.port.sent.filter((message) => message.type === "mcp_reconnect").length, 0);
+  let button = findByAction(notice, "mcp-reconnect");
+  assert.ok(button);
+  assert.equal(button.disabled, false);
+
+  h.port.emit({
+    v: 1,
+    type: "mcp_status",
+    conversation_id: conversationId,
+    mcp: {
+      owner: "mcp-owner-1",
+      reconnect: true,
+      revision: 2,
+      pending: "",
+      servers: [{server: "xapi", state: "unavailable", reason: "initialize_timeout", hint: "Run xurl auth login"}],
+    },
+  });
+  h.port.emit({v: 1, type: "mcp_future_frame", mcp: {owner: "ignored"}});
+  await flush();
+  assert.equal(mcpNotices(h.elements).length, 1);
+  assert.equal(h.elements.get("error").hidden, true);
+
+  button = findByAction(mcpNotice(h.elements, "xapi"), "mcp-reconnect");
+  button.click();
+  await flush();
+  let posted = h.port.sent.filter((message) => message.type === "mcp_reconnect");
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].conversation_id, conversationId);
+  assert.equal(posted[0].owner, "mcp-owner-1");
+  assert.equal(posted[0].server, "xapi");
+  assert.ok(posted[0].request_id);
+  notice = mcpNotice(h.elements, "xapi");
+  button = findByAction(notice, "mcp-reconnect");
+  assert.equal(button.disabled, true);
+  assert.match(mcpText(notice), /Reconnecting with the current Cake session settings/);
+
+  h.port.emit({
+    v: 1,
+    type: "mcp_status",
+    conversation_id: conversationId,
+    mcp: {
+      owner: "mcp-owner-1",
+      reconnect: true,
+      revision: 3,
+      pending: "xapi",
+      servers: [{server: "xapi", state: "unavailable", reason: "initialize_timeout", hint: "Run xurl auth login"}],
+    },
+  });
+  await flush();
+  assert.equal(findByAction(mcpNotice(h.elements, "xapi"), "mcp-reconnect").disabled, true);
+
+  h.port.emit({
+    v: 1,
+    type: "mcp_status",
+    conversation_id: conversationId,
+    mcp: {
+      owner: "mcp-owner-1",
+      reconnect: true,
+      revision: 4,
+      pending: "",
+      servers: [{server: "xapi", state: "unavailable", reason: "initialize_timeout", hint: "Run xurl auth login"}],
+    },
+  });
+  h.port.emit({
+    v: 1,
+    type: "mcp_reconnect_result",
+    conversation_id: conversationId,
+    mcp_reconnect_result: {
+      request_id: posted[0].request_id,
+      owner: "mcp-owner-1",
+      server: "xapi",
+      state: "unavailable",
+      reason: "initialize_timeout",
+      hint: "Run xurl auth login",
+      revision: 4,
+    },
+  });
+  await flush();
+  notice = mcpNotice(h.elements, "xapi");
+  assert.ok(notice, "unchanged failure must stay visible");
+  assert.match(mcpPart(notice, "mcp-notice-note").textContent, /Reconnect failed\. The server is still unavailable\./);
+  button = findByAction(notice, "mcp-reconnect");
+  assert.equal(button.disabled, false);
+  assert.equal(h.port.sent.filter((message) => message.type === "mcp_reconnect").length, 1);
+
+  button.click();
+  await flush();
+  posted = h.port.sent.filter((message) => message.type === "mcp_reconnect");
+  assert.equal(posted.length, 2);
+  h.port.emit({
+    v: 1,
+    type: "mcp_status",
+    conversation_id: conversationId,
+    mcp: {owner: "mcp-owner-1", reconnect: true, revision: 5, pending: "", servers: []},
+  });
+  h.port.emit({
+    v: 1,
+    type: "mcp_reconnect_result",
+    conversation_id: conversationId,
+    mcp_reconnect_result: {
+      request_id: posted[1].request_id,
+      owner: "mcp-owner-1",
+      server: "xapi",
+      state: "ready",
+      revision: 5,
+    },
+  });
+  await flush();
+  assert.equal(mcpNotices(h.elements).length, 0);
+  assert.equal(h.elements.get("mcp-status").hidden, true);
+});
+
+test("project MCP older owners, stale frames, and rejection stay safe", async () => {
+  const h = panelHarness("066-mcp-older-stale");
+  await connectPanel(h);
+  const conversationId = h.port.sent.find((message) => message.type === "hello")?.conversation_id;
+  assert.ok(conversationId);
+  await selectProjectWorkspace(h);
+
+  h.port.emit({
+    v: 1,
+    type: "mcp_status",
+    conversation_id: conversationId,
+    mcp: {
+      owner: "mcp-old",
+      reconnect: false,
+      revision: 1,
+      pending: "",
+      servers: [
+        {server: "bad server", state: "unavailable", reason: "initialize_timeout"},
+        {server: "xapi", state: "unavailable", reason: "raw stderr TOPSECRET", hint: "é".repeat(220)},
+        {server: "lazy", state: "deferred"},
+      ],
+    },
+  });
+  await flush();
+  let notices = mcpNotices(h.elements);
+  assert.equal(notices.length, 1);
+  let notice = notices[0];
+  assert.equal(notice.dataset.server, "xapi");
+  assert.equal(mcpPart(notice, "mcp-notice-reason"), null);
+  const hint = mcpPart(notice, "mcp-notice-hint")?.textContent || "";
+  assert.ok(hint.startsWith("Hint: "));
+  assert.equal([...hint.slice("Hint: ".length)].length, 200);
+  assert.equal(hint.includes("TOPSECRET"), false);
+  assert.equal(findByAction(notice, "mcp-reconnect"), null);
+  assert.match(mcpPart(notice, "mcp-notice-note").textContent, /Live reconnect is not available/);
+  assert.match(mcpPart(notice, "mcp-notice-note").textContent, /Repair the server externally/);
+  assert.match(mcpPart(notice, "mcp-notice-note").textContent, /start a new session or restart the Cake session/);
+
+  h.port.emit({
+    v: 1,
+    type: "mcp_status",
+    conversation_id: "another-window",
+    mcp: {owner: "mcp-old", reconnect: false, revision: 9, pending: "", servers: []},
+  });
+  h.port.emit({
+    v: 1,
+    type: "mcp_status",
+    conversation_id: conversationId,
+    mcp: {owner: "mcp-old", reconnect: false, revision: 0, pending: "", servers: []},
+  });
+  h.port.emit({
+    v: 1,
+    type: "mcp_reconnect_result",
+    conversation_id: conversationId,
+    mcp_reconnect_result: {
+      request_id: "stale-owner",
+      owner: "mcp-other",
+      server: "xapi",
+      state: "ready",
+      revision: 2,
+    },
+  });
+  h.port.emit({
+    v: 1,
+    type: "mcp_reconnect_result",
+    conversation_id: "another-window",
+    mcp_reconnect_result: {
+      request_id: "wrong-window",
+      owner: "mcp-old",
+      server: "xapi",
+      state: "ready",
+      revision: 1,
+    },
+  });
+  await flush();
+  assert.ok(mcpNotice(h.elements, "xapi"), "stale or mismatched frames must not clear the warning");
+
+  h.port.emit({
+    v: 1,
+    type: "mcp_status",
+    conversation_id: conversationId,
+    mcp: {
+      owner: "mcp-new",
+      reconnect: true,
+      revision: 2,
+      pending: "",
+      servers: [{server: "xapi", state: "unavailable", reason: "initialize_timeout"}],
+    },
+  });
+  await flush();
+  notice = mcpNotice(h.elements, "xapi");
+  const button = findByAction(notice, "mcp-reconnect");
+  assert.equal(button.disabled, false);
+  button.click();
+  await flush();
+  const rejected = h.port.sent.filter((message) => message.type === "mcp_reconnect").at(-1);
+  assert.ok(rejected);
+  h.port.emit({
+    v: 1,
+    type: "error",
+    request_id: rejected.request_id,
+    code: "mcp_reconnect_rejected",
+    message: "This Cake session owner rejected the MCP reconnect request.",
+  });
+  await flush();
+  notice = mcpNotice(h.elements, "xapi");
+  assert.ok(notice, "a rejected reconnect keeps the warning visible");
+  assert.equal(findByAction(notice, "mcp-reconnect").disabled, false);
+  assert.equal(
+    mcpPart(notice, "mcp-notice-note").textContent,
+    "Reconnect rejected: Cake rejected the MCP reconnect request. Repair the server externally, then start a new session.",
+  );
+  assert.equal(h.elements.get("error").hidden, false);
+  assert.equal(
+    h.elements.get("error-text").textContent,
+    "Cake rejected the MCP reconnect request. Repair the server externally, then start a new session.",
+  );
+  assert.equal(h.port.sent.filter((message) => message.type === "mcp_reconnect").length, 1);
+
+  h.port.emit({
+    v: 1,
+    type: "mcp_status",
+    conversation_id: conversationId,
+    mcp: {owner: "", reconnect: false, revision: 3, pending: "", servers: []},
+  });
+  await flush();
+  assert.equal(mcpNotices(h.elements).length, 0);
+  assert.equal(h.elements.get("mcp-status").hidden, true);
+
+  h.port.emit({
+    v: 1,
+    type: "hello",
+    protocol_version: 1,
+    capabilities: ["pages", "project-tools", "project-links"],
+    latest_seq: 0,
+  });
+  await flush();
+  h.port.emit({
+    v: 1,
+    type: "state",
+    as_of_seq: 0,
+    operation: {kind: "idle"},
+    mcp: {
+      owner: "mcp-restart",
+      reconnect: true,
+      revision: 1,
+      pending: "",
+      servers: [{server: "y", state: "unavailable", reason: "spawn_failed"}],
+    },
+  });
+  await flush();
+  notice = mcpNotice(h.elements, "y");
+  assert.ok(notice, "a restarted host with lower revisions restores its state");
+  assert.equal(findByAction(notice, "mcp-reconnect").disabled, false);
+});
+
+test("page mode hides MCP warnings and disconnect clears pending controls", async () => {
+  const h = panelHarness("066-mcp-page-disconnect");
+  await connectPanel(h);
+  const conversationId = h.port.sent.find((message) => message.type === "hello")?.conversation_id;
+  assert.ok(conversationId);
+
+  h.port.emit({
+    v: 1,
+    type: "mcp_status",
+    conversation_id: conversationId,
+    mcp: {
+      owner: "mcp-owner-1",
+      reconnect: true,
+      revision: 1,
+      pending: "",
+      servers: [{server: "xapi", state: "unavailable", reason: "initialize_timeout"}],
+    },
+  });
+  await flush();
+  assert.equal(h.elements.get("mcp-status").hidden, true);
+  assert.equal(mcpNotices(h.elements).length, 0);
+
+  await selectProjectWorkspace(h);
+  assert.equal(h.elements.get("mcp-status").hidden, false);
+  let notice = mcpNotice(h.elements, "xapi");
+  assert.ok(notice);
+  findByAction(notice, "mcp-reconnect").click();
+  await flush();
+  notice = mcpNotice(h.elements, "xapi");
+  assert.equal(findByAction(notice, "mcp-reconnect").disabled, true);
+  assert.equal(h.port.sent.filter((message) => message.type === "mcp_reconnect").length, 1);
+
+  h.port.emitDisconnect("host stopped");
+  await flush();
+  notice = mcpNotice(h.elements, "xapi");
+  assert.ok(notice, "offline warnings stay visible without an active control");
+  const offlineButton = findByAction(notice, "mcp-reconnect");
+  assert.ok(offlineButton);
+  assert.equal(offlineButton.disabled, true);
+  assert.equal(mcpPart(notice, "mcp-notice-note").textContent.includes("Reconnecting"), false);
+
+  h.elements.get("menu-reconnect").click();
+  await flush();
+  h.port.emit({
+    v: 1,
+    type: "hello",
+    protocol_version: 1,
+    capabilities: ["pages", "project-tools", "project-links"],
+    latest_seq: 0,
+  });
+  await flush();
+  assert.equal(h.elements.get("mcp-status").hidden, true);
+  h.port.emit({
+    v: 1,
+    type: "state",
+    as_of_seq: 0,
+    operation: {kind: "idle"},
+    mcp: {
+      owner: "mcp-owner-2",
+      reconnect: true,
+      revision: 1,
+      pending: "",
+      servers: [{server: "xapi", state: "unavailable", reason: "initialize_timeout"}],
+    },
+  });
+  await flush();
+  notice = mcpNotice(h.elements, "xapi");
+  assert.ok(notice);
+  assert.equal(findByAction(notice, "mcp-reconnect").disabled, false);
+  assert.equal(h.port.sent.filter((message) => message.type === "mcp_reconnect").length, 1);
+});

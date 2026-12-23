@@ -9,6 +9,65 @@
       "minLength": 1,
       "maxLength": 128
     },
+    "mcp_server_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32,
+      "pattern": "^[A-Za-z0-9_-]+$"
+    },
+    "mcp_owner": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "mcp_reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9_-]+$"
+    },
+    "mcp_server_status": {
+      "type": "object",
+      "description": "One unavailable project MCP server in an owner snapshot. Healthy and unstarted deferred servers are omitted.",
+      "required": ["server", "state"],
+      "properties": {
+        "server": {"$ref": "#/$defs/mcp_server_name"},
+        "state": {"const": "unavailable"},
+        "reason": {"$ref": "#/$defs/mcp_reason"},
+        "hint": {"type": "string", "maxLength": 200}
+      },
+      "additionalProperties": true
+    },
+    "mcp_snapshot": {
+      "type": "object",
+      "description": "Latest transient project MCP status for one conversation. An empty owner with no servers clears warnings after owner retirement.",
+      "required": ["owner", "reconnect", "revision", "servers"],
+      "properties": {
+        "owner": {"type": "string", "maxLength": 64},
+        "reconnect": {"type": "boolean"},
+        "revision": {"type": "integer", "minimum": 0},
+        "pending": {"$ref": "#/$defs/mcp_server_name"},
+        "servers": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/mcp_server_status"}
+        }
+      },
+      "additionalProperties": true
+    },
+    "mcp_reconnect_result": {
+      "type": "object",
+      "required": ["request_id", "owner", "server", "state", "revision"],
+      "properties": {
+        "request_id": {"type": "string", "minLength": 1},
+        "owner": {"$ref": "#/$defs/mcp_owner"},
+        "server": {"$ref": "#/$defs/mcp_server_name"},
+        "state": {"enum": ["ready", "deferred", "unavailable"]},
+        "reason": {"$ref": "#/$defs/mcp_reason"},
+        "hint": {"type": "string", "maxLength": 200},
+        "revision": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": true
+    },
     "page": {
       "type": "object",
       "required": ["url", "title", "text"],
@@ -215,6 +274,19 @@
             "type": {"const": "new_session"},
             "request_id": {"type": "string", "minLength": 1},
             "conversation_id": {"$ref": "#/$defs/conversation_id"}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["v", "type", "request_id", "owner", "server"],
+          "properties": {
+            "v": {"const": 1},
+            "type": {"const": "mcp_reconnect"},
+            "request_id": {"type": "string", "minLength": 1},
+            "conversation_id": {"$ref": "#/$defs/conversation_id"},
+            "owner": {"$ref": "#/$defs/mcp_owner"},
+            "server": {"$ref": "#/$defs/mcp_server_name"}
           },
           "additionalProperties": true
         },
@@ -572,7 +644,30 @@
             "v": {"const": 1},
             "type": {"const": "state"},
             "as_of_seq": {"type": "integer", "minimum": 0},
-            "operation": {"$ref": "#/$defs/operation"}
+            "operation": {"$ref": "#/$defs/operation"},
+            "mcp": {"$ref": "#/$defs/mcp_snapshot"}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["v", "type", "mcp"],
+          "properties": {
+            "v": {"const": 1},
+            "type": {"const": "mcp_status"},
+            "conversation_id": {"$ref": "#/$defs/conversation_id"},
+            "mcp": {"$ref": "#/$defs/mcp_snapshot"}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["v", "type", "mcp_reconnect_result"],
+          "properties": {
+            "v": {"const": 1},
+            "type": {"const": "mcp_reconnect_result"},
+            "conversation_id": {"$ref": "#/$defs/conversation_id"},
+            "mcp_reconnect_result": {"$ref": "#/$defs/mcp_reconnect_result"}
           },
           "additionalProperties": true
         },

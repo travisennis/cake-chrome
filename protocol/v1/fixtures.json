@@ -106,6 +106,14 @@
     },
     {
       "v": 1,
+      "type": "mcp_reconnect",
+      "request_id": "reconnect-1",
+      "conversation_id": "conv-window-1",
+      "owner": "mcp-owner-1",
+      "server": "xapi"
+    },
+    {
+      "v": 1,
       "type": "stop",
       "request_id": "req-1",
       "turn_id": "turn-1",
@@ -182,6 +190,87 @@
         "workspace": "/Users/example/Projects/cake",
         "mode": "project",
         "resume_command": "cd '/Users/example/Projects/cake' && cake --resume '7d444840-9dc0-11d1-b245-5ffdce74fad2'"
+      }
+    },
+    {
+      "v": 1,
+      "type": "state",
+      "as_of_seq": 12,
+      "operation": {
+        "kind": "idle",
+        "conversation_id": "conv-window-1",
+        "workspace": "/Users/example/Projects/cake",
+        "mode": "project",
+        "session_id": "7d444840-9dc0-11d1-b245-5ffdce74fad2"
+      },
+      "mcp": {
+        "owner": "mcp-owner-1",
+        "reconnect": true,
+        "revision": 3,
+        "pending": "xapi",
+        "servers": [
+          {
+            "server": "xapi",
+            "state": "unavailable",
+            "reason": "initialize_timeout",
+            "hint": "Run xurl auth login"
+          }
+        ]
+      }
+    },
+    {
+      "v": 1,
+      "type": "mcp_status",
+      "conversation_id": "conv-window-1",
+      "mcp": {
+        "owner": "mcp-owner-1",
+        "reconnect": true,
+        "revision": 4,
+        "servers": [
+          {
+            "server": "xapi",
+            "state": "unavailable",
+            "reason": "initialize_timeout",
+            "hint": "Run xurl auth login"
+          }
+        ]
+      }
+    },
+    {
+      "v": 1,
+      "type": "mcp_status",
+      "conversation_id": "conv-window-1",
+      "mcp": {
+        "owner": "",
+        "reconnect": false,
+        "revision": 5,
+        "servers": []
+      }
+    },
+    {
+      "v": 1,
+      "type": "mcp_reconnect_result",
+      "conversation_id": "conv-window-1",
+      "mcp_reconnect_result": {
+        "request_id": "reconnect-1",
+        "owner": "mcp-owner-1",
+        "server": "xapi",
+        "state": "unavailable",
+        "reason": "initialize_timeout",
+        "hint": "Run xurl auth login",
+        "revision": 4
+      }
+    },
+    {
+      "v": 1,
+      "type": "mcp_reconnect_result",
+      "conversation_id": "conv-window-1",
+      "mcp_reconnect_result": {
+        "request_id": "reconnect-2",
+        "owner": "mcp-owner-1",
+        "server": "xapi",
+        "state": "ready",
+        "revision": 5
       }
     },
     {

@@ -103,6 +103,84 @@ the unknown request with `invalid_message`, which the panel ignores for its own
 request id. **New session**, a workspace switch, and a page/project mode change
 send this frame.
 
+### Project MCP status and reconnect
+
+Project-mode serve owners can report MCP servers that stayed unavailable after
+startup and accept an explicit reconnect for one failed server. Page mode is
+unchanged and reports no MCP status. The host keeps only the latest transient
+status per conversation in memory: an opaque owner token, whether that owner
+advertises `mcp_reconnect`, a monotonic revision, the one pending reconnect
+server, and the servers that are still `unavailable`. Healthy and unstarted
+deferred servers stay quiet. MCP status is never stored in event history, never
+replayed as an event, and never consumes a sequence number.
+
+The host consumes `mcp_server_status` and `mcp_reconnect_result` control frames
+from `cake serve` before they reach prompt consumers, coalescing duplicate
+unavailable statuses and ignoring healthy, deferred, malformed, unknown, or
+unsupported fields. It forwards only a valid server name (`[A-Za-z0-9_-]{1,32}`),
+state, a safe reason (`[A-Za-z0-9_-]{1,64}`, only when unavailable), and a hint
+bounded to 200 runes. Raw serve errors, stderr, and messages are never
+forwarded or logged.
+
+After `hello`, the initial `state` snapshot may carry the latest `mcp` snapshot
+for that conversation. MCP updates are unsequenced `mcp_status` frames sent
+only to connections bound to the same conversation. When the owner retires (a
+new session, workspace or mode change, changed environment, idle timeout,
+unusable owner, or reconnect write failure), the host publishes a snapshot with
+an empty `owner` and an empty `servers` list.
+
+```json
+{"v":1,"type":"state","as_of_seq":12,"operation":{"kind":"idle"},"mcp":{"owner":"mcp-owner-1","reconnect":true,"revision":3,"servers":[{"server":"xapi","state":"unavailable","reason":"initialize_timeout","hint":"Run xurl auth login"}]}}
+```
+
+```json
+{"v":1,"type":"mcp_status","conversation_id":"conv-window-1","mcp":{"owner":"mcp-owner-1","reconnect":true,"revision":4,"pending":"xapi","servers":[{"server":"xapi","state":"unavailable","reason":"initialize_timeout","hint":"Run xurl auth login"}]}}
+```
+
+`revision` increases per conversation for each published snapshot; clients
+ignore older revisions and snapshots for a different owner or conversation.
+`pending` names the one server whose explicit reconnect is outstanding. An
+owner that does not advertise the `mcp_reconnect` serve feature reports
+`reconnect: false`, and the panel explains external repair and restarting the
+Cake session instead of offering a button.
+
+An explicit user action is the only sender of this request:
+
+```json
+{"v":1,"type":"mcp_reconnect","request_id":"reconnect-1","conversation_id":"conv-window-1","owner":"mcp-owner-1","server":"xapi"}
+```
+
+The host requires a matching current project owner token, the advertised
+`mcp_reconnect` feature, no outstanding reconnect, and a known unavailable
+server. It rejects stale tokens, wrong conversations, unknown servers, and
+healthy or deferred servers without writing to Cake serve. On acceptance it
+sets `pending`, publishes `mcp_status`, and sends one `mcp_reconnect` serve
+frame to the owner. The host never runs a hint, handles OAuth or credentials,
+opens a browser, pauses a turn, or replays failed work.
+
+On a serve result, the host clears `pending`, updates the server state,
+publishes a fresh `mcp_status`, and sends the matching result to the owning
+conversation:
+
+```json
+{"v":1,"type":"mcp_reconnect_result","conversation_id":"conv-window-1","mcp_reconnect_result":{"request_id":"reconnect-1","owner":"mcp-owner-1","server":"xapi","state":"unavailable","reason":"initialize_timeout","hint":"Run xurl auth login","revision":4}}
+```
+
+`state` is `ready`, `deferred`, or `unavailable`; `reason` and `hint` appear
+only when the server remains unavailable. A failed reconnect stays visible
+until a later explicit attempt recovers it or the owner retires. When Cake
+rejects the request through a nonfatal MCP reconnect `serve_error`, the host
+clears `pending`, publishes the snapshot, and returns a fixed safe error:
+`unknown_mcp_server`, `mcp_server_not_failed`, `mcp_reconnect_busy`, or
+`mcp_reconnect_rejected` for other rejection codes. Raw rejection messages
+never reach the extension or logs.
+
+Compatibility: unknown serve control frames and fields are tolerated. Older
+project owners omit the `mcp_reconnect` feature and keep useful status
+warnings. Old panels ignore `state.mcp`, `mcp_status`, and
+`mcp_reconnect_result`; a current panel sends `mcp_reconnect` only after a
+current project owner advertises reconnect support.
+
 ### Persistent serve owners
 
 The host keeps at most one `cake serve --session new|uuid --stdio` owner per
@@ -125,7 +203,9 @@ whole daemon process, and every later prompt uses the one-shot invocation with
 the same workspace, flags, environment, and policy. Serve control frames
 (`ready`, `prompt_accepted`, `queued`, `idle`, `prompt_cancelled`,
 `serve_error`, `mcp_server_status`, and `mcp_reconnect_result`) are dispatched
-by `type`; they are never validated as `StreamRecord`s. Host stream records are
+by `type`; they are never validated as `StreamRecord`s. MCP status and result
+frames are consumed host-side before prompt handling, so they cannot be
+mistaken for turn records or failures. Host stream records are
 checked diagnostically against the vendored Cake schema under `protocol/cake/`
 (pinned by `ORIGIN.json` with its fixtures); schema validation never drops a
 known record and unknown types or fields remain tolerated.
@@ -261,7 +341,9 @@ under the same lock order as operation completion, so a terminal event is
 either in the replayed history or delivered after `state`, never between them.
 The extension applies a snapshot only when `as_of_seq` is at least its highest
 rendered sequence; it restores control state (Stop/Send, current ids, workspace,
-and replay banner) without rebuilding or clearing the transcript.
+and replay banner) without rebuilding or clearing the transcript. An optional
+`mcp` snapshot restores the conversation's latest project MCP warnings when
+present; an absent `mcp` after a new `hello` clears stale warnings.
 
 ```json
 {"v":1,"type":"workspaces","request_id":"ws-1","workspaces":[{"path":"/Users/example/Projects/cake","name":"cake"}]}
@@ -322,9 +404,18 @@ Errors are not turn events and do not consume a sequence. Codes currently
 include `invalid_json`, `invalid_message`, `hello_required`, `already_attached`,
 `busy`, `no_active_turn`, `turn_mismatch`, `request_mismatch`,
 `workspace_not_allowed`, `workspaces_unavailable`, `sessions_unavailable`,
-`session_not_found`, and `environment_unavailable`. A `conversation_id` that
-does not match the connection's `hello` id is `invalid_message`; a stop from a
-different conversation is `turn_mismatch`. Every error message is a
+`session_not_found`, `environment_unavailable`, `mcp_status_stale`,
+`mcp_reconnect_unsupported`, `mcp_reconnect_busy`, `mcp_server_not_failed`,
+`unknown_mcp_server`, `mcp_reconnect_failed`, and `mcp_reconnect_rejected`.
+A `conversation_id` that does not match the connection's `hello` id is
+`invalid_message`; a stop from a different conversation is `turn_mismatch`.
+`mcp_status_stale` means the conversation's project owner changed or is
+unusable; `mcp_reconnect_unsupported` means the owner did not advertise
+`mcp_reconnect`; `mcp_reconnect_busy` means another reconnect is pending;
+`mcp_server_not_failed` and `unknown_mcp_server` name an unavailable-server
+precondition failure; `mcp_reconnect_failed` means the request could not be
+written to the owner and retired it; `mcp_reconnect_rejected` is the fixed
+error for other Cake-side rejections. Every error message is a
 fixed string per code; the host never interpolates parser errors, paths, file
 modes, line numbers, child stderr, variable names, or values. Raw diagnostics
 stay in the host log and `cake-chrome-host doctor`; the panel supplies the

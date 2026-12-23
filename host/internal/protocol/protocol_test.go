@@ -571,3 +571,68 @@ func TestNewSessionRequiresRequestID(t *testing.T) {
 		t.Fatalf("valid new_session rejected: %v", err)
 	}
 }
+
+func TestMCPReconnectValidationAndBounds(t *testing.T) {
+	valid := ClientMessage{
+		V:              Version,
+		Type:           "mcp_reconnect",
+		RequestID:      "reconnect-1",
+		ConversationID: "conv-window-1",
+		Owner:          strings.Repeat("o", MaxMCPOwner),
+		Server:         strings.Repeat("s", MaxMCPServer),
+	}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("valid mcp_reconnect rejected: %v", err)
+	}
+	tests := []struct {
+		name    string
+		message ClientMessage
+		want    string
+	}{
+		{
+			name: "missing request id",
+			message: ClientMessage{
+				V: Version, Type: "mcp_reconnect", Owner: "mcp-owner-1", Server: "xapi",
+			},
+			want: "mcp_reconnect requires request_id",
+		},
+		{
+			name: "missing owner",
+			message: ClientMessage{
+				V: Version, Type: "mcp_reconnect", RequestID: "reconnect-1", Server: "xapi",
+			},
+			want: "mcp_reconnect requires owner",
+		},
+		{
+			name: "oversized owner",
+			message: ClientMessage{
+				V: Version, Type: "mcp_reconnect", RequestID: "reconnect-1",
+				Owner: strings.Repeat("o", MaxMCPOwner+1), Server: "xapi",
+			},
+			want: "owner exceeds",
+		},
+		{
+			name: "invalid server name",
+			message: ClientMessage{
+				V: Version, Type: "mcp_reconnect", RequestID: "reconnect-1", Owner: "mcp-owner-1", Server: "bad server",
+			},
+			want: "valid server name",
+		},
+		{
+			name: "oversized server name",
+			message: ClientMessage{
+				V: Version, Type: "mcp_reconnect", RequestID: "reconnect-1", Owner: "mcp-owner-1",
+				Server: strings.Repeat("s", MaxMCPServer+1),
+			},
+			want: "valid server name",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := test.message.Validate()
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("validation error = %v, want %q", err, test.want)
+			}
+		})
+	}
+}

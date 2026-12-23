@@ -61,6 +61,8 @@ type Daemon struct {
 	replayResumeCommand  string
 	owners               map[string]*conversationOwner
 	serveDisabled        bool
+	mcpRevisions         map[string]uint64
+	mcpKnown             map[string]bool
 	wg                   sync.WaitGroup
 }
 
@@ -182,7 +184,14 @@ func Run(ctx context.Context, opts Options) error {
 
 	ctx, stopSignals := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
-	d := &Daemon{opts: opts, ctx: ctx, hub: newHub(opts.Version, store, persistedHistory, latestSeq), owners: make(map[string]*conversationOwner)}
+	d := &Daemon{
+		opts:         opts,
+		ctx:          ctx,
+		hub:          newHub(opts.Version, store, persistedHistory, latestSeq),
+		owners:       make(map[string]*conversationOwner),
+		mcpRevisions: make(map[string]uint64),
+		mcpKnown:     make(map[string]bool),
+	}
 	d.hub.recoverInterruptedTurn()
 	log.Printf("host listening on %s as pid %d", socket, os.Getpid())
 	d.wg.Add(1)
@@ -298,6 +307,8 @@ func (d *Daemon) handle(conn net.Conn) {
 			d.diagnostics(client, message)
 		case "new_session":
 			d.newSession(client, message)
+		case "mcp_reconnect":
+			d.mcpReconnect(client, message)
 		case "replay":
 			d.replay(client, message)
 		case "prompt":
@@ -696,7 +707,12 @@ func (d *Daemon) finishReplay(terminal *protocol.Event) {
 func (d *Daemon) attach(client *client, lastSeq uint64) bool {
 	d.activeMu.Lock()
 	defer d.activeMu.Unlock()
-	return d.hub.attach(client, lastSeq, d.operationSnapshotLocked(client.conversationID))
+	return d.hub.attachWithMCP(
+		client,
+		lastSeq,
+		d.operationSnapshotLocked(client.conversationID),
+		d.attachMCPLocked(client.conversationID),
+	)
 }
 
 // operationSnapshotLocked reports the active operation to a reconnecting
@@ -895,6 +911,10 @@ func (h *hub) recoverInterruptedTurn() {
 }
 
 func (h *hub) attach(client *client, lastSeq uint64, operation protocol.OperationSnapshot) bool {
+	return h.attachWithMCP(client, lastSeq, operation, nil)
+}
+
+func (h *hub) attachWithMCP(client *client, lastSeq uint64, operation protocol.OperationSnapshot, mcp *protocol.MCPStatus) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	latest := h.nextSeq
@@ -936,7 +956,9 @@ func (h *hub) attach(client *client, lastSeq uint64, operation protocol.Operatio
 			return false
 		}
 	}
-	if !client.enqueue(protocol.StateMessage(latest, operation)) {
+	state := protocol.StateMessage(latest, operation)
+	state.MCP = mcp
+	if !client.enqueue(state) {
 		return false
 	}
 	h.clients[client] = struct{}{}
@@ -983,6 +1005,20 @@ func (h *hub) broadcast(event protocol.Event) {
 // notifyOtherConversations tells connections outside the owning conversation
 // that the single shared operation started or finished. The snapshot is idle
 // for those clients so they never show Stop or an active turn they do not own.
+func (h *hub) sendToConversation(conversationID string, message protocol.ServerMessage) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for client := range h.clients {
+		if client.conversationID != conversationID {
+			continue
+		}
+		if !client.enqueue(message) {
+			client.close()
+			delete(h.clients, client)
+		}
+	}
+}
+
 func (h *hub) notifyOtherConversations(conversationID string, busy bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

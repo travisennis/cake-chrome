@@ -318,6 +318,27 @@ const ERROR_GUIDANCE = {
     message: "Cake is already running. Stop the current turn before trying again.",
     action: "stop",
   },
+  mcp_status_stale: {
+    message: "The Cake session owner changed. Use the current MCP warning before reconnecting.",
+  },
+  mcp_reconnect_unsupported: {
+    message: "This Cake session owner cannot reconnect MCP servers. Repair the server externally, then start a new session.",
+  },
+  mcp_reconnect_busy: {
+    message: "An MCP reconnect is already running for this session owner.",
+  },
+  mcp_server_not_failed: {
+    message: "That MCP server is no longer unavailable.",
+  },
+  unknown_mcp_server: {
+    message: "This Cake session owner does not know that MCP server.",
+  },
+  mcp_reconnect_failed: {
+    message: "Could not send the reconnect request to Cake. Repair the server externally and start a new session.",
+  },
+  mcp_reconnect_rejected: {
+    message: "Cake rejected the MCP reconnect request. Repair the server externally, then start a new session.",
+  },
 };
 
 export function errorGuidance(code) {

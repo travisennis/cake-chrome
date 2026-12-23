@@ -41,6 +41,24 @@ type ServeOptions struct {
 	SessionID   string
 	ProjectMode bool
 	Environment []string
+	MCPHandler  func(ServeMCPEvent)
+}
+
+type ServeMCPEventKind string
+
+const (
+	ServeMCPStatus   ServeMCPEventKind = "status"
+	ServeMCPResult   ServeMCPEventKind = "result"
+	ServeMCPRejected ServeMCPEventKind = "rejected"
+)
+
+type ServeMCPEvent struct {
+	Kind   ServeMCPEventKind
+	Server string
+	State  string
+	Reason string
+	Hint   string
+	Code   string
 }
 
 type ServeReady struct {
@@ -102,6 +120,8 @@ type ServeOwner struct {
 
 	healthy atomic.Bool
 	ready   ServeReady
+
+	mcpHandler func(ServeMCPEvent)
 }
 
 func ServeArguments(projectMode bool, sessionID string) []string {
@@ -174,6 +194,7 @@ func StartServe(opts ServeOptions) (*ServeOwner, error) {
 		readerDone: make(chan struct{}),
 		stderrDone: make(chan struct{}),
 		finished:   make(chan struct{}),
+		mcpHandler: opts.MCPHandler,
 	}
 	go owner.readLoop()
 	go owner.readStderr()
@@ -192,6 +213,9 @@ func (o *ServeOwner) readLoop() {
 			continue
 		}
 		copied := append([]byte(nil), line...)
+		if o.handleMCPLine(copied) {
+			continue
+		}
 		select {
 		case o.lines <- copied:
 		case <-o.stopReader:
@@ -238,6 +262,108 @@ func (o *ServeOwner) setReadErr(err error) {
 		o.readErr = err
 	}
 	o.readMu.Unlock()
+}
+
+// handleMCPLine consumes never-sequenced serve MCP control frames before they
+// can reach a prompt consumer. The callback is optional for standalone owners.
+func (o *ServeOwner) handleMCPLine(raw []byte) bool {
+	var head struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(raw, &head); err != nil {
+		return false
+	}
+	switch head.Type {
+	case "mcp_server_status", "mcp_reconnect_result":
+		var frame serveFrame
+		if err := json.Unmarshal(raw, &frame); err != nil {
+			log.Printf("cake serve diagnostic: ignored malformed %s frame", head.Type)
+			return true
+		}
+		event, ok := decodeServeMCPControl(head.Type, frame)
+		if !ok {
+			log.Printf("cake serve diagnostic: ignored invalid %s frame", head.Type)
+			return true
+		}
+		if o.mcpHandler != nil {
+			o.mcpHandler(event)
+		}
+		return true
+	case "serve_error":
+		var frame serveFrame
+		if err := json.Unmarshal(raw, &frame); err != nil {
+			return false
+		}
+		if frame.Fatal || !isMCPReconnectError(frame) {
+			return false
+		}
+		if o.mcpHandler != nil {
+			o.mcpHandler(ServeMCPEvent{
+				Kind: ServeMCPRejected,
+				Code: safeMCPReason(frame.Code),
+			})
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+func decodeServeMCPControl(typeName string, frame serveFrame) (ServeMCPEvent, bool) {
+	if !protocol.ValidMCPServerName(frame.Server) || !validMCPState(frame.State) {
+		return ServeMCPEvent{}, false
+	}
+	event := ServeMCPEvent{
+		Kind:   ServeMCPStatus,
+		Server: frame.Server,
+		State:  frame.State,
+	}
+	if typeName == "mcp_reconnect_result" {
+		event.Kind = ServeMCPResult
+	}
+	if frame.State == "unavailable" {
+		event.Reason = safeMCPReason(frame.Reason)
+		event.Hint = boundedMCPHint(frame.Hint)
+	}
+	return event, true
+}
+
+func validMCPState(value string) bool {
+	return value == "deferred" || value == "ready" || value == "unavailable"
+}
+
+func safeMCPReason(value string) string {
+	if len(value) == 0 || len(value) > protocol.MaxMCPReason {
+		return ""
+	}
+	for index := 0; index < len(value); index++ {
+		char := value[index]
+		if (char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z') ||
+			(char >= '0' && char <= '9') || char == '_' || char == '-' {
+			continue
+		}
+		return ""
+	}
+	return value
+}
+
+func boundedMCPHint(value string) string {
+	runes := []rune(value)
+	if len(runes) <= protocol.MaxMCPHint {
+		return value
+	}
+	return string(runes[:protocol.MaxMCPHint])
+}
+
+func isMCPReconnectError(frame serveFrame) bool {
+	if frame.RequestType == "mcp_reconnect" {
+		return true
+	}
+	switch frame.Code {
+	case "unknown_mcp_server", "mcp_server_not_failed", "mcp_reconnect_busy":
+		return true
+	}
+	return false
 }
 
 func (o *ServeOwner) ReadErr() error {
@@ -346,6 +472,20 @@ func (o *ServeOwner) Interrupt() error {
 	}); err != nil {
 		o.healthy.Store(false)
 		return fmt.Errorf("interrupt cake serve: %w", err)
+	}
+	return nil
+}
+
+func (o *ServeOwner) WriteMCPReconnect(server string) error {
+	if !protocol.ValidMCPServerName(server) {
+		return errors.New("invalid MCP server name")
+	}
+	if err := o.writeJSON(map[string]any{
+		"type":   "mcp_reconnect",
+		"server": server,
+	}); err != nil {
+		o.healthy.Store(false)
+		return fmt.Errorf("send cake mcp_reconnect: %w", err)
 	}
 	return nil
 }
@@ -787,24 +927,25 @@ func (o *ServeOwner) signal(signal syscall.Signal) {
 }
 
 type serveFrame struct {
-	Type       string    `json:"type"`
-	Protocol   string    `json:"protocol"`
-	Version    int       `json:"version"`
-	SessionID  string    `json:"session_id"`
-	Resumed    bool      `json:"resumed"`
-	Cwd        string    `json:"cwd"`
-	Features   *[]string `json:"features"`
-	ID         string    `json:"id"`
-	PromptID   string    `json:"prompt_id"`
-	Code       string    `json:"code"`
-	Message    string    `json:"message"`
-	Fatal      bool      `json:"fatal"`
-	Reason     string    `json:"reason"`
-	Outcome    string    `json:"outcome"`
-	LastTaskID string    `json:"last_task_id"`
-	Server     string    `json:"server"`
-	State      string    `json:"state"`
-	Hint       string    `json:"hint"`
+	Type        string    `json:"type"`
+	Protocol    string    `json:"protocol"`
+	Version     int       `json:"version"`
+	SessionID   string    `json:"session_id"`
+	Resumed     bool      `json:"resumed"`
+	Cwd         string    `json:"cwd"`
+	Features    *[]string `json:"features"`
+	ID          string    `json:"id"`
+	PromptID    string    `json:"prompt_id"`
+	Code        string    `json:"code"`
+	Message     string    `json:"message"`
+	Fatal       bool      `json:"fatal"`
+	Reason      string    `json:"reason"`
+	Outcome     string    `json:"outcome"`
+	LastTaskID  string    `json:"last_task_id"`
+	Server      string    `json:"server"`
+	State       string    `json:"state"`
+	Hint        string    `json:"hint"`
+	RequestType string    `json:"request_type"`
 }
 
 var serveControlTypes = map[string]bool{

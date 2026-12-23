@@ -90,6 +90,7 @@ type helperFrame struct {
 	ID        string `json:"id"`
 	Content   string `json:"content"`
 	KeepQueue bool   `json:"keep_queue"`
+	Server    string `json:"server"`
 }
 
 type helperResult struct {
@@ -196,6 +197,10 @@ func runServeHelper(legacy string, args []string) int {
 	logServeEvent("start %s %s", sessionArg, readyID)
 	defer logServeEvent("exit")
 	writer := &helperWriter{}
+	features := []string{"prompt_queue", "keep_queue", "prompt_cancelled", "image_attachments"}
+	if os.Getenv("CAKE_CHROME_TEST_MCP_NO_RECONNECT") != "1" {
+		features = append(features, "mcp_reconnect")
+	}
 	writer.value(map[string]any{
 		"type":       "ready",
 		"protocol":   "cake-serve",
@@ -203,10 +208,11 @@ func runServeHelper(legacy string, args []string) int {
 		"session_id": readyID,
 		"resumed":    resumed,
 		"cwd":        cwd,
-		"features": []string{
-			"prompt_queue", "keep_queue", "prompt_cancelled", "mcp_reconnect", "image_attachments",
-		},
+		"features":   features,
 	})
+	mcpMode := os.Getenv("CAKE_CHROME_TEST_MCP")
+	emitInitialMCP(writer, mcpMode)
+	xapiAttempts := 0
 
 	frames := make(chan helperFrame, 16)
 	go func() {
@@ -240,6 +246,9 @@ func runServeHelper(legacy string, args []string) int {
 				writer.value(map[string]any{"type": "prompt_accepted", "id": frame.ID})
 				task = startHelperTask(legacy, frame.ID, frame.Content, writer, pageMode, resumed, promptCount, readyID)
 				promptCount++
+			case "mcp_reconnect":
+				logServeEvent("mcp_reconnect %s", frame.Server)
+				handleMCPReconnect(writer, mcpMode, frame.Server, &xapiAttempts)
 			case "shutdown":
 				logServeEvent("shutdown")
 				return 0
@@ -258,7 +267,11 @@ func runServeHelper(legacy string, args []string) int {
 			}
 			switch frame.Type {
 			case "interrupt":
+				logServeEvent("interrupt")
 				task.interrupt()
+			case "mcp_reconnect":
+				logServeEvent("mcp_reconnect %s", frame.Server)
+				handleMCPReconnect(writer, mcpMode, frame.Server, &xapiAttempts)
 			case "shutdown":
 				task.interrupt()
 				select {
@@ -288,6 +301,122 @@ func runServeHelper(legacy string, args []string) int {
 			}
 			emitHelperIdle(writer, result)
 		}
+	}
+}
+
+func emitInitialMCP(writer *helperWriter, mode string) {
+	switch mode {
+	case "status":
+		writer.value(map[string]any{"type": "mcp_server_status", "server": "ok", "state": "ready"})
+		writer.value(map[string]any{"type": "mcp_server_status", "server": "lazy", "state": "deferred"})
+		status := map[string]any{
+			"type":   "mcp_server_status",
+			"server": "xapi",
+			"state":  "unavailable",
+			"reason": "initialize_timeout",
+			"hint":   "Run xurl auth login",
+		}
+		writer.value(status)
+		writer.value(status)
+	case "retry":
+		writer.value(map[string]any{
+			"type":   "mcp_server_status",
+			"server": "xapi",
+			"state":  "unavailable",
+			"reason": "initialize_timeout",
+			"hint":   "Run xurl auth login",
+		})
+		writer.value(map[string]any{
+			"type":   "mcp_server_status",
+			"server": "reject",
+			"state":  "unavailable",
+			"reason": "spawn_failed",
+			"hint":   "Repair it externally.",
+		})
+	case "sanitize":
+		writer.value(map[string]any{
+			"type":   "mcp_server_status",
+			"server": "bad server",
+			"state":  "unavailable",
+			"reason": "initialize_timeout",
+		})
+		writer.value(map[string]any{
+			"type":   "mcp_server_status",
+			"server": "alpha",
+			"state":  "unavailable",
+			"reason": "raw stderr TOPSECRET",
+			"hint":   strings.Repeat("é", 201),
+		})
+	case "gated":
+		writer.value(map[string]any{
+			"type":   "mcp_server_status",
+			"server": "xapi",
+			"state":  "unavailable",
+			"reason": "initialize_timeout",
+			"hint":   "Run xurl auth login",
+		})
+	}
+}
+
+func handleMCPReconnect(writer *helperWriter, mode, server string, xapiAttempts *int) {
+	if server == "reject" {
+		writer.value(map[string]any{
+			"type":         "serve_error",
+			"code":         "unknown_mcp_server",
+			"message":      "raw stderr TOPSECRET",
+			"fatal":        false,
+			"request_type": "mcp_reconnect",
+		})
+		return
+	}
+	if mode == "gated" && server == "xapi" {
+		go func() {
+			waitForMCPRelease()
+			writer.value(map[string]any{"type": "mcp_server_status", "server": "xapi", "state": "ready"})
+			writer.value(map[string]any{"type": "mcp_reconnect_result", "server": "xapi", "state": "ready"})
+		}()
+		return
+	}
+	if mode == "retry" && server == "xapi" {
+		*xapiAttempts = *xapiAttempts + 1
+		if *xapiAttempts == 1 {
+			writer.value(map[string]any{
+				"type":   "mcp_reconnect_result",
+				"server": "xapi",
+				"state":  "unavailable",
+				"reason": "initialize_timeout",
+				"hint":   "Run xurl auth login",
+			})
+			return
+		}
+		writer.value(map[string]any{"type": "mcp_server_status", "server": "xapi", "state": "ready"})
+		writer.value(map[string]any{"type": "mcp_reconnect_result", "server": "xapi", "state": "ready"})
+		return
+	}
+	if server == "xapi" {
+		writer.value(map[string]any{"type": "mcp_server_status", "server": "xapi", "state": "ready"})
+		writer.value(map[string]any{"type": "mcp_reconnect_result", "server": "xapi", "state": "ready"})
+		return
+	}
+	writer.value(map[string]any{
+		"type":   "mcp_reconnect_result",
+		"server": server,
+		"state":  "unavailable",
+		"reason": "spawn_failed",
+	})
+}
+
+func waitForMCPRelease() {
+	path := os.Getenv("CAKE_CHROME_TEST_MCP_RELEASE")
+	if path == "" {
+		return
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

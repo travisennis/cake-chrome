@@ -24,6 +24,13 @@ const (
 	clientErrorNoActiveTurn           = "there is no active turn"
 	clientErrorTurnMismatch           = "turn_id does not name the active turn"
 	clientErrorRequestMismatch        = "request_id does not name the active turn"
+	clientErrorMCPStatusStale         = "The project session owner changed. Refresh the current MCP status before reconnecting."
+	clientErrorMCPUnsupported         = "This Cake session owner does not support live MCP reconnect. Repair the server externally, then start a new session."
+	clientErrorMCPBusy                = "An MCP reconnect is already running for this session owner."
+	clientErrorMCPNotFailed           = "That MCP server is not currently unavailable."
+	clientErrorMCPUnknown             = "This Cake session owner does not know that MCP server."
+	clientErrorMCPFailed              = "The host could not send the MCP reconnect request. Repair the server externally and start a new session."
+	clientErrorMCPRejected            = "This Cake session owner rejected the MCP reconnect request."
 	clientErrorGeneric                = "The host rejected the request."
 )
 
@@ -75,6 +82,20 @@ func clientErrorMessage(code string) string {
 		return clientErrorTurnMismatch
 	case "request_mismatch":
 		return clientErrorRequestMismatch
+	case "mcp_status_stale":
+		return clientErrorMCPStatusStale
+	case "mcp_reconnect_unsupported":
+		return clientErrorMCPUnsupported
+	case "mcp_reconnect_busy":
+		return clientErrorMCPBusy
+	case "mcp_server_not_failed":
+		return clientErrorMCPNotFailed
+	case "unknown_mcp_server":
+		return clientErrorMCPUnknown
+	case "mcp_reconnect_failed":
+		return clientErrorMCPFailed
+	case "mcp_reconnect_rejected":
+		return clientErrorMCPRejected
 	default:
 		return clientErrorGeneric
 	}

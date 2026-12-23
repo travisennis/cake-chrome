@@ -507,6 +507,86 @@ button.primary {
   font-weight: 650;
 }
 
+.mcp-status {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  border: 1px solid color-mix(in srgb, var(--danger) 38%, var(--line));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--danger) 5%, var(--panel));
+  padding: 0.65rem;
+}
+
+.mcp-status[hidden] {
+  display: none;
+}
+
+.mcp-status-title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.mcp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.mcp-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  border-top: 1px solid color-mix(in srgb, var(--danger) 24%, var(--line));
+  padding-top: 0.45rem;
+}
+
+.mcp-notice:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.mcp-notice-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.mcp-notice-title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.mcp-notice-reason,
+.mcp-notice-hint,
+.mcp-notice-note {
+  margin: 0;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.mcp-notice-reason {
+  color: var(--danger);
+}
+
+.mcp-notice-hint {
+  color: var(--ink);
+  white-space: pre-wrap;
+}
+
+.mcp-notice-note {
+  color: var(--muted);
+}
+
+.mcp-reconnect {
+  flex: none;
+  font-size: 11px;
+}
+
 .history-banner {
   flex: none;
   display: flex;
