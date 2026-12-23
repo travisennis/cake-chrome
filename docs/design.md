@@ -37,17 +37,30 @@ side panel ──connectNative──▶ native shim ──0600 Unix socket──
   connection binds to the conversation id from `hello`; the daemon tags events
   and state with it, broadcasts and replays only matching events, and tells
   other conversations when Cake is busy in another window.
-- **Cake** runs one-shot with `--output-format stream-json --fail-on-error` in
-  the selected workspace. A live follow-up adds `--resume <uuid>` for the
-  session the panel already shows, after the host rechecks that id against the
-  resolved workspace. **New session**, a workspace switch, and a page/project
-  mode change clear the live id and start a fresh Cake session. Page mode adds
-  `--no-tools --no-skills --no-project-config` so a page attachment cannot gain
-  tool authority. Project mode omits those flags and uses Cake's normal project
-  configuration, trust decision, sandbox, and tools. The host shows the active
-  project and its tool authority before sending; Chrome does not add a
-  per-tool approval step. It strips the retired `CAKE_CHROME_APPROVAL_*`
-  variables from every Cake environment so an old hook entry stays inert.
+- **Cake** runs under one persistent `cake serve --session new|uuid --stdio`
+  owner per conversation, started in the selected workspace. The owner keeps
+  one MCP handshake, loaded project configuration, session lock, and one
+  outstanding prompt, so follow-ups continue the same Cake session without
+  paying startup again. The daemon reuses it only while the resolved
+  workspace, mode, private environment, and requested session all match; a
+  fresh session, **New session**, workspace switch, page/project mode change,
+  changed private environment, idle timeout, or unusable owner retires it and
+  the next prompt starts fresh or resumes by UUID. A page session is never
+  promoted to project tools. If Cake lacks a compatible `serve` (checked
+  against the required ready identity and `prompt_cancelled` feature), the
+  daemon disables serve process-wide and falls back to one-shot
+  `--output-format stream-json --fail-on-error` with the same flags,
+  environment, and policy. In one-shot mode a live follow-up adds
+  `--resume <uuid>` after the host rechecks the id against the resolved
+  workspace. Page mode always adds `--no-tools --no-skills --no-project-config`
+  so a page attachment cannot gain tool authority. Project mode omits those
+  flags and uses Cake's normal project configuration, trust decision, sandbox,
+  and tools. The host shows the active project and its tool authority before
+  sending; Chrome does not add a per-tool approval step. It strips the retired
+  `CAKE_CHROME_APPROVAL_*` variables from every Cake environment so an old hook
+  entry stays inert. Cake compaction streams as lightweight progress and a
+  short before/after result; summary text and strategy/cost diagnostics stay
+  in Cake's records and the host log.
 
 The daemon starts on the first native connection. `CAKE_CHROME_NO_AUTOSTART=1`
 disables that for debugging. A lock file prevents two daemons; the socket is
@@ -709,8 +722,10 @@ The important invariants:
   or `idle` operation. The panel applies it only when `as_of_seq >= lastSeq`.
   It restores control state only—Stop/Send, turn and request ids, live session
   id, workspace, view mode, and replay banner/session—with **Reconnecting to
-  active turn…** or **Reconnecting to active replay…** status. It never
-  rebuilds or clears the transcript, and a stale snapshot is ignored.
+  active turn…** or **Reconnecting to active replay…** status. An idle snapshot
+  from the conversation's resident serve owner also restores its live session
+  id when the current workspace and mode match. It never rebuilds or clears
+  the transcript, and a stale snapshot is ignored.
 - `turn.accepted` carries the typed question in optional `prompt`, bounded to
   120,000 UTF-8 bytes. A current daemon always sets it for a newly accepted turn;
   old hosts and persisted events may omit it. The panel renders the question from
@@ -842,19 +857,25 @@ the panel; the Settings section does not retry a busy probe automatically. A dia
 project prompts remain available.
 
 The daemon starts one turn at a time and rejects a second prompt with `busy`.
-Stop sends SIGINT to the Cake process group so child tools also stop. After five
-seconds the daemon sends SIGKILL. Cake's own interrupt path should emit a
-`task_complete` with subtype `interrupted`; if it cannot, the host emits
-`turn.completed` with the same subtype or `turn.failed` with a fixed safe error
-while the stderr tail stays in the host log.
+Stop sends an `interrupt` with `keep_queue: false` to the serve owner and, in
+the one-shot fallback, SIGINT to the Cake process group so child tools also
+stop. An owner that does not settle is terminated after the same bounded
+grace. Cake emits `task_complete` with subtype `interrupted`; a prompt the owner
+cancels before it starts becomes `turn.completed` with subtype `cancelled` and
+a fixed safe error, and a hard failure becomes `turn.failed` with a fixed safe
+error while the stderr tail stays in the host log. A normal Stop leaves the
+serve owner alive for the next follow-up.
 
 The host persists normal Cake sessions because it does not pass `--no-session`.
 The completion event carries the session id and a shell-safe `resume_command`
-that changes to the turn's workspace before `cake --resume <uuid>`. A later
-prompt from the same live view carries that id; the daemon rechecks it with
-`cake sessions list --json` for the resolved workspace, then starts Cake with
-`--resume <uuid> -` and the same page/project flags. Omitting the id starts a
-new session. The session picker lists sessions through
+that changes to the turn's workspace before `cake --resume <uuid>`. The owner's
+ready frame supplies the session id; **New session**, workspace/mode changes,
+and the idle timeout retire the owner, and the panel posts `new_session` so the
+host can retire it even before another prompt. A later prompt from the same
+live view carries that id; the daemon rechecks it with
+`cake sessions list --json` for the resolved workspace, then continues the
+resident owner or starts a new serve owner with `--session <uuid>`. Omitting
+the id starts a new session. The session picker lists sessions through
 `cake sessions list --json` and hydrates a chosen one through read-only
 `cake replay`; selecting a history session does not resume it.
 
@@ -950,8 +971,8 @@ to `http`, `https`, and `mailto`; unsafe schemes are rendered as plain text.
   extension ID, native manifests, and the full CLI environment; the Settings
   Environment section covers host, Cake, private env-file, page/project model,
   and credential source.
-- **P2**: `cake serve --stdio` for queue/interrupt and one MCP handshake; prompt
-  image attachments.
+- **P2**: prompt image attachments. Persistent `cake serve --stdio` owners,
+  follow-up reuse, compaction progress, and one MCP handshake are implemented.
 - **P3**: browser tools with their own reviewed action policy. The proposed
   browser action authorization design above is awaiting review; browser actions
   remain disabled.

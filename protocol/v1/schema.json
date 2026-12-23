@@ -88,6 +88,10 @@
           "required": ["kind"],
           "properties": {
             "kind": {"const": "idle"},
+            "conversation_id": {"$ref": "#/$defs/conversation_id"},
+            "workspace": {"type": "string", "minLength": 1, "maxLength": 4096},
+            "mode": {"enum": ["page", "project"]},
+            "session_id": {"type": "string", "minLength": 1, "maxLength": 128},
             "busy": {"type": "boolean"},
             "busy_reason": {"type": "string", "maxLength": 200}
           },
@@ -199,6 +203,17 @@
             "request_id": {"type": "string", "minLength": 1},
             "session_id": {"type": "string", "minLength": 1, "maxLength": 128},
             "workspace": {"type": "string", "maxLength": 4096},
+            "conversation_id": {"$ref": "#/$defs/conversation_id"}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["v", "type", "request_id"],
+          "properties": {
+            "v": {"const": 1},
+            "type": {"const": "new_session"},
+            "request_id": {"type": "string", "minLength": 1},
             "conversation_id": {"$ref": "#/$defs/conversation_id"}
           },
           "additionalProperties": true
@@ -332,6 +347,30 @@
             "total_tokens": {"type": "integer", "minimum": 0},
             "context_window": {"type": "integer", "minimum": 0},
             "remaining_context_tokens": {"type": "integer", "minimum": 0}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["type", "turn_id"],
+          "properties": {
+            "type": {"const": "compaction.started"},
+            "conversation_id": {"$ref": "#/$defs/conversation_id"},
+            "turn_id": {"type": "string", "minLength": 1}
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["type", "turn_id", "status"],
+          "properties": {
+            "type": {"const": "compaction.completed"},
+            "conversation_id": {"$ref": "#/$defs/conversation_id"},
+            "turn_id": {"type": "string", "minLength": 1},
+            "status": {"type": "string", "minLength": 1},
+            "before_tokens": {"type": "integer", "minimum": 0},
+            "after_tokens": {"type": "integer", "minimum": 0},
+            "elapsed_ms": {"type": "integer", "minimum": 0}
           },
           "additionalProperties": true
         },

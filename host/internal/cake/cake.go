@@ -10,9 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -66,32 +68,74 @@ type Result struct {
 }
 
 type cakeRecord struct {
-	Type            string      `json:"type"`
-	SessionID       string      `json:"session_id"`
-	TaskID          string      `json:"task_id"`
-	Model           string      `json:"model"`
-	ModelConfig     string      `json:"model_config"`
-	Role            string      `json:"role"`
-	Content         contentText `json:"content"`
-	ID              *string     `json:"id"`
-	Delta           string      `json:"delta"`
-	CallID          string      `json:"call_id"`
-	Name            string      `json:"name"`
-	Arguments       string      `json:"arguments"`
-	Output          string      `json:"output"`
-	Usage           *usage      `json:"usage"`
-	Turn            uint32      `json:"turn"`
-	ContextWindow   *uint64     `json:"context_window"`
-	RemainingTokens *uint64     `json:"remaining_context_tokens"`
-	Purpose         string      `json:"purpose"`
-	Subtype         string      `json:"subtype"`
-	IsError         bool        `json:"is_error"`
-	Result          string      `json:"result"`
-	Error           string      `json:"error"`
-	DurationMS      uint64      `json:"duration_ms"`
-	TurnCount       uint32      `json:"turn_count"`
-	ToolCallCount   uint32      `json:"tool_call_count"`
-	PermissionDeny  []string    `json:"permission_denials"`
+	Type            string                  `json:"type"`
+	SessionID       string                  `json:"session_id"`
+	TaskID          string                  `json:"task_id"`
+	Model           modelName               `json:"model"`
+	ModelConfig     string                  `json:"model_config"`
+	Role            string                  `json:"role"`
+	Content         contentText             `json:"content"`
+	ID              *string                 `json:"id"`
+	Delta           string                  `json:"delta"`
+	CallID          string                  `json:"call_id"`
+	Name            string                  `json:"name"`
+	Arguments       string                  `json:"arguments"`
+	Output          string                  `json:"output"`
+	Usage           *usage                  `json:"usage"`
+	Turn            uint32                  `json:"turn"`
+	ContextWindow   *uint64                 `json:"context_window"`
+	RemainingTokens *uint64                 `json:"remaining_context_tokens"`
+	Purpose         string                  `json:"purpose"`
+	Subtype         string                  `json:"subtype"`
+	IsError         bool                    `json:"is_error"`
+	Result          string                  `json:"result"`
+	Error           string                  `json:"error"`
+	DurationMS      uint64                  `json:"duration_ms"`
+	TurnCount       uint32                  `json:"turn_count"`
+	ToolCallCount   uint32                  `json:"tool_call_count"`
+	PermissionDeny  []string                `json:"permission_denials"`
+	PromptID        string                  `json:"prompt_id"`
+	CheckpointID    string                  `json:"checkpoint_id"`
+	Trigger         string                  `json:"trigger"`
+	Cause           string                  `json:"cause"`
+	Strategy        string                  `json:"strategy"`
+	Basis           string                  `json:"basis"`
+	Status          string                  `json:"status"`
+	EstimatedBefore *uint64                 `json:"estimated_before_tokens"`
+	EstimatedAfter  *uint64                 `json:"estimated_after_tokens"`
+	EstimatedInput  *compactionEstimate     `json:"estimated_input"`
+	SummaryUsage    *compactionSummaryUsage `json:"summary_usage"`
+	ElapsedMS       *uint64                 `json:"elapsed_ms"`
+	SummaryTimeMS   *uint64                 `json:"summary_time_ms"`
+}
+
+type compactionEstimate struct {
+	BeforeTokens *uint64 `json:"before_tokens"`
+	AfterTokens  *uint64 `json:"after_tokens"`
+}
+
+type compactionSummaryUsage struct {
+	InputTokens             uint64 `json:"input_tokens"`
+	CachedTokens            uint64 `json:"cached_tokens"`
+	OutputTokens            uint64 `json:"output_tokens"`
+	ReasoningTokens         uint64 `json:"reasoning_tokens"`
+	TotalTokens             uint64 `json:"total_tokens"`
+	CachedTokensReported    bool   `json:"cached_tokens_reported"`
+	ReasoningTokensReported bool   `json:"reasoning_tokens_reported"`
+}
+
+// modelName accepts the string used by task_start/session_meta and the
+// object used by compaction checkpoints, retaining only a plain string.
+type modelName string
+
+func (m *modelName) UnmarshalJSON(data []byte) error {
+	var text string
+	if err := json.Unmarshal(data, &text); err == nil {
+		*m = modelName(text)
+		return nil
+	}
+	*m = ""
+	return nil
 }
 
 type usage struct {
@@ -320,6 +364,7 @@ func (t *Turn) stopTimer() {
 func (t *Turn) scan(emit func(protocol.Event)) error {
 	scanner := bufio.NewScanner(t.readStdout)
 	scanner.Buffer(make([]byte, 64<<10), scannerLimit)
+	projector := newProjector(t.opts.TurnID, t.opts.Workspace)
 	for scanner.Scan() {
 		line := bytes.TrimSpace(scanner.Bytes())
 		if len(line) == 0 {
@@ -333,10 +378,13 @@ func (t *Turn) scan(emit func(protocol.Event)) error {
 		if record.Type == "task_complete" {
 			t.sawComplete = true
 		}
-		event, ok := t.event(record)
-		if ok {
+		diagnoseStreamRecord(schemaDefLive, line)
+		for _, event := range projector.events(record) {
 			emit(event)
 		}
+	}
+	for _, event := range projector.settleCompaction() {
+		emit(event)
 	}
 	if err := scanner.Err(); err != nil {
 		return fmt.Errorf("read cake stream: %w", err)
@@ -344,20 +392,228 @@ func (t *Turn) scan(emit func(protocol.Event)) error {
 	return nil
 }
 
-func (t *Turn) event(record cakeRecord) (protocol.Event, bool) {
+type compactionEntry struct {
+	announced       bool
+	trigger         string
+	cause           string
+	strategy        string
+	basis           string
+	before          *uint64
+	after           *uint64
+	inputTokens     uint64
+	cachedTokens    uint64
+	outputTokens    uint64
+	reasoningTokens uint64
+	totalTokens     uint64
+	hasUsage        bool
+}
+
+type projector struct {
+	turnID     string
+	workspace  string
+	order      []string
+	compaction map[string]*compactionEntry
+}
+
+func newProjector(turnID, workspace string) *projector {
+	return &projector{
+		turnID:     turnID,
+		workspace:  workspace,
+		compaction: make(map[string]*compactionEntry),
+	}
+}
+
+func (p *projector) compactionKey(record cakeRecord) string {
+	if record.CheckpointID != "" {
+		return record.CheckpointID
+	}
+	return fmt.Sprintf("open-%d", len(p.order)+1)
+}
+
+func cloneUint(value *uint64) *uint64 {
+	if value == nil {
+		return nil
+	}
+	copy := *value
+	return &copy
+}
+
+func (p *projector) events(record cakeRecord) []protocol.Event {
+	switch record.Type {
+	case "compaction_start":
+		key := p.compactionKey(record)
+		entry := p.compaction[key]
+		if entry == nil {
+			entry = &compactionEntry{}
+			p.compaction[key] = entry
+		}
+		entry.announced = true
+		entry.trigger = record.Trigger
+		entry.cause = record.Cause
+		entry.strategy = record.Strategy
+		if record.EstimatedBefore != nil {
+			entry.before = cloneUint(record.EstimatedBefore)
+		}
+		if record.CompactionInput() != nil {
+			if entry.before == nil {
+				entry.before = cloneUint(record.CompactionInput().BeforeTokens)
+			}
+			entry.after = cloneUint(record.CompactionInput().AfterTokens)
+		}
+		p.order = append(p.order, key)
+		return []protocol.Event{{
+			Type:   "compaction.started",
+			TurnID: p.turnID,
+		}}
+	case "compaction":
+		key := p.compactionKey(record)
+		entry := p.compaction[key]
+		if entry == nil {
+			entry = &compactionEntry{}
+			p.compaction[key] = entry
+		}
+		entry.trigger = record.Trigger
+		entry.cause = record.Cause
+		entry.strategy = record.Strategy
+		if input := record.CompactionInput(); input != nil {
+			if entry.before == nil {
+				entry.before = cloneUint(input.BeforeTokens)
+			}
+			entry.after = cloneUint(input.AfterTokens)
+		}
+		if record.EstimatedBefore != nil {
+			entry.before = cloneUint(record.EstimatedBefore)
+		}
+		if record.EstimatedAfter != nil {
+			entry.after = cloneUint(record.EstimatedAfter)
+		}
+		if usage := record.SummaryUsage; usage != nil {
+			entry.hasUsage = true
+			entry.inputTokens = usage.InputTokens
+			entry.cachedTokens = usage.CachedTokens
+			entry.outputTokens = usage.OutputTokens
+			entry.reasoningTokens = usage.ReasoningTokens
+			entry.totalTokens = usage.TotalTokens
+		}
+		return nil
+	case "compaction_end":
+		key := p.compactionKey(record)
+		entry := p.compaction[key]
+		delete(p.compaction, key)
+		before := cloneUint(record.EstimatedBefore)
+		after := cloneUint(record.EstimatedAfter)
+		if entry != nil {
+			if before == nil {
+				before = cloneUint(entry.before)
+			}
+			if after == nil {
+				after = cloneUint(entry.after)
+			}
+		}
+		status := record.Status
+		if status == "" {
+			status = "failed"
+		}
+		trigger, cause, strategy, basis := record.Trigger, record.Cause, record.Strategy, record.Basis
+		if entry != nil {
+			if trigger == "" {
+				trigger = entry.trigger
+			}
+			if cause == "" {
+				cause = entry.cause
+			}
+			if strategy == "" {
+				strategy = entry.strategy
+			}
+			if basis == "" {
+				basis = entry.basis
+			}
+			logCompaction(record.CheckpointID, trigger, cause, strategy, basis, status, before, after, record.ElapsedMS, entry)
+		} else {
+			logCompaction(record.CheckpointID, trigger, cause, strategy, basis, status, before, after, record.ElapsedMS, &compactionEntry{})
+		}
+		return []protocol.Event{{
+			Type:         "compaction.completed",
+			TurnID:       p.turnID,
+			Status:       status,
+			BeforeTokens: before,
+			AfterTokens:  after,
+			ElapsedMS:    cloneUint(record.ElapsedMS),
+		}}
+	case "task_complete":
+		events := p.settleCompaction()
+		event, ok := p.basicEvent(record)
+		if ok {
+			events = append(events, event)
+		}
+		return events
+	default:
+		event, ok := p.basicEvent(record)
+		if !ok {
+			return nil
+		}
+		return []protocol.Event{event}
+	}
+}
+
+func (p *projector) settleCompaction() []protocol.Event {
+	var events []protocol.Event
+	for _, key := range p.order {
+		entry := p.compaction[key]
+		if entry == nil || !entry.announced {
+			continue
+		}
+		events = append(events, protocol.Event{
+			Type:         "compaction.completed",
+			TurnID:       p.turnID,
+			Status:       "interrupted",
+			BeforeTokens: cloneUint(entry.before),
+		})
+		delete(p.compaction, key)
+	}
+	p.order = nil
+	return events
+}
+
+func (r cakeRecord) CompactionInput() *compactionEstimate {
+	return r.EstimatedInput
+}
+
+func logCompaction(checkpointID, trigger, cause, strategy, basis, status string, before, after, elapsed *uint64, entry *compactionEntry) {
+	log.Printf("compaction %s: status=%s trigger=%s cause=%s strategy=%s basis=%s before=%s after=%s elapsed_ms=%s cached_tokens=%d input_tokens=%d output_tokens=%d reasoning_tokens=%d total_tokens=%d",
+		boundedDiagnostic(checkpointID), status, boundedDiagnostic(trigger), boundedDiagnostic(cause), boundedDiagnostic(strategy), boundedDiagnostic(basis),
+		formatOptionalUint(before), formatOptionalUint(after), formatOptionalUint(elapsed),
+		entry.cachedTokens, entry.inputTokens, entry.outputTokens, entry.reasoningTokens, entry.totalTokens)
+}
+
+func formatOptionalUint(value *uint64) string {
+	if value == nil {
+		return "-"
+	}
+	return strconv.FormatUint(*value, 10)
+}
+
+func boundedDiagnostic(value string) string {
+	if len(value) > 64 {
+		return value[:64]
+	}
+	return value
+}
+
+func (p *projector) basicEvent(record cakeRecord) (protocol.Event, bool) {
 	switch record.Type {
 	case "task_start":
 		return protocol.Event{
 			Type:        "turn.started",
-			TurnID:      t.opts.TurnID,
+			TurnID:      p.turnID,
 			SessionID:   record.SessionID,
-			Model:       record.Model,
+			Model:       string(record.Model),
 			ModelConfig: record.ModelConfig,
 		}, true
 	case "message_delta":
 		return protocol.Event{
 			Type:   "assistant.delta",
-			TurnID: t.opts.TurnID,
+			TurnID: p.turnID,
 			ItemID: record.ID,
 			Text:   record.Delta,
 		}, true
@@ -367,20 +623,20 @@ func (t *Turn) event(record cakeRecord) (protocol.Event, bool) {
 		}
 		return protocol.Event{
 			Type:   "assistant.message",
-			TurnID: t.opts.TurnID,
+			TurnID: p.turnID,
 			ItemID: record.ID,
 			Text:   string(record.Content),
 		}, true
 	case "message_aborted":
 		return protocol.Event{
 			Type:   "assistant.aborted",
-			TurnID: t.opts.TurnID,
+			TurnID: p.turnID,
 			ItemID: record.ID,
 		}, true
 	case "function_call":
 		return protocol.Event{
 			Type:      "tool.call",
-			TurnID:    t.opts.TurnID,
+			TurnID:    p.turnID,
 			CallID:    record.CallID,
 			Name:      record.Name,
 			Arguments: record.Arguments,
@@ -388,7 +644,7 @@ func (t *Turn) event(record cakeRecord) (protocol.Event, bool) {
 	case "function_call_output":
 		return protocol.Event{
 			Type:   "tool.output",
-			TurnID: t.opts.TurnID,
+			TurnID: p.turnID,
 			CallID: record.CallID,
 			Output: truncate(record.Output, protocol.MaxToolOutput),
 		}, true
@@ -401,7 +657,7 @@ func (t *Turn) event(record cakeRecord) (protocol.Event, bool) {
 		total := record.Usage.TotalTokens
 		return protocol.Event{
 			Type:                   "usage",
-			TurnID:                 t.opts.TurnID,
+			TurnID:                 p.turnID,
 			InputTokens:            &input,
 			OutputTokens:           &output,
 			TotalTokens:            &total,
@@ -415,13 +671,13 @@ func (t *Turn) event(record cakeRecord) (protocol.Event, bool) {
 		}
 		return protocol.Event{
 			Type:              "turn.completed",
-			TurnID:            t.opts.TurnID,
+			TurnID:            p.turnID,
 			SessionID:         record.SessionID,
 			Subtype:           record.Subtype,
 			IsError:           isError,
 			Result:            record.Result,
 			Error:             record.Error,
-			ResumeCommand:     ResumeCommand(t.opts.Workspace, record.SessionID),
+			ResumeCommand:     ResumeCommand(p.workspace, record.SessionID),
 			DurationMS:        record.DurationMS,
 			TurnCount:         record.TurnCount,
 			ToolCallCount:     record.ToolCallCount,

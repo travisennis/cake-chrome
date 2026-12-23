@@ -33,14 +33,17 @@ const (
 	maxHistory         = 2_000
 	maxHistoryBytes    = 8 << 20
 	sessionListTimeout = 15 * time.Second
+	defaultOwnerIdle   = 10 * time.Minute
+	serveStartTimeout  = 60 * time.Second
 )
 
 type Options struct {
-	Root        string
-	Socket      string
-	CakeBin     string
-	Version     string
-	PageWorkdir string
+	Root             string
+	Socket           string
+	CakeBin          string
+	Version          string
+	PageWorkdir      string
+	OwnerIdleTimeout time.Duration
 }
 
 type Daemon struct {
@@ -56,6 +59,8 @@ type Daemon struct {
 	replayWorkspace      string
 	replayMode           string
 	replayResumeCommand  string
+	owners               map[string]*conversationOwner
+	serveDisabled        bool
 	wg                   sync.WaitGroup
 }
 
@@ -70,7 +75,10 @@ type activeTurn struct {
 	sessionID      string
 	mu             sync.Mutex
 	turn           *cake.Turn
+	owner          *cake.ServeOwner
+	promptSent     bool
 	stopRequested  bool
+	interruptOnce  sync.Once
 }
 
 func (a *activeTurn) setTurn(turn *cake.Turn) {
@@ -87,10 +95,23 @@ func (a *activeTurn) stop() {
 	a.mu.Lock()
 	a.stopRequested = true
 	turn := a.turn
+	owner := a.owner
+	promptSent := a.promptSent
 	a.mu.Unlock()
 	if turn != nil {
 		turn.Stop()
 	}
+	if owner != nil && promptSent {
+		a.requestOwnerInterrupt(owner)
+	}
+}
+
+func (a *activeTurn) requestOwnerInterrupt(owner *cake.ServeOwner) {
+	a.interruptOnce.Do(func() {
+		if err := owner.Interrupt(); err != nil {
+			log.Printf("turn %s: interrupt cake serve: %v", a.id, err)
+		}
+	})
 }
 
 func Run(ctx context.Context, opts Options) error {
@@ -161,7 +182,7 @@ func Run(ctx context.Context, opts Options) error {
 
 	ctx, stopSignals := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
-	d := &Daemon{opts: opts, ctx: ctx, hub: newHub(opts.Version, store, persistedHistory, latestSeq)}
+	d := &Daemon{opts: opts, ctx: ctx, hub: newHub(opts.Version, store, persistedHistory, latestSeq), owners: make(map[string]*conversationOwner)}
 	d.hub.recoverInterruptedTurn()
 	log.Printf("host listening on %s as pid %d", socket, os.Getpid())
 	d.wg.Add(1)
@@ -211,6 +232,7 @@ func (d *Daemon) shutdown() {
 	case <-time.After(3 * time.Second):
 		log.Printf("shutdown timed out waiting for clients")
 	}
+	d.closeOwners()
 }
 
 func (d *Daemon) handle(conn net.Conn) {
@@ -274,6 +296,8 @@ func (d *Daemon) handle(conn net.Conn) {
 			d.sessions(client, message)
 		case "diagnostics":
 			d.diagnostics(client, message)
+		case "new_session":
+			d.newSession(client, message)
 		case "replay":
 			d.replay(client, message)
 		case "prompt":
@@ -340,6 +364,8 @@ func (d *Daemon) prompt(client *client, message protocol.ClientMessage) {
 	}
 	active.environment = environment
 
+	owner := d.prepareServeOwner(client.conversationID, workspace, mode, message.SessionID, environment)
+
 	d.activeMu.Lock()
 	active.accepted = true
 	d.hub.broadcast(protocol.Event{
@@ -354,6 +380,13 @@ func (d *Daemon) prompt(client *client, message protocol.ClientMessage) {
 	d.hub.notifyOtherConversations(active.conversationID, true)
 	d.activeMu.Unlock()
 	d.wg.Add(1)
+	if owner != nil {
+		go func() {
+			defer d.wg.Done()
+			d.runServeTurn(active, owner, message, workspace)
+		}()
+		return
+	}
 	go func() {
 		defer d.wg.Done()
 		d.runTurn(active, message, workspace)
@@ -698,6 +731,15 @@ func (d *Daemon) operationSnapshotLocked(conversationID string) protocol.Operati
 			}
 		}
 		return otherConversationBusySnapshot()
+	}
+	if owner := d.owners[conversationID]; owner != nil {
+		return protocol.OperationSnapshot{
+			Kind:           protocol.OperationIdle,
+			ConversationID: owner.conversationID,
+			Workspace:      owner.workspace,
+			Mode:           owner.mode,
+			SessionID:      owner.sessionID,
+		}
 	}
 	return protocol.OperationSnapshot{Kind: protocol.OperationIdle}
 }

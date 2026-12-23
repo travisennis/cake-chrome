@@ -11,6 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import {dirname} from "node:path";
+import {createInterface} from "node:readline";
 
 const recordPath = process.env.FAKE_CAKE_RECORD || "";
 const configPath = process.env.FAKE_CAKE_CONFIG || "";
@@ -29,6 +30,9 @@ function detectMode(args) {
   }
   if (args[0] === "debug") {
     return "debug";
+  }
+  if (args[0] === "serve") {
+    return "serve";
   }
   if (args.includes("replay")) {
     return "replay";
@@ -136,6 +140,31 @@ function allSessions(config, state, workspace) {
   return [...generatedSessions(state, workspace), ...fixtureSessions(config, workspace)];
 }
 
+function addFreshSession(state, workspace, firstPrompt) {
+  state.counter += 1;
+  const sessionID = `aaaaaaaa-aaaa-4aaa-8aaa-${String(state.counter).padStart(12, "0")}`;
+  const workspaceSessions = [...generatedSessions(state, workspace)];
+  workspaceSessions.unshift({
+    session_id: sessionID,
+    timestamp: new Date().toISOString(),
+    first_prompt: String(firstPrompt || "").slice(0, 500),
+  });
+  state.sessions[workspace] = workspaceSessions.slice(0, 100);
+  return sessionID;
+}
+
+function updateFirstPrompt(workspace, sessionID, prompt) {
+  const state = readState();
+  const sessions = generatedSessions(state, workspace);
+  const index = sessions.findIndex((session) => session.session_id === sessionID);
+  if (index < 0) {
+    return;
+  }
+  sessions[index] = {...sessions[index], first_prompt: String(prompt || "").slice(0, 500)};
+  state.sessions[workspace] = sessions;
+  writeState(state);
+}
+
 function outputSessions() {
   const config = readConfig();
   const state = readState();
@@ -203,29 +232,40 @@ function outputDebugConfig() {
   });
 }
 
-async function runTurn() {
-  const config = readConfig();
-  const request = userRequest(stdin);
+function pauseHelper(interrupted) {
+  const waiters = [];
+  const wake = () => {
+    while (waiters.length) {
+      waiters.shift()();
+    }
+  };
+  const stop = () => {
+    interrupted.value = true;
+    wake();
+  };
+  return {waiters, wake, stop};
+}
+
+async function executeTurn({
+  stdinText,
+  turnArgv,
+  sessionID,
+  resumed,
+  taskID,
+  promptID = "",
+  interruptRef = null,
+}) {
+  const request = userRequest(stdinText);
   const clean = cleanRequest(request);
-  const resumeIndex = argv.indexOf("--resume");
-  const resumed = resumeIndex >= 0 ? argv[resumeIndex + 1] || "" : "";
-  const state = readState();
-  let sessionID = resumed;
-  if (!sessionID) {
-    state.counter += 1;
-    sessionID = `aaaaaaaa-aaaa-4aaa-8aaa-${String(state.counter).padStart(12, "0")}`;
-    const workspaceSessions = [...generatedSessions(state, cwd)];
-    workspaceSessions.unshift({
-      session_id: sessionID,
-      timestamp: new Date().toISOString(),
-      first_prompt: clean.slice(0, 500),
-    });
-    state.sessions[cwd] = workspaceSessions.slice(0, 100);
-    writeState(state);
-  }
-  const invocation = recordInvocation({sessionID, resumed: Boolean(resumed), request: clean});
-  const projectMode = !argv.includes("--no-tools");
-  const taskID = `task-${state.counter}-${process.pid}`;
+  recordInvocation({
+    mode: "turn",
+    argv: turnArgv,
+    stdin: stdinText,
+    sessionID,
+    resumed,
+    request: clean,
+  });
+  const projectMode = !turnArgv.includes("--no-tools");
   const missing = directive(request, "missing-credential");
   const failed = directive(request, "failed");
   const slow = directive(request, "slow");
@@ -235,7 +275,7 @@ async function runTurn() {
     process.stderr.write(
       "Error: Environment variable 'MISSING_PROVIDER_KEY_27' is not set. Please set it to your API key: RAW_STDERR_SECRET_27\n",
     );
-    process.exit(3);
+    return {missing: true, clean, outcome: "error"};
   }
 
   let answer = `Fake Cake completed: ${clean || "done"}`;
@@ -245,13 +285,17 @@ async function runTurn() {
     answer = `Project answer 27: ${clean || "done"}\n\n\`\`\`sh\nprintf 'PROJECT_TOOL_OUTPUT_27'\n\`\`\``;
   }
 
-  writeRecord({
+  const taskStart = {
     type: "task_start",
     session_id: sessionID,
     task_id: taskID,
     model: "integration-fake-model",
     model_config: "fake-cake/integration",
-  });
+  };
+  if (promptID) {
+    taskStart.prompt_id = promptID;
+  }
+  writeRecord(taskStart);
 
   if (failed) {
     writeRecord({
@@ -265,11 +309,11 @@ async function runTurn() {
       turn_count: 1,
       result: "",
     });
-    return;
+    return {missing: false, clean, outcome: "error"};
   }
 
   if (projectMode) {
-    const callID = `call-${state.counter}-${process.pid}`;
+    const callID = `call-${taskID}`;
     writeRecord({
       type: "function_call",
       id: callID,
@@ -285,19 +329,15 @@ async function runTurn() {
   }
 
   if (slow) {
-    let interrupted = false;
-    const waiters = [];
-    const wake = () => {
-      while (waiters.length) {
-        waiters.shift()();
-      }
-    };
-    process.on("SIGINT", () => {
-      interrupted = true;
-      wake();
-    });
+    const interrupted = {value: false};
+    const {waiters, wake, stop} = pauseHelper(interrupted);
+    const removeProcessSignal = () => process.off("SIGINT", stop);
+    process.on("SIGINT", stop);
+    if (interruptRef) {
+      interruptRef.stop = stop;
+    }
     const pause = (ms) => {
-      if (interrupted || ms <= 0) {
+      if (interrupted.value || ms <= 0) {
         return Promise.resolve();
       }
       return new Promise((resolve) => {
@@ -320,16 +360,21 @@ async function runTurn() {
     const interval = Math.max(50, Math.floor(total / chunks));
     const parts = [];
     const itemID = `msg-${taskID}`;
-    for (let index = 0; index < chunks && !interrupted; index += 1) {
+    for (let index = 0; index < chunks && !interrupted.value; index += 1) {
       await pause(interval);
-      if (interrupted) {
+      if (interrupted.value) {
         break;
       }
       const chunk = `Slow chunk ${index + 1}/${chunks} 日本語. `;
       parts.push(chunk);
       writeRecord({type: "message_delta", id: itemID, delta: chunk});
     }
-    if (interrupted) {
+    removeProcessSignal();
+    if (interruptRef && interruptRef.stop === stop) {
+      interruptRef.stop = null;
+    }
+    void wake;
+    if (interrupted.value) {
       writeRecord({
         type: "task_complete",
         task_id: taskID,
@@ -341,7 +386,7 @@ async function runTurn() {
         turn_count: 1,
         result: "",
       });
-      return;
+      return {missing: false, clean, outcome: "interrupted"};
     }
     parts.push("SLOW_DONE_27");
     answer = parts.join("");
@@ -373,7 +418,161 @@ async function runTurn() {
     tool_call_count: projectMode ? 1 : 0,
     result: answer,
   });
-  void invocation;
+  return {missing: false, clean, outcome: "success"};
+}
+
+async function runTurn() {
+  const request = userRequest(stdin);
+  const clean = cleanRequest(request);
+  const resumeIndex = argv.indexOf("--resume");
+  const resumed = resumeIndex >= 0 ? argv[resumeIndex + 1] || "" : "";
+  const state = readState();
+  let sessionID = resumed;
+  if (!sessionID) {
+    sessionID = addFreshSession(state, cwd, clean);
+    writeState(state);
+  }
+  const outcome = await executeTurn({
+    stdinText: stdin,
+    turnArgv: argv,
+    sessionID,
+    resumed: Boolean(resumed),
+    taskID: `task-${state.counter}-${process.pid}`,
+  });
+  if (outcome.missing) {
+    process.exitCode = 3;
+  }
+}
+
+async function runServe() {
+  const pageMode = argv.includes("--no-tools");
+  const sessionIndex = argv.indexOf("--session");
+  const sessionArg = sessionIndex >= 0 ? argv[sessionIndex + 1] || "new" : "new";
+  const resumedArg = sessionArg !== "new";
+  let sessionID = sessionArg;
+  if (!resumedArg) {
+    const state = readState();
+    sessionID = addFreshSession(state, cwd, "");
+    writeState(state);
+  }
+  writeRecord({
+    type: "ready",
+    protocol: "cake-serve",
+    version: 1,
+    session_id: sessionID,
+    resumed: resumedArg,
+    cwd,
+    features: ["prompt_queue", "keep_queue", "prompt_cancelled", "mcp_reconnect"],
+  });
+
+  let promptCount = 0;
+  let shutdown = false;
+  let closed = false;
+  let waiting = null;
+  let activeInterrupt = null;
+  const queue = [];
+  const resolveWaiting = (value) => {
+    if (!waiting) {
+      return;
+    }
+    const resolve = waiting;
+    waiting = null;
+    resolve(value);
+  };
+  const nextFrame = () => {
+    if (queue.length) {
+      return Promise.resolve(queue.shift());
+    }
+    if (closed) {
+      return Promise.resolve(null);
+    }
+    return new Promise((resolve) => {
+      waiting = resolve;
+    });
+  };
+  const rl = createInterface({input: process.stdin, crlfDelay: Infinity});
+  rl.on("line", (line) => {
+    const trim = line.trim();
+    if (!trim) {
+      return;
+    }
+    let frame;
+    try {
+      frame = JSON.parse(trim);
+    } catch {
+      return;
+    }
+    if (frame?.type === "interrupt") {
+      activeInterrupt?.();
+      return;
+    }
+    if (frame?.type === "shutdown") {
+      shutdown = true;
+      if (activeInterrupt) {
+        activeInterrupt();
+        return;
+      }
+      closed = true;
+      resolveWaiting(null);
+      rl.close();
+      return;
+    }
+    if (waiting) {
+      const resolve = waiting;
+      waiting = null;
+      resolve(frame);
+    } else {
+      queue.push(frame);
+    }
+  });
+  rl.on("close", () => {
+    closed = true;
+    resolveWaiting(null);
+  });
+
+  while (!shutdown) {
+    const frame = await nextFrame();
+    if (!frame) {
+      break;
+    }
+    if (frame.type !== "prompt") {
+      continue;
+    }
+    writeRecord({type: "prompt_accepted", id: frame.id});
+    promptCount += 1;
+    const effectiveResumed = resumedArg || promptCount > 1;
+    const turnArgv = ["--output-format", "stream-json", "--fail-on-error"];
+    if (pageMode) {
+      turnArgv.push("--no-tools", "--no-skills", "--no-project-config");
+    }
+    if (effectiveResumed) {
+      turnArgv.push("--resume", sessionID);
+    }
+    turnArgv.push("-");
+    const interruptRef = {};
+    activeInterrupt = () => interruptRef.stop?.();
+    const taskID = `task-${process.pid}-${promptCount}`;
+    const outcome = await executeTurn({
+      stdinText: String(frame.content || ""),
+      turnArgv,
+      sessionID,
+      resumed: effectiveResumed,
+      taskID,
+      promptID: String(frame.id || ""),
+      interruptRef,
+    });
+    activeInterrupt = null;
+    if (outcome.missing) {
+      process.exitCode = 3;
+      rl.close();
+      return;
+    }
+    if (promptCount === 1 && outcome.clean) {
+      updateFirstPrompt(cwd, sessionID, outcome.clean);
+    }
+    writeRecord({type: "idle", last_task_id: taskID, outcome: outcome.outcome || "success"});
+  }
+  rl.close();
 }
 
 switch (mode) {
@@ -388,6 +587,9 @@ switch (mode) {
     break;
   case "replay":
     outputReplay();
+    break;
+  case "serve":
+    await runServe();
     break;
   default:
     await runTurn();

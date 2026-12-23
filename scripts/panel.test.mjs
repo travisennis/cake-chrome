@@ -2191,3 +2191,245 @@ test("post-acceptance turn failures remain normal sent turns", async () => {
   assert.equal(h.elements.get("stop").hidden, true);
   assert.equal(h.elements.get("turn-timer").hidden, true);
 });
+
+test("compaction events render progress, short results, and interrupted rows", async () => {
+  const h = panelHarness("066-compaction");
+  await connectPanel(h);
+  const sent = await sendQuestion(h, "Compaction question");
+  assert.ok(sent);
+  const emit = async (seq, event) => {
+    h.port.emit({v: 1, type: "event", seq, event});
+    await flush();
+  };
+  await emit(1, {
+    type: "turn.accepted",
+    turn_id: "turn-compact",
+    request_id: sent.request_id,
+    workspace: "",
+    mode: "page",
+    prompt: "Compaction question",
+  });
+  await emit(2, {type: "compaction.started", turn_id: "turn-compact"});
+  let entries = transcriptEntries(h.elements);
+  assert.equal(entries.at(-1).kind, "compaction-progress");
+  assert.equal(entries.at(-1).text, "Compacting context…");
+
+  await emit(3, {
+    type: "compaction.completed",
+    turn_id: "turn-compact",
+    status: "committed",
+    before_tokens: 120000,
+    after_tokens: 24000,
+    elapsed_ms: 1600,
+  });
+  entries = transcriptEntries(h.elements);
+  assert.equal(entries.at(-1).kind, "compaction-result");
+  assert.match(entries.at(-1).text, /Context compacted: .*120,000 → 24,000 tokens \(1\.6s\)\./);
+
+  await emit(4, {type: "compaction.started", turn_id: "turn-compact"});
+  await emit(5, {
+    type: "compaction.completed",
+    turn_id: "turn-compact",
+    status: "no_op",
+    before_tokens: 90000,
+    elapsed_ms: 12,
+  });
+  entries = transcriptEntries(h.elements);
+  assert.equal(entries.at(-1).kind, "compaction-result");
+  assert.equal(entries.at(-1).text, "Context compaction skipped: no change needed (12ms).");
+
+  await emit(6, {type: "compaction.started", turn_id: "turn-compact"});
+  await emit(7, {
+    type: "compaction.completed",
+    turn_id: "turn-compact",
+    status: "no_fit",
+    elapsed_ms: 70,
+  });
+  entries = transcriptEntries(h.elements);
+  assert.equal(entries.at(-1).text, "Context compaction skipped: no room to compact (70ms).");
+
+  await emit(8, {
+    type: "turn.completed",
+    turn_id: "turn-compact",
+    subtype: "success",
+    is_error: false,
+    session_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  });
+  entries = transcriptEntries(h.elements);
+  assert.equal(entries.filter((entry) => entry.kind === "compaction-result").length, 3);
+  assert.equal(entries.some((entry) => entry.kind === "compaction-progress"), false);
+
+  const next = await sendQuestion(h, "Second compaction");
+  assert.ok(next);
+  await emit(9, {
+    type: "turn.accepted",
+    turn_id: "turn-compact-2",
+    request_id: next.request_id,
+    workspace: "",
+    mode: "page",
+    prompt: "Second compaction",
+  });
+  await emit(10, {type: "compaction.started", turn_id: "turn-compact-2"});
+  await emit(11, {type: "turn.failed", turn_id: "turn-compact-2", error: "Cake failed."});
+  entries = transcriptEntries(h.elements);
+  assert.equal(entries.some((entry) => entry.kind === "compaction-progress"), false);
+  assert.ok(entries.some((entry) => entry.text === "Context compaction interrupted."));
+});
+
+test("cancelled completion is shown as stopped without a failure banner", async () => {
+  const h = panelHarness("066-cancelled");
+  await connectPanel(h);
+  const sent = await sendQuestion(h, "Cancelled question");
+  assert.ok(sent);
+  h.port.emit({
+    v: 1,
+    type: "event",
+    seq: 1,
+    event: {
+      type: "turn.accepted",
+      turn_id: "turn-cancel",
+      request_id: sent.request_id,
+      workspace: "",
+      mode: "page",
+      prompt: "Cancelled question",
+    },
+  });
+  await flush();
+  h.port.emit({
+    v: 1,
+    type: "event",
+    seq: 2,
+    event: {
+      type: "turn.completed",
+      turn_id: "turn-cancel",
+      subtype: "cancelled",
+      is_error: true,
+      error: "Cake cancelled this prompt before it started.",
+    },
+  });
+  await flush();
+  assert.equal(h.elements.get("error").hidden, true);
+  const entries = transcriptEntries(h.elements);
+  assert.equal(entries.some((entry) => /Failed/.test(entry.text)), false);
+  assert.ok(entries.some((entry) => entry.text === "Stopped."));
+  assert.ok(entries.some((entry) => entry.text === "Cake cancelled this prompt before it started."));
+});
+
+test("new session and workspace changes post new_session and ignore old-host errors", async () => {
+  const h = panelHarness("066-new-session");
+  await connectPanel(h);
+  const hello = h.port.sent.find((message) => message.type === "hello");
+  assert.ok(hello?.conversation_id);
+  const newSessionMessages = () => h.port.sent.filter((message) => message.type === "new_session");
+
+  h.elements.get("new-session").click();
+  await flush();
+  let posted = newSessionMessages();
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].conversation_id, hello.conversation_id);
+  assert.match(posted[0].request_id, /^[0-9a-f-]{36}$/);
+
+  h.port.emit({
+    v: 1,
+    type: "error",
+    request_id: posted[0].request_id,
+    code: "invalid_message",
+    message: "The host rejected the request as invalid.",
+  });
+  await flush();
+  assert.equal(h.elements.get("error").hidden, true);
+
+  h.port.emit({
+    v: 1,
+    type: "workspaces",
+    workspaces: [{path: "/tmp/project", name: "Project"}],
+  });
+  await flush();
+  h.elements.get("workspace").value = "/tmp/project";
+  h.elements.get("workspace").emit("change");
+  await flush();
+  posted = newSessionMessages();
+  assert.equal(posted.length, 2);
+  assert.equal(posted[1].conversation_id, hello.conversation_id);
+
+  h.elements.get("workspace").value = "";
+  h.elements.get("workspace").emit("change");
+  await flush();
+  posted = newSessionMessages();
+  assert.equal(posted.length, 3);
+  assert.equal(posted[2].conversation_id, hello.conversation_id);
+});
+
+test("idle owner state restores the live session for the matching mode", async () => {
+  const h = panelHarness("066-idle-owner");
+  await connectPanel(h);
+  const hello = h.port.sent.find((message) => message.type === "hello");
+  const conversationId = hello?.conversation_id;
+  assert.ok(conversationId);
+
+  h.port.emit({
+    v: 1,
+    type: "state",
+    as_of_seq: 0,
+    operation: {
+      kind: "idle",
+      conversation_id: conversationId,
+      workspace: "/tmp/page-workspace",
+      mode: "page",
+      session_id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    },
+  });
+  await flush();
+  let sent = await sendQuestion(h, "Follow the owner");
+  assert.equal(sent.session_id, "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb");
+  h.port.emit({
+    v: 1,
+    type: "event",
+    seq: 1,
+    event: {
+      type: "turn.accepted",
+      turn_id: "turn-idle",
+      request_id: sent.request_id,
+      workspace: "",
+      mode: "page",
+      prompt: "Follow the owner",
+    },
+  });
+  await flush();
+  h.port.emit({
+    v: 1,
+    type: "event",
+    seq: 2,
+    event: {
+      type: "turn.completed",
+      turn_id: "turn-idle",
+      subtype: "success",
+      is_error: false,
+      session_id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    },
+  });
+  await flush();
+
+  h.port.emit({
+    v: 1,
+    type: "state",
+    as_of_seq: 2,
+    operation: {kind: "idle", conversation_id: conversationId},
+  });
+  await flush();
+  h.port.emit({
+    v: 1,
+    type: "state",
+    as_of_seq: 2,
+    operation: {
+      kind: "idle",
+      conversation_id: conversationId,
+      workspace: "/tmp/project",
+      mode: "project",
+      session_id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+    },
+  });
+  await flush();
+  sent = await sendQuestion(h, "Still the page owner");
+  assert.equal(sent.session_id, "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb");
+});

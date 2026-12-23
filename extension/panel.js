@@ -233,6 +233,8 @@ let replayRequest = null;
 let replaySession = "";
 let replayResumeCommand = "";
 let liveSession = "";
+const newSessionRequests = new Set();
+let compactingRows = [];
 let attachedPage = null;
 let attachedPages = [];
 let attachmentPersist = Promise.resolve();
@@ -1012,6 +1014,25 @@ function requestWorkspaces() {
   post({v: PROTOCOL_VERSION, type: "workspaces", request_id: crypto.randomUUID()});
 }
 
+function requestNewSession() {
+  if (!hadHello || !conversationId) {
+    return;
+  }
+  const requestID = crypto.randomUUID();
+  newSessionRequests.add(requestID);
+  if (newSessionRequests.size > 64) {
+    newSessionRequests.delete(newSessionRequests.values().next().value);
+  }
+  if (!post({
+    v: PROTOCOL_VERSION,
+    type: "new_session",
+    request_id: requestID,
+    conversation_id: conversationId,
+  })) {
+    newSessionRequests.delete(requestID);
+  }
+}
+
 function setWorkspaces(value) {
   if (!Array.isArray(value)) {
     return;
@@ -1048,6 +1069,7 @@ function renderWorkspaces() {
   saveWorkspaceSelection();
   renderWorkspaceMode();
   if (previous !== selectedWorkspace) {
+    requestNewSession();
     resetSessions();
     beginNewView({
       focus: false,
@@ -1554,6 +1576,9 @@ function handleNativeMessage(message) {
     case "error":
       const requestID = String(message.request_id || "");
       const code = String(message.code || "");
+      if (requestID && newSessionRequests.delete(requestID) && code === "invalid_message") {
+        break;
+      }
       const remote = code === "busy" && remoteBusy;
       const text = remote
         ? REMOTE_BUSY_REASON
@@ -1701,6 +1726,7 @@ function applyState(message) {
       setBusy(false);
       setReplaying(false);
       setRemoteBusy(Boolean(operation.busy));
+      restoreIdleOwner(operation);
       setStatus("Connected", "connected");
       break;
     default:
@@ -1774,6 +1800,12 @@ function applyEvent(event) {
       break;
     case "usage":
       showUsage(event);
+      break;
+    case "compaction.started":
+      beginCompaction();
+      break;
+    case "compaction.completed":
+      completeCompaction(event);
       break;
     case "session.replay.started":
       setRemoteBusy(false, {announceChange: false});
@@ -1993,17 +2025,111 @@ function failSessionReplay(event) {
   ui.prompt.focus();
 }
 
+function restoreIdleOwner(operation) {
+  const sessionID = typeof operation.session_id === "string" ? operation.session_id : "";
+  if (!sessionID) {
+    return;
+  }
+  const workspace = String(operation.workspace || "");
+  const mode = String(operation.mode || "");
+  if (mode === "project") {
+    if (!selectedWorkspace || workspace !== selectedWorkspace) {
+      return;
+    }
+  } else if (mode !== "page" || selectedWorkspace) {
+    return;
+  }
+  liveSession = sessionID;
+}
+
+function beginCompaction() {
+  removeEmpty();
+  const node = document.createElement("div");
+  node.className = "compaction-progress";
+  node.textContent = "Compacting context…";
+  ui.transcript.append(node);
+  compactingRows.push(node);
+  scrollToBottom();
+}
+
+function settleCompactionRows(text) {
+  while (compactingRows.length) {
+    const node = compactingRows.pop();
+    node.className = "compaction-result";
+    node.textContent = text;
+  }
+}
+
+function compactionText(event) {
+  const status = String(event.status || "");
+  const elapsed = Number.isFinite(event.elapsed_ms) ? formatCompactionElapsed(event.elapsed_ms) : "";
+  const duration = elapsed ? ` (${elapsed})` : "";
+  if (status === "no_op") {
+    return `Context compaction skipped: no change needed${duration}.`;
+  }
+  if (status === "no_fit") {
+    return `Context compaction skipped: no room to compact${duration}.`;
+  }
+  if (status === "failed") {
+    return `Context compaction failed${duration}.`;
+  }
+  if (status === "interrupted") {
+    return "Context compaction interrupted.";
+  }
+  if (status === "committed") {
+    const before = Number.isFinite(event.before_tokens) ? event.before_tokens : null;
+    const after = Number.isFinite(event.after_tokens) ? event.after_tokens : null;
+    let tokens = "";
+    if (before !== null && after !== null) {
+      tokens = `${formatNumber(before)} → ${formatNumber(after)} tokens`;
+    } else if (after !== null) {
+      tokens = `${formatNumber(after)} tokens`;
+    } else if (before !== null) {
+      tokens = `${formatNumber(before)} tokens`;
+    }
+    return `Context compacted${tokens ? `: ${tokens}` : ""}${duration}.`;
+  }
+  return `Context compaction ended${duration}.`;
+}
+
+function formatCompactionElapsed(ms) {
+  const value = Math.max(0, Number(ms));
+  if (value < 1000) {
+    return `${Math.round(value)}ms`;
+  }
+  const seconds = value / 1000;
+  if (seconds < 60) {
+    return `${seconds.toFixed(1)}s`;
+  }
+  const minutes = Math.floor(seconds / 60);
+  const remainder = Math.floor(seconds % 60);
+  return `${minutes}m ${remainder}s`;
+}
+
+function completeCompaction(event) {
+  const node = compactingRows.pop() || document.createElement("div");
+  node.className = event.status === "failed" ? "compaction-result failed" : "compaction-result";
+  node.textContent = compactionText(event);
+  if (!node.parentNode) {
+    removeEmpty();
+    ui.transcript.append(node);
+  }
+  scrollToBottom();
+}
+
 function completeTurn(event) {
+  settleCompactionRows("Context compaction interrupted.");
   setBusy(false);
   setStatus("Connected", "connected");
-  const interrupted = event.subtype === "interrupted" || event.error === "stopped by user";
+  const cancelled = event.subtype === "cancelled";
+  const interrupted = event.subtype === "interrupted" || event.error === "stopped by user" || cancelled;
   const elapsed = Number.isFinite(event.duration_ms)
     ? ` in ${(event.duration_ms / 1000).toFixed(1)}s`
     : "";
   let footerLabel = "Done";
   if (interrupted) {
     footerLabel = "Stopped";
-    addSystem("Stopped.");
+    addSystem(cancelled ? (event.error || "Cancelled.") : "Stopped.");
   } else if (event.is_error) {
     footerLabel = "Failed";
     showError(event.error || `Cake finished with ${event.subtype || "an error"}.`);
@@ -2032,6 +2158,7 @@ function completeTurn(event) {
 }
 
 function failTurn(event) {
+  settleCompactionRows("Context compaction interrupted.");
   setBusy(false);
   setStatus("Connected", "connected");
   const message = event.error || "Cake failed.";
@@ -2200,6 +2327,7 @@ function removeEmpty() {
 }
 
 function clearTranscript(text = "", {keepSubmissions = false} = {}) {
+  compactingRows = [];
   markdownPending.clear();
   if (!keepSubmissions) {
     for (const entry of submissions.values()) {
@@ -3835,6 +3963,7 @@ ui.workspace.addEventListener("change", () => {
   selectedWorkspace = ui.workspace.value;
   saveWorkspaceSelection();
   renderWorkspaceMode();
+  requestNewSession();
   beginNewView({
     transition: workspaceSwitchView({lastSeq, workspace: selectedWorkspace}),
   });
@@ -3966,8 +4095,14 @@ ui.historyDialog.addEventListener("close", () => {
     }
   });
 });
-ui.newSession.addEventListener("click", () => beginNewView());
-ui.historyNew.addEventListener("click", () => beginNewView());
+ui.newSession.addEventListener("click", () => {
+  requestNewSession();
+  beginNewView();
+});
+ui.historyNew.addEventListener("click", () => {
+  requestNewSession();
+  beginNewView();
+});
 ui.historyCopy.addEventListener("click", () => copyText(replayResumeCommand, ui.historyCopy));
 ui.send.addEventListener("click", sendPrompt);
 ui.stop.addEventListener("click", stopTurn);

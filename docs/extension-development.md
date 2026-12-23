@@ -62,11 +62,17 @@ reads a provider key. Instead of the real `cake`, it invokes
 invocation (argv, cwd, stdin, and environment) in `cake-records.jsonl` and emits
 fixture stream-json records.
 
-The fake Cake understands prompt markers used by the fixtures: `[unicode]` for
-a Unicode/Markdown answer, `[slow]` or `[slow:N]` for a streaming turn that can
-be stopped with SIGINT, `[missing-credential]` for a start failure with raw
-stderr, `[failed]` for an error completion, and `[tool]` for a project-mode tool
-call (project turns also emit a tool call without the marker). The fixture HTTP
+The fake Cake implements `serve --stdio` for the persistent per-conversation
+owner and still supports one-shot invocations. It emits a compatible `ready`
+frame, accepts prompts and interrupt/shutdown frames, keeps the session and
+project workspace across follow-ups, and records a synthetic one-shot turn
+record for each serve prompt so the argument, stdin, environment, and session
+assertions stay the same. It also understands prompt markers used by the
+fixtures: `[unicode]` for a Unicode/Markdown answer, `[slow]` or `[slow:N]`
+for a streaming turn that can be stopped with SIGINT, `[missing-credential]`
+for a start failure with raw stderr, `[failed]` for an error completion, and
+`[tool]` for a project-mode tool call (project turns also emit a tool call
+without the marker). The fixture HTTP
 server serves page text and selection sentinels with Unicode, large pages for
 the attachment budget, grouped tabs, a discarded tab, and a second-window page.
 The suite covers page attachment and terminal handoff, fresh sessions and

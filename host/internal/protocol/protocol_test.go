@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -8,6 +9,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
 type fixtures struct {
@@ -482,4 +485,89 @@ func containsJSONField(t *testing.T, raw []byte, field string) bool {
 	}
 	_, ok := object[field]
 	return ok
+}
+
+func TestProtocolFixturesValidateAgainstSchema(t *testing.T) {
+	decoded, err := jsonschema.UnmarshalJSON(bytes.NewReader(readFixture(t, "schema.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	schemaDoc, ok := decoded.(map[string]any)
+	if !ok {
+		t.Fatal("schema.json is not an object")
+	}
+	compile := func(def string) *jsonschema.Schema {
+		t.Helper()
+		raw, err := json.Marshal(schemaDoc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var clone map[string]any
+		if err := json.Unmarshal(raw, &clone); err != nil {
+			t.Fatal(err)
+		}
+		clone["oneOf"] = []any{map[string]any{"$ref": "#/$defs/" + def}}
+		const schemaURL = "https://github.com/travisennis/cake-chrome/protocol/v1/schema.json"
+		compiler := jsonschema.NewCompiler()
+		if err := compiler.AddResource(schemaURL, clone); err != nil {
+			t.Fatal(err)
+		}
+		schema, err := compiler.Compile(schemaURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return schema
+	}
+	var corpus fixtures
+	if err := json.Unmarshal(readFixture(t, "fixtures.json"), &corpus); err != nil {
+		t.Fatal(err)
+	}
+	check := func(group, def string, items []json.RawMessage) {
+		t.Helper()
+		schema := compile(def)
+		for index, raw := range items {
+			instance, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
+			if err != nil {
+				t.Fatalf("%s fixture %d: %v", group, index, err)
+			}
+			if err := schema.Validate(instance); err != nil {
+				t.Fatalf("%s fixture %d does not match %s schema: %v\n%s", group, index, def, err, raw)
+			}
+		}
+	}
+	check("client", "client", corpus.Client)
+	check("server", "server", corpus.Server)
+	check("chunks", "chunk", corpus.Chunks)
+}
+
+func TestCompactionEventValidation(t *testing.T) {
+	before := uint64(120)
+	after := uint64(24)
+	elapsed := uint64(777)
+	event := Event{
+		Type:         "compaction.completed",
+		TurnID:       "turn-1",
+		Status:       "committed",
+		BeforeTokens: &before,
+		AfterTokens:  &after,
+		ElapsedMS:    &elapsed,
+	}
+	if err := event.Validate(); err != nil {
+		t.Fatalf("compaction.completed rejected: %v", err)
+	}
+	started := Event{Type: "compaction.started", TurnID: "turn-1"}
+	if err := started.Validate(); err != nil {
+		t.Fatalf("compaction.started rejected: %v", err)
+	}
+}
+
+func TestNewSessionRequiresRequestID(t *testing.T) {
+	message := ClientMessage{V: Version, Type: "new_session"}
+	if err := message.Validate(); err == nil || !strings.Contains(err.Error(), "new_session requires request_id") {
+		t.Fatalf("new_session validation error = %v", err)
+	}
+	message.RequestID = "new-1"
+	if err := message.Validate(); err != nil {
+		t.Fatalf("valid new_session rejected: %v", err)
+	}
 }

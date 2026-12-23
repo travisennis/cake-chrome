@@ -617,6 +617,31 @@ button.primary {
   background: color-mix(in srgb, var(--danger) 7%, var(--panel));
 }
 
+.compaction-progress,
+.compaction-result {
+  align-self: flex-start;
+  max-width: 100%;
+  border: 1px dashed var(--line);
+  border-radius: 999px;
+  padding: 0.25rem 0.55rem;
+  color: var(--muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.compaction-progress {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+}
+
+.compaction-result {
+  border-style: solid;
+}
+
+.compaction-result.failed {
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--line));
+  color: var(--danger);
+}
+
 .message.user[data-state="pending"] {
   border-style: dashed;
 }

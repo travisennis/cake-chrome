@@ -492,7 +492,8 @@ it.
   rechecks that scope with `cake sessions list --json`, runs only read-only
   `cake replay`, discards the stored system prompt and prompt context, and never
   resumes the history session. A live follow-up id is rechecked against the
-  same scope before the host passes `--resume`; an unknown or cross-workspace
+  same scope before the host continues it through the persistent serve owner
+  or passes `--resume` to the one-shot fallback; an unknown or cross-workspace
   id is rejected before `turn.accepted`.
 - The workspace allowlist is owner-only (`0600`), canonicalized, and validated
   on every prompt. The extension cannot change it.

@@ -326,10 +326,41 @@ function prepareProjectCake(realCake) {
     content: "Project policy allowed\n\n```sh\necho project-policy\n```",
   }));
   const projectCake = join(project, "cake");
+  const projectDirJSON = JSON.stringify(project);
   writeFileSync(
     projectCake,
     `#!/bin/sh
 set -eu
+if [ "$1" = "serve" ]; then
+  session="new"
+  previous=""
+  for arg in "$@"; do
+    if [ "$previous" = "--session" ]; then session="$arg"; fi
+    previous="$arg"
+  done
+  if [ "$session" = "new" ]; then
+    session="55555555-5555-5555-5555-555555555555"
+    printf '%s\n' '{"type":"ready","protocol":"cake-serve","version":1,"session_id":"55555555-5555-5555-5555-555555555555","resumed":false,"cwd":${projectDirJSON},"features":["prompt_cancelled"]}'
+  else
+    printf '%s\n' '{"type":"ready","protocol":"cake-serve","version":1,"session_id":"55555555-5555-5555-5555-555555555555","resumed":true,"cwd":${projectDirJSON},"features":["prompt_cancelled"]}'
+  fi
+  while IFS= read -r line; do
+    case "$line" in
+      *'"type":"shutdown"'*) exit 0 ;;
+      *'"type":"prompt"'*)
+        id=$(printf '%s\n' "$line" | sed -n 's/.*"id":"\\([^"]*\\)".*/\\1/p')
+        printf '{"type":"prompt_accepted","id":"%s"}\n' "$id"
+        printf '{"type":"task_start","prompt_id":"%s","session_id":"55555555-5555-5555-5555-555555555555","task_id":"t5"}\n' "$id"
+        printf '%s\n' '{"type":"function_call","id":"call-1","call_id":"call-1","name":"Bash","arguments":"{\\\"command\\\":\\\"echo project-policy\\\"}"}'
+        printf '%s\n' '{"type":"function_call_output","call_id":"call-1","output":"project-policy"}'
+        printf '%s\n' ${projectMessage}
+        printf '%s\n' '{"type":"task_complete","task_id":"t5","session_id":"55555555-5555-5555-5555-555555555555","subtype":"success","is_error":false,"duration_ms":5,"turn_count":1,"result":"Project policy allowed"}'
+        printf '%s\n' '{"type":"idle","last_task_id":"t5","outcome":"success"}'
+        ;;
+    esac
+  done
+  exit 0
+fi
 if [ "$1" = "sessions" ]; then
   printf '%s\n' '{"schema_version":1,"command":"sessions list","status":"ok","summary":{"count":1},"checks":[],"data":{"sessions":[{"session_id":"55555555-5555-5555-5555-555555555555","timestamp":"2026-12-10T18:00:00Z","first_prompt":"Project policy smoke"}]}}'
   exit 0
@@ -352,7 +383,7 @@ case " $* " in
 esac
 cat >/dev/null
 printf '%s\n' '{"type":"task_start","session_id":"55555555-5555-5555-5555-555555555555","task_id":"t5"}'
-printf '%s\n' '{"type":"function_call","id":"call-1","call_id":"call-1","name":"Bash","arguments":"{\"command\":\"echo project-policy\"}"}'
+printf '%s\n' '{"type":"function_call","id":"call-1","call_id":"call-1","name":"Bash","arguments":"{\\\"command\\\":\\\"echo project-policy\\\"}"}'
 printf '%s\n' '{"type":"function_call_output","call_id":"call-1","output":"project-policy"}'
 printf '%s\n' ${projectMessage}
 printf '%s\n' '{"type":"task_complete","task_id":"t5","session_id":"55555555-5555-5555-5555-555555555555","subtype":"success","is_error":false,"duration_ms":5,"turn_count":1,"result":"Project policy allowed"}'

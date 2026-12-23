@@ -81,13 +81,54 @@ and title. Page mode still sends the selected text and selection.
 
 `session_id` is optional. When present, the host rechecks that the id belongs
 to the resolved workspace with `cake sessions list --json`, exactly as it does
-for `replay`, and then runs the turn as `cake --resume <uuid> -` with the same
-page/project flags. The extension only sends the id from the current view's
-`turn.started` or `turn.completed` event. Omitting it starts a new Cake session;
-**New session**, a workspace switch, and a page/project mode change all clear
-the panel's live id. A resumed page turn still carries the prior explicitly
-attached page text in its session context, even if the panel attachment set has
-since changed.
+for `replay`, and then continues that session in the conversation's persistent
+serve owner, or with `cake --resume <uuid> -` when serve is unavailable and the
+one-shot fallback runs. Both use the same page/project flags. The extension
+only sends the id from the current view's `turn.started` or `turn.completed`
+event. Omitting it starts a new Cake session; **New session**, a workspace
+switch, and a page/project mode change clear the panel's live id. A resumed
+page turn still carries the prior explicitly attached page text in its session
+context, even if the panel attachment set has since changed.
+
+```json
+{"v":1,"type":"new_session","request_id":"req-new","conversation_id":"7c0b3f5e-4a2d-4f6e-9d61-2b8c1a7e5f90"}
+```
+
+`new_session` retires the connection conversation's idle serve owner, closing
+its stdin and waiting for `cake serve` to exit, so the next prompt starts a
+fresh Cake session. It has no success response. The host rejects it with
+`busy` during a turn or replay in that conversation and `invalid_message` when
+`conversation_id` differs from the connection's `hello`; an older host rejects
+the unknown request with `invalid_message`, which the panel ignores for its own
+request id. **New session**, a workspace switch, and a page/project mode change
+send this frame.
+
+### Persistent serve owners
+
+The host keeps at most one `cake serve --session new|uuid --stdio` owner per
+conversation so follow-ups keep the same process, loaded tools and project
+configuration, MCP handshake, and session lock. The owner runs one outstanding
+prompt at a time. It is reused only while the resolved workspace, mode,
+private environment, and requested session match; a fresh session request, a
+workspace or page/project mode change, a changed private environment, an
+unusable owner, or the idle timeout retires it. The next prompt starts a fresh
+owner or resumes by UUID, and a page session is never promoted to project
+tools. An owner that exits mid-turn fails that turn; the next prompt starts a
+new owner for the pinned session.
+
+The host validates `ready` before use: protocol `cake-serve`, version `1`,
+matching session identity and resumed flag, the resolved cwd, and the required
+`prompt_cancelled` feature. Optional features such as `prompt_queue`,
+`keep_queue`, and `image_attachments` are tolerated and ignored unless needed.
+An unsupported `serve` command or incompatible `ready` disables serve for the
+whole daemon process, and every later prompt uses the one-shot invocation with
+the same workspace, flags, environment, and policy. Serve control frames
+(`ready`, `prompt_accepted`, `queued`, `idle`, `prompt_cancelled`,
+`serve_error`, `mcp_server_status`, and `mcp_reconnect_result`) are dispatched
+by `type`; they are never validated as `StreamRecord`s. Host stream records are
+checked diagnostically against the vendored Cake schema under `protocol/cake/`
+(pinned by `ORIGIN.json` with its fixtures); schema validation never drops a
+known record and unknown types or fields remain tolerated.
 
 Limits are UTF-8 bytes. URL 4,096; title 1,024; single `page` text 120,000 and
 selection 20,000; each `pages` entry text 60,000 and selection 20,000; aggregate
@@ -167,9 +208,12 @@ that conversation.
 
 Both identifiers are optional, but at least one is required. The host rejects a
 stop that does not name the active turn, and rejects a stop from another
-conversation with `turn_mismatch`. A stop sends SIGINT to the Cake process
-group; Cake's normal interruption path emits `task_complete` with subtype
-`interrupted`.
+conversation with `turn_mismatch`. A stop sends SIGINT to a one-shot Cake
+process group and sends `interrupt` with `keep_queue: false` to a serve owner;
+Cake's normal interruption path emits `task_complete` with subtype `interrupted`
+and the owner stays available for a follow-up. A serve owner that cancels an
+accepted prompt before it starts reports `prompt_cancelled`; the host ends the
+turn as `turn.completed` subtype `cancelled` with a fixed safe error.
 
 ```json
 {"v":1,"type":"ping","request_id":"ping-1"}
@@ -205,11 +249,14 @@ sequence reflected by the snapshot. `operation.kind` is `idle`, `turn`, or
 `workspace`, and `mode`, plus `session_id` once `turn.started` has been seen; it
 is reported only after `turn.accepted` has been published. A `replay` operation
 carries `conversation_id`, `request_id`, `session_id`, `workspace`, `mode`, and
-`resume_command`. An `idle` operation has no other fields, except that a
-connection outside the conversation that owns an active operation receives
-`busy: true` and `busy_reason: "Cake is running in another window."` so the
-panel keeps its own view and disables Send/Stop with that notice. `state` is
-not sequenced or persisted in event history. The daemon captures the snapshot
+`resume_command`. An idle owner adds `conversation_id`, `workspace`, `mode`,
+and `session_id` for its own conversation, letting a reopened panel restore the
+live session for the current workspace and mode; other conversations do not
+receive that identity. A connection outside the conversation that owns an
+active operation receives `busy: true` and
+`busy_reason: "Cake is running in another window."` so the panel keeps its own
+view and disables Send/Stop with that notice. `state` is not sequenced or
+persisted in event history. The daemon captures the snapshot
 under the same lock order as operation completion, so a terminal event is
 either in the replayed history or delivered after `state`, never between them.
 The extension applies a snapshot only when `as_of_seq` is at least its highest
@@ -299,8 +346,10 @@ the workspace; `session_not_found` means the requested id was not in that list.
 | `tool.call` | `turn_id`, `call_id`, `name` | Cake requested a tool. `arguments` is the raw JSON string. |
 | `tool.output` | `turn_id`, `call_id` | Tool result, capped at 64,000 characters. |
 | `usage` | `turn_id`, `total_tokens` | Main-agent attempt usage; context fields are optional. |
-| `turn.completed` | `turn_id`, `subtype` | Terminal Cake outcome. `is_error`, `result`, `error`, `resume_command`, counts, denials, and the session id may be present. `is_error` failures carry a fixed safe `error`; `stopped by user` is preserved for interrupts. |
-| `turn.failed` | `turn_id`, `error` | The host could not run Cake or Cake exited without a terminal record; `error` is a fixed safe message. |
+| `compaction.started` | `turn_id` | Cake began compacting context. Lightweight progress only; no summary text, strategy, trigger, cache, or cost data is sent. |
+| `compaction.completed` | `turn_id`, `status` | Compaction finished with `committed`, `no_op`, `no_fit`, `failed`, or host-settled `interrupted`; optional `before_tokens`, `after_tokens`, and `elapsed_ms` support a short result. Summary text and diagnostic strategy/cache/cost details stay out of events. |
+| `turn.completed` | `turn_id`, `subtype` | Terminal Cake outcome. `is_error`, `result`, `error`, `resume_command`, counts, denials, and the session id may be present. `is_error` failures carry a fixed safe `error`; `stopped by user` is preserved for interrupts and `cancelled` uses a fixed safe cancellation message. |
+| `turn.failed` | `turn_id`, `error` | The host could not run Cake, Cake exited without a terminal record, or serve rejected the prompt before starting; `error` is a fixed safe message. |
 | `session.replay.started` | `session_id`, `workspace`, `mode` | A session picker load began. The extension clears the transcript; `resume_command` may be present. |
 | `session.message` | `session_id`, `role` | One stored user or assistant message. `text` is bounded; raw prompt context and reasoning are omitted. |
 | `session.tool_call` | `session_id`, `call_id`, `name` | One stored tool call. `arguments` is the raw bounded JSON text. |
@@ -327,7 +376,10 @@ through the same allowlist; unrecognized detail is logged host-side and replaced
 with a generic safe message before replay and the next rewrite.
 
 `task_complete.usage` remains the aggregate. `usage` events are per-attempt and
-exist only to show context pressure. Session replay events are sequenced and
+exist only to show context pressure. Compaction events are additive and do not
+carry summary content; repeated compactions in one turn each report a fresh
+`compaction.started` and `compaction.completed`, and an owner exit or terminal
+settles an open compaction as `interrupted`. Session replay events are sequenced and
 persisted like turn events, so an attached panel can deduplicate and reconnect
 by `seq`; because the sequence is global, a conversation's replayed events may
 skip sequence numbers belonging to other conversations.

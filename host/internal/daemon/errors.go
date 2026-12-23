@@ -29,6 +29,8 @@ const (
 
 const (
 	eventErrorStopped             = "stopped by user"
+	eventErrorCancelled           = "Cake cancelled this prompt before it started."
+	eventErrorRejected            = "Cake rejected this prompt before starting it. Run cake-chrome-host doctor in a terminal for details."
 	eventErrorCredentialMissing   = "A provider credential is missing. Run cake-chrome-host doctor for the exact env set command."
 	eventErrorStart               = "Cake could not start. Run cake-chrome-host doctor in a terminal for details."
 	eventErrorFailed              = "Cake failed while running this turn. Run cake-chrome-host doctor in a terminal for details."
@@ -113,12 +115,12 @@ func allowedEventError(eventType, message string) bool {
 	switch eventType {
 	case "turn.failed":
 		switch message {
-		case eventErrorStart, eventErrorFailed, eventErrorCredentialMissing, eventErrorHostRestartedTurn:
+		case eventErrorStart, eventErrorFailed, eventErrorCredentialMissing, eventErrorHostRestartedTurn, eventErrorRejected:
 			return true
 		}
 	case "turn.completed":
 		switch message {
-		case eventErrorStopped, eventErrorCompleted, eventErrorCredentialMissing:
+		case eventErrorStopped, eventErrorCompleted, eventErrorCredentialMissing, eventErrorCancelled:
 			return true
 		}
 	case "session.replay.failed":

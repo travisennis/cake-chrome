@@ -161,6 +161,10 @@ type Event struct {
 	TurnCount              uint32   `json:"turn_count,omitempty"`
 	ToolCallCount          uint32   `json:"tool_call_count,omitempty"`
 	PermissionDenials      []string `json:"permission_denials,omitempty"`
+	Status                 string   `json:"status,omitempty"`
+	BeforeTokens           *uint64  `json:"before_tokens,omitempty"`
+	AfterTokens            *uint64  `json:"after_tokens,omitempty"`
+	ElapsedMS              *uint64  `json:"elapsed_ms,omitempty"`
 }
 
 type Chunk struct {
@@ -273,6 +277,11 @@ func (m ClientMessage) Validate() error {
 		}
 		if len(m.Workspace) > MaxWorkspacePath {
 			return fmt.Errorf("workspace exceeds %d characters", MaxWorkspacePath)
+		}
+		return nil
+	case "new_session":
+		if m.RequestID == "" {
+			return errors.New("new_session requires request_id")
 		}
 		return nil
 	case "replay":
@@ -445,6 +454,14 @@ func (e Event) Validate() error {
 	case "usage":
 		if e.TurnID == "" || e.TotalTokens == nil {
 			return errors.New("usage requires turn_id and total_tokens")
+		}
+	case "compaction.started":
+		if e.TurnID == "" {
+			return errors.New("compaction.started requires turn_id")
+		}
+	case "compaction.completed":
+		if e.TurnID == "" || e.Status == "" {
+			return errors.New("compaction.completed requires turn_id and status")
 		}
 	case "turn.completed":
 		if e.TurnID == "" || e.Subtype == "" {

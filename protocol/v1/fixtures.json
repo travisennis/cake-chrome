@@ -100,6 +100,12 @@
     },
     {
       "v": 1,
+      "type": "new_session",
+      "request_id": "new-session-1",
+      "conversation_id": "conv-window-1"
+    },
+    {
+      "v": 1,
       "type": "stop",
       "request_id": "req-1",
       "turn_id": "turn-1",
@@ -126,6 +132,18 @@
       "as_of_seq": 0,
       "operation": {
         "kind": "idle"
+      }
+    },
+    {
+      "v": 1,
+      "type": "state",
+      "as_of_seq": 2,
+      "operation": {
+        "kind": "idle",
+        "conversation_id": "conv-window-1",
+        "workspace": "/Users/example/.local/state/cake-chrome/page-workspace",
+        "mode": "page",
+        "session_id": "7d444840-9dc0-11d1-b245-5ffdce74fad2"
       }
     },
     {
@@ -445,6 +463,43 @@
         "workspace": "/Users/example/.local/state/cake-chrome/page-workspace",
         "mode": "page",
         "prompt": "Summarize this page."
+      }
+    },
+    {
+      "v": 1,
+      "type": "event",
+      "seq": 19,
+      "event": {
+        "type": "compaction.started",
+        "conversation_id": "conv-window-1",
+        "turn_id": "turn-5"
+      }
+    },
+    {
+      "v": 1,
+      "type": "event",
+      "seq": 20,
+      "event": {
+        "type": "compaction.completed",
+        "conversation_id": "conv-window-1",
+        "turn_id": "turn-5",
+        "status": "committed",
+        "before_tokens": 120000,
+        "after_tokens": 24000,
+        "elapsed_ms": 777
+      }
+    },
+    {
+      "v": 1,
+      "type": "event",
+      "seq": 21,
+      "event": {
+        "type": "compaction.completed",
+        "conversation_id": "conv-window-1",
+        "turn_id": "turn-5",
+        "status": "no_fit",
+        "before_tokens": 90000,
+        "elapsed_ms": 12
       }
     },
     {

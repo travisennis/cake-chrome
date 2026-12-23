@@ -171,6 +171,7 @@ func scanReplay(reader io.Reader, sessionID string, emit func(protocol.Event)) (
 		if err := json.Unmarshal(line, &record); err != nil {
 			return replayError, fmt.Errorf("parse cake replay stream: %w", err)
 		}
+		diagnoseStreamRecord(schemaDefReplay, line)
 		if record.Type == "replay_error" {
 			if record.Error != "" {
 				replayError = record.Error

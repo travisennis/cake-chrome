@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -1647,15 +1648,24 @@ func TestAttachStateOrdersTerminalAroundAttach(t *testing.T) {
 
 func startDaemon(t *testing.T, ctx context.Context, root, binary string) (string, func()) {
 	t.Helper()
-	socket := filepath.Join(root, "host.sock")
+	return startDaemonWithOptions(t, ctx, root, binary, Options{})
+}
+
+func startDaemonWithOptions(t *testing.T, ctx context.Context, root, binary string, opts Options) (string, func()) {
+	t.Helper()
+	socket := opts.Socket
+	if socket == "" {
+		socket = filepath.Join(root, "host.sock")
+	}
+	opts.Root = root
+	opts.Socket = socket
+	opts.CakeBin = binary
+	if opts.Version == "" {
+		opts.Version = "test"
+	}
 	done := make(chan error, 1)
 	go func() {
-		done <- Run(ctx, Options{
-			Root:    root,
-			Socket:  socket,
-			CakeBin: binary,
-			Version: "test",
-		})
+		done <- Run(ctx, opts)
 	}()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
@@ -1696,7 +1706,35 @@ func shortTempDir(t *testing.T) string {
 
 func writeCake(t *testing.T, root, script string) string {
 	t.Helper()
-	return writeExecutable(t, filepath.Join(root, "fake-cake"), script)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyFile, err := os.CreateTemp(root, "fake-cake-legacy-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := legacyFile.Name()
+	if _, err := legacyFile.WriteString(script); err != nil {
+		_ = legacyFile.Close()
+		t.Fatal(err)
+	}
+	if err := legacyFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(legacy, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	wrapper := fmt.Sprintf("#!/bin/sh\nexport %s=1\nexport %s=%s\nexport %s=%s\nexec %s \"$@\"\n",
+		fakeCakeHelperEnv,
+		fakeCakeLegacyEnv, shellQuoteTest(legacy),
+		fakeCakeSelfEnv, shellQuoteTest(self),
+		shellQuoteTest(self))
+	return writeExecutable(t, filepath.Join(root, "fake-cake"), wrapper)
+}
+
+func shellQuoteTest(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
 }
 
 func writeExecutable(t *testing.T, path, script string) string {
