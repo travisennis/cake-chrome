@@ -126,8 +126,12 @@ After `hello`, the initial `state` snapshot may carry the latest `mcp` snapshot
 for that conversation. MCP updates are unsequenced `mcp_status` frames sent
 only to connections bound to the same conversation. When the owner retires (a
 new session, workspace or mode change, changed environment, idle timeout,
-unusable owner, or reconnect write failure), the host publishes a snapshot with
-an empty `owner` and an empty `servers` list.
+unusable owner, reconnect write failure, unexpected exit, or stdout transport
+loss), the host publishes a snapshot with an empty `owner` and an empty
+`servers` list. Unexpected exit or transport loss clears pending state and
+publishes the empty snapshot promptly without waiting for a prompt, so a
+reattaching panel cannot restore stale controls; a late exit from a retired
+owner cannot clear a replacement owner.
 
 ```json
 {"v":1,"type":"state","as_of_seq":12,"operation":{"kind":"idle"},"mcp":{"owner":"mcp-owner-1","reconnect":true,"revision":3,"servers":[{"server":"xapi","state":"unavailable","reason":"initialize_timeout","hint":"Run xurl auth login"}]}}
@@ -153,10 +157,16 @@ An explicit user action is the only sender of this request:
 The host requires a matching current project owner token, the advertised
 `mcp_reconnect` feature, no outstanding reconnect, and a known unavailable
 server. It rejects stale tokens, wrong conversations, unknown servers, and
-healthy or deferred servers without writing to Cake serve. On acceptance it
-sets `pending`, publishes `mcp_status`, and sends one `mcp_reconnect` serve
-frame to the owner. The host never runs a hint, handles OAuth or credentials,
-opens a browser, pauses a turn, or replays failed work.
+healthy or deferred servers without writing to Cake serve. Before dispatch it
+rechecks the owner's stored workspace against the current canonical allowlist.
+A removed or changed path, or an unreadable allowlist, fails closed with
+`workspace_not_allowed` or `workspaces_unavailable`: the host retires that
+owner, publishes an empty `mcp_status`, and writes nothing to Cake serve. Other
+conversations are unaffected. On acceptance it suspends the owner's idle
+expiry, sets `pending`, publishes `mcp_status`, and sends one `mcp_reconnect`
+serve frame to the owner. Success, failure, or rejection restores normal idle
+timing when no turn is active. The host never runs a hint, handles OAuth or
+credentials, opens a browser, pauses a turn, or replays failed work.
 
 On a serve result, the host clears `pending`, updates the server state,
 publishes a fresh `mcp_status`, and sends the matching result to the owning

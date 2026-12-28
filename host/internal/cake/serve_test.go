@@ -413,3 +413,51 @@ func TestServeCompactionInterruptedBeforeTaskComplete(t *testing.T) {
 		t.Fatalf("terminal event = %+v", events[3])
 	}
 }
+
+func TestServeOwnerDoneSignalsExitAndStreamEnd(t *testing.T) {
+	t.Run("process exit", func(t *testing.T) {
+		root := t.TempDir()
+		ready := serveReadyJSON(t, "11111111-1111-4111-8111-111111111111", false, root, []string{"prompt_cancelled"})
+		script := "#!/bin/sh\nset -eu\nprintf '%s\\n' " + shellQuoteTestJSON(ready) + "\nexit 7\n"
+		binary := writeServeScript(t, root, script)
+		owner, err := StartServe(ServeOptions{Binary: binary, Workspace: root})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = owner.Close(false) }()
+		if _, err := waitReady(t, owner); err != nil {
+			t.Fatalf("WaitReady: %v", err)
+		}
+		select {
+		case <-owner.Done():
+		case <-time.After(3 * time.Second):
+			t.Fatal("Done was not closed after owner exit")
+		}
+		if owner.Usable() {
+			t.Fatal("exited owner reported usable")
+		}
+	})
+
+	t.Run("stdout ends", func(t *testing.T) {
+		root := t.TempDir()
+		ready := serveReadyJSON(t, "11111111-1111-4111-8111-111111111111", false, root, []string{"prompt_cancelled"})
+		script := "#!/bin/sh\nset -eu\nprintf '%s\\n' " + shellQuoteTestJSON(ready) + "\nexec 1>&-\nwhile IFS= read -r line; do :; done\n"
+		binary := writeServeScript(t, root, script)
+		owner, err := StartServe(ServeOptions{Binary: binary, Workspace: root})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = owner.Close(false) }()
+		if _, err := waitReady(t, owner); err != nil {
+			t.Fatalf("WaitReady: %v", err)
+		}
+		select {
+		case <-owner.Done():
+		case <-time.After(3 * time.Second):
+			t.Fatal("Done was not closed after stdout ended")
+		}
+		if owner.Usable() {
+			t.Fatal("owner with ended stdout reported usable")
+		}
+	})
+}

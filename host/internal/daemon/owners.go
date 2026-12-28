@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/travisennis/cake-chrome/host/internal/cake"
+	"github.com/travisennis/cake-chrome/host/internal/config"
 	"github.com/travisennis/cake-chrome/host/internal/protocol"
 )
 
@@ -57,11 +58,7 @@ func (d *Daemon) prepareServeOwner(conversationID, workspace, mode, sessionID st
 		slices.Equal(existing.environment, environment) &&
 		desired != "new" &&
 		existing.sessionID == desired {
-		existing.idleGen++
-		if existing.idleTimer != nil {
-			existing.idleTimer.Stop()
-			existing.idleTimer = nil
-		}
+		d.suspendOwnerIdleTimerLocked(existing)
 		d.activeMu.Unlock()
 		return existing
 	}
@@ -128,6 +125,7 @@ func (d *Daemon) prepareServeOwner(conversationID, workspace, mode, sessionID st
 		d.publishMCPStatusLocked(co)
 	}
 	d.activeMu.Unlock()
+	d.startOwnerWatch(co, owner)
 	log.Printf("cake serve owner ready (session %s, resumed=%v)", ready.SessionID, ready.Resumed)
 	return co
 }
@@ -278,8 +276,8 @@ func (d *Daemon) finishServeTurn(active *activeTurn, co *conversationOwner, even
 	if wasActive && active.accepted {
 		d.hub.notifyOtherConversations(active.conversationID, false)
 	}
-	if wasActive && co != nil && d.owners[co.conversationID] == co {
-		d.armOwnerIdleTimerLocked(co)
+	if wasActive && co != nil {
+		d.rearmOwnerIdleTimerLocked(co)
 	}
 	d.activeMu.Unlock()
 }
@@ -309,13 +307,32 @@ func (d *Daemon) retireOwnerLocked(co *conversationOwner) {
 	co.mcpPending = ""
 	co.mcpPendingRequestID = ""
 	co.mcpPendingClient = nil
-	co.idleGen++
-	if co.idleTimer != nil {
-		co.idleTimer.Stop()
-		co.idleTimer = nil
-	}
+	d.suspendOwnerIdleTimerLocked(co)
 	if wasRegistered && co.mode == "project" {
 		d.publishMCPClearLocked(co.conversationID)
+	}
+}
+
+func (d *Daemon) startOwnerWatch(co *conversationOwner, owner *cake.ServeOwner) {
+	d.ownerWG.Add(1)
+	go func() {
+		defer d.ownerWG.Done()
+		<-owner.Done()
+		d.handleServeOwnerExit(co, owner)
+	}()
+}
+
+func (d *Daemon) handleServeOwnerExit(co *conversationOwner, owner *cake.ServeOwner) {
+	d.activeMu.Lock()
+	if co == nil || owner == nil || d.owners[co.conversationID] != co || co.owner != owner {
+		d.activeMu.Unlock()
+		return
+	}
+	d.retireOwnerLocked(co)
+	d.activeMu.Unlock()
+	log.Printf("retiring cake serve owner after exit or transport loss")
+	if err := owner.Close(false); err != nil {
+		log.Printf("close exited serve owner: %v", err)
 	}
 }
 
@@ -456,6 +473,7 @@ func (d *Daemon) handleServeMCP(co *conversationOwner, event cake.ServeMCPEvent)
 		co.mcpPendingClient = nil
 		d.setMCPServerStatusLocked(co, event)
 		d.publishMCPStatusLocked(co)
+		d.rearmOwnerIdleTimerLocked(co)
 		status := co.mcpServers[event.Server]
 		result := protocol.MCPReconnectResult{
 			RequestID: requestID,
@@ -478,6 +496,7 @@ func (d *Daemon) handleServeMCP(co *conversationOwner, event cake.ServeMCPEvent)
 		co.mcpPendingRequestID = ""
 		co.mcpPendingClient = nil
 		d.publishMCPStatusLocked(co)
+		d.rearmOwnerIdleTimerLocked(co)
 		rejectCode = mcpReconnectRejectCode(event.Code)
 	}
 	d.activeMu.Unlock()
@@ -527,6 +546,8 @@ func (d *Daemon) mcpReconnect(client *client, message protocol.ClientMessage) {
 	d.activeMu.Lock()
 	co := d.owners[client.conversationID]
 	rejectCode := ""
+	rejectDetail := ""
+	var revokedOwner *conversationOwner
 	switch {
 	case co == nil || co.mode != "project" || co.mcpOwnerID != message.Owner:
 		rejectCode = "mcp_status_stale"
@@ -544,14 +565,36 @@ func (d *Daemon) mcpReconnect(client *client, message protocol.ClientMessage) {
 			rejectCode = "mcp_server_not_failed"
 		}
 	}
+	if rejectCode == "" {
+		workspace, err := config.LookupWorkspace(d.opts.Root, co.workspace)
+		switch {
+		case err != nil:
+			rejectCode = workspaceErrorCode(err)
+			rejectDetail = err.Error()
+			revokedOwner = co
+		case workspace.Path != co.workspace:
+			rejectCode = "workspace_not_allowed"
+			rejectDetail = fmt.Sprintf("owner workspace path changed from %s", co.workspace)
+			revokedOwner = co
+		}
+	}
 	if rejectCode != "" {
+		if revokedOwner != nil {
+			d.retireOwnerLocked(revokedOwner)
+		}
 		d.activeMu.Unlock()
-		d.reject(client, message.RequestID, rejectCode, "")
+		d.reject(client, message.RequestID, rejectCode, rejectDetail)
+		if revokedOwner != nil {
+			if err := revokedOwner.owner.Close(false); err != nil {
+				log.Printf("retire unauthorized serve owner: %v", err)
+			}
+		}
 		return
 	}
 	co.mcpPending = message.Server
 	co.mcpPendingRequestID = message.RequestID
 	co.mcpPendingClient = client
+	d.suspendOwnerIdleTimerLocked(co)
 	d.publishMCPStatusLocked(co)
 	owner := co.owner
 	d.activeMu.Unlock()
@@ -572,19 +615,34 @@ func (d *Daemon) mcpReconnect(client *client, message protocol.ClientMessage) {
 	}
 }
 
+func (d *Daemon) suspendOwnerIdleTimerLocked(co *conversationOwner) {
+	co.idleGen++
+	if co.idleTimer != nil {
+		co.idleTimer.Stop()
+		co.idleTimer = nil
+	}
+}
+
 func (d *Daemon) armOwnerIdleTimerLocked(co *conversationOwner) {
 	timeout := d.opts.OwnerIdleTimeout
 	if timeout <= 0 {
 		timeout = defaultOwnerIdle
 	}
-	co.idleGen++
+	d.suspendOwnerIdleTimerLocked(co)
 	gen := co.idleGen
-	if co.idleTimer != nil {
-		co.idleTimer.Stop()
-	}
 	co.idleTimer = time.AfterFunc(timeout, func() {
 		d.expireIdleOwner(co, gen)
 	})
+}
+
+func (d *Daemon) rearmOwnerIdleTimerLocked(co *conversationOwner) {
+	if co == nil || d.owners[co.conversationID] != co || co.mcpPending != "" {
+		return
+	}
+	if d.active != nil && d.active.conversationID == co.conversationID {
+		return
+	}
+	d.armOwnerIdleTimerLocked(co)
 }
 
 func (d *Daemon) expireIdleOwner(co *conversationOwner, gen uint64) {

@@ -2839,3 +2839,68 @@ test("page mode hides MCP warnings and disconnect clears pending controls", asyn
   assert.equal(findByAction(notice, "mcp-reconnect").disabled, false);
   assert.equal(h.port.sent.filter((message) => message.type === "mcp_reconnect").length, 1);
 });
+
+test("MCP owner exit clears pending controls and ignores stale reconnect frames", async () => {
+  const h = panelHarness("068-mcp-owner-exit-clear");
+  await connectPanel(h);
+  const conversationId = h.port.sent.find((message) => message.type === "hello")?.conversation_id;
+  assert.ok(conversationId);
+  await selectProjectWorkspace(h);
+  h.port.emit({
+    v: 1,
+    type: "state",
+    as_of_seq: 0,
+    operation: {kind: "idle"},
+    mcp: {
+      owner: "mcp-old",
+      reconnect: true,
+      revision: 4,
+      pending: "",
+      servers: [{server: "xapi", state: "unavailable", reason: "initialize_timeout"}],
+    },
+  });
+  await flush();
+  findByAction(mcpNotice(h.elements, "xapi"), "mcp-reconnect").click();
+  await flush();
+  const sent = h.port.sent.filter((message) => message.type === "mcp_reconnect").at(-1);
+  assert.ok(sent);
+  assert.equal(findByAction(mcpNotice(h.elements, "xapi"), "mcp-reconnect").disabled, true);
+
+  h.port.emit({
+    v: 1,
+    type: "mcp_status",
+    conversation_id: conversationId,
+    mcp: {owner: "", reconnect: false, revision: 5, pending: "", servers: []},
+  });
+  await flush();
+  assert.equal(mcpNotices(h.elements).length, 0);
+  assert.equal(h.elements.get("mcp-status").hidden, true);
+
+  h.port.emit({
+    v: 1,
+    type: "mcp_reconnect_result",
+    conversation_id: conversationId,
+    mcp_reconnect_result: {
+      request_id: sent.request_id,
+      owner: "mcp-old",
+      server: "xapi",
+      state: "ready",
+      revision: 5,
+    },
+  });
+  h.port.emit({
+    v: 1,
+    type: "mcp_status",
+    conversation_id: conversationId,
+    mcp: {
+      owner: "mcp-old",
+      reconnect: true,
+      revision: 4,
+      pending: "",
+      servers: [{server: "xapi", state: "unavailable", reason: "initialize_timeout"}],
+    },
+  });
+  await flush();
+  assert.equal(mcpNotices(h.elements).length, 0);
+  assert.equal(h.elements.get("mcp-status").hidden, true);
+});

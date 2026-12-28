@@ -449,7 +449,11 @@ event. A reconnect after `hello` restores it through the initial `state`
 snapshot; live updates are unsequenced `mcp_status` frames sent only to matching
 conversations. Owner retirement (new session, workspace/mode/environment
 change, idle timeout, unusable or failed owner) clears the snapshot and the
-panel warnings.
+panel warnings. A pending reconnect suspends idle expiry; success, failure, or
+rejection restores normal idle timing when no turn is active. Unexpected owner
+exit or stdout transport loss clears pending state and publishes an empty
+snapshot promptly without waiting for a prompt, so reattachment cannot restore
+stale controls, and a late exit from a retired owner cannot clear a replacement.
 
 The panel shows one project warning per unavailable server, naming the server,
 its safe reason, and the optional bounded hint as plain text. Reconnect is
@@ -458,11 +462,16 @@ no reconnect is sent automatically on attach, status, polling, turn completion,
 or failure. While a request is pending, reconnect controls are disabled. A
 failed reconnect stays visible with retry available; recovery removes the
 warning; owner retirement or an empty snapshot removes it. A host rejection
-keeps the warning and shows fixed guidance without retrying. Stale owner tokens
-and revisions are ignored, and the host rejects a stale owner token before
-writing to Cake serve, so an old panel action cannot reach a replacement owner.
-Without reconnect support the panel explains external repair and starting a new
-session or restarting the Cake session instead of offering a button.
+keeps the warning and shows fixed guidance without retrying. Before dispatch,
+the host rechecks the owner's stored workspace against the current canonical
+allowlist. A removed or changed path, or an unreadable allowlist, fails closed
+with `workspace_not_allowed` or `workspaces_unavailable`, retires that owner,
+and clears its status without writing to Cake serve; other conversations are
+unaffected. Stale owner tokens and revisions are ignored, and the host rejects
+a stale owner token before writing to Cake serve, so an old panel action cannot
+reach a replacement owner. Without reconnect support the panel explains
+external repair and starting a new session or restarting the Cake session
+instead of offering a button.
 
 The host never executes a hint, handles OAuth, opens a browser, reads or logs
 credentials, pauses an active turn, or replays failed work. Only bounded safe
@@ -982,7 +991,8 @@ to `http`, `https`, and `mailto`; unsafe schemes are rendered as plain text.
 | Old host lacks `project-tools` | The panel shows **Project unavailable · update host**, disables project sends, and keeps page mode usable. Update the host and run `cake-chrome-host install`. |
 | Old host lacks `project-links` | Project page attaches refuse with update guidance and never fall back to reading content; page mode attachments keep working. Update the host and run `cake-chrome-host install`. |
 | Project MCP server unavailable | Healthy and deferred servers stay quiet. The panel shows one warning per unavailable server with its bounded safe reason and optional hint, and offers **Reconnect** only when the current owner advertises it. No auto reconnect, hint execution, OAuth, browser open, turn pause, or replay occurs. |
-| Project MCP reconnect rejected or stale | A failed reconnect keeps the warning visible for an explicit retry. A rejection or stale owner shows fixed safe guidance and never retries automatically; the host rejects a stale owner token before it can reach a replacement owner. Owner retirement or recovery clears the warning. |
+| Project MCP reconnect rejected or stale | A failed reconnect keeps the warning visible for an explicit retry. A rejection or stale owner shows fixed safe guidance and never retries automatically; the host rejects a stale owner token before it can reach a replacement owner. Before dispatch it rechecks the owner workspace against the canonical allowlist; a removed or changed path or unreadable allowlist fails closed with `workspace_not_allowed` or `workspaces_unavailable`, retires that owner, and clears its status without a Cake write. Owner retirement or recovery clears the warning. |
+| Project MCP owner exit or transport loss | An unexpected owner exit or stdout stream end clears pending state and publishes an empty snapshot promptly, without waiting for a prompt. Reattachment keeps warnings and controls cleared, and a late exit from a retired owner cannot clear a replacement owner. A pending reconnect suspends idle expiry; settlement restores it when no turn is active. |
 | Old project MCP owner lacks reconnect | The panel displays available failure status and explains external repair plus starting a new session or restarting the Cake session; page mode is unchanged. |
 | Private env file unsafe | Prompts, sessions, and replay fail with the same fixed `environment_unavailable` message; no Cake process starts. The parser detail (path, line, mode, variable name) stays in the host log and `doctor`, never values. The panel shows **Open Settings** → Environment and a copyable `cake-chrome-host doctor`; Settings reports the file as unsafe with the doctor remediation. |
 | Provider credential missing | Missing-credential detection runs host-side from Cake's `Environment variable 'NAME' is not set` pattern. The fixed safe error points to `cake-chrome-host doctor` for the exact `env set` command without the variable name; `host.log` and `doctor` keep the full error and command. The next prompt uses the file without a daemon restart. Settings → Environment reports the credential as missing without a name. |

@@ -64,6 +64,7 @@ type Daemon struct {
 	mcpRevisions         map[string]uint64
 	mcpKnown             map[string]bool
 	wg                   sync.WaitGroup
+	ownerWG              sync.WaitGroup
 }
 
 type activeTurn struct {
@@ -242,6 +243,7 @@ func (d *Daemon) shutdown() {
 		log.Printf("shutdown timed out waiting for clients")
 	}
 	d.closeOwners()
+	d.ownerWG.Wait()
 }
 
 func (d *Daemon) handle(conn net.Conn) {

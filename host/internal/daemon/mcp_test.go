@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/travisennis/cake-chrome/host/internal/cake"
 	"github.com/travisennis/cake-chrome/host/internal/config"
 	"github.com/travisennis/cake-chrome/host/internal/protocol"
 )
@@ -34,6 +35,11 @@ func startMCPTestDaemon(t *testing.T, mode string) (string, *testClient, string)
 
 func startMCPTestDaemonWith(t *testing.T, mode, script string) (string, *testClient, string) {
 	t.Helper()
+	return startMCPTestDaemonWithOptions(t, mode, script, Options{})
+}
+
+func startMCPTestDaemonWithOptions(t *testing.T, mode, script string, opts Options) (string, *testClient, string) {
+	t.Helper()
 	root := shortTempDir(t)
 	workspace := mcpProjectWorkspace(t, root)
 	t.Setenv("CAKE_CHROME_TEST_PROMPT", filepath.Join(root, "prompt"))
@@ -44,7 +50,7 @@ func startMCPTestDaemonWith(t *testing.T, mode, script string) (string, *testCli
 	t.Setenv("CAKE_CHROME_TEST_TURN_RELEASE", filepath.Join(root, "turn-release"))
 	binary := writeCake(t, root, script)
 	ctx, cancel := context.WithCancel(context.Background())
-	socket, wait := startDaemon(t, ctx, root, binary)
+	socket, wait := startDaemonWithOptions(t, ctx, root, binary, opts)
 	t.Cleanup(func() {
 		cancel()
 		wait()
@@ -54,6 +60,106 @@ func startMCPTestDaemonWith(t *testing.T, mode, script string) (string, *testCli
 	sendHelloWithConversation(t, conn, 0, "conv-a")
 	expectIdleState(t, conn, nil)
 	return workspace, conn, socket
+}
+
+func startMCPOwnerTurn(t *testing.T, conn *testClient, conversationID, workspace, requestID string) protocol.MCPStatus {
+	t.Helper()
+	sendClient(t, conn, protocol.ClientMessage{
+		V:              1,
+		Type:           "prompt",
+		RequestID:      requestID,
+		ConversationID: conversationID,
+		Prompt:         "List tools.",
+		Workspace:      workspace,
+	})
+	initial, _ := waitInitialMCP(t, conn)
+	terminal := readTerminalEvent(t, conn)
+	if terminal.Type != "turn.completed" {
+		t.Fatalf("owner prompt terminal = %+v", terminal)
+	}
+	return initial
+}
+
+func waitForMCPError(t *testing.T, conn *testClient, requestID string) (protocol.ServerMessage, []protocol.MCPStatus) {
+	t.Helper()
+	var snapshots []protocol.MCPStatus
+	for {
+		message := readServer(t, conn)
+		if message.Type == "mcp_status" && message.MCP != nil {
+			snapshots = append(snapshots, *message.MCP)
+			continue
+		}
+		if message.Type == "mcp_reconnect_result" {
+			t.Fatalf("unexpected reconnect result while waiting for %s: %+v", requestID, message)
+		}
+		if message.Type == "error" {
+			if message.RequestID != requestID {
+				t.Fatalf("unexpected error while waiting for %s: %+v", requestID, message)
+			}
+			return message, snapshots
+		}
+	}
+}
+
+func mcpSnapshotCleared(snapshot protocol.MCPStatus) bool {
+	return snapshot.Owner == "" && snapshot.Pending == "" && len(snapshot.Servers) == 0
+}
+
+func hasClearedMCPSnapshot(snapshots []protocol.MCPStatus) bool {
+	for _, snapshot := range snapshots {
+		if mcpSnapshotCleared(snapshot) {
+			return true
+		}
+	}
+	return false
+}
+
+func readAttachedState(t *testing.T, socket, conversationID string) protocol.ServerMessage {
+	t.Helper()
+	conn := dial(t, socket)
+	defer conn.Close()
+	sendHelloWithConversation(t, conn, 0, conversationID)
+	for {
+		message := readServer(t, conn)
+		if message.Type == "state" {
+			if message.Operation == nil {
+				t.Fatal("state omitted operation")
+			}
+			return message
+		}
+		if message.Type == "error" {
+			t.Fatalf("state lookup failed: %+v", message)
+		}
+	}
+}
+
+func waitForPendingMCP(t *testing.T, conn *testClient, server string) protocol.MCPStatus {
+	t.Helper()
+	for {
+		message := readServer(t, conn)
+		if message.Type == "error" {
+			t.Fatalf("error while waiting for pending %s: %+v", server, message)
+		}
+		if message.Type == "mcp_status" && message.MCP != nil && message.MCP.Pending == server {
+			return *message.MCP
+		}
+	}
+}
+
+func waitForClearedMCPStatus(t *testing.T, conn *testClient, afterRevision uint64) protocol.MCPStatus {
+	t.Helper()
+	for {
+		message := readServer(t, conn)
+		if message.Type == "error" {
+			t.Fatalf("error while waiting for cleared MCP status: %+v", message)
+		}
+		if message.Type == "mcp_reconnect_result" {
+			t.Fatalf("unexpected reconnect result while waiting for clear: %+v", message)
+		}
+		if message.Type == "mcp_status" && message.MCP != nil && mcpSnapshotCleared(*message.MCP) && message.MCP.Revision > afterRevision {
+			return *message.MCP
+		}
+	}
 }
 
 func readMCPSnapshot(t *testing.T, conn *testClient, label string) protocol.MCPStatus {
@@ -571,6 +677,223 @@ func TestProjectMCPReconnectBusyAndActiveTurnContinues(t *testing.T) {
 	}
 }
 
+func TestProjectMCPReconnectRevalidatesWorkspaceAuthorization(t *testing.T) {
+	t.Run("removed workspace retires affected owner only", func(t *testing.T) {
+		workspace, connA, socket := startMCPTestDaemon(t, "status")
+		root := filepath.Dir(workspace)
+		initialA := startMCPOwnerTurn(t, connA, "conv-a", workspace, "turn-a")
+
+		otherDir := filepath.Join(root, "other-project")
+		if err := os.MkdirAll(otherDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		other, err := config.AddWorkspace(root, otherDir, "other")
+		if err != nil {
+			t.Fatal(err)
+		}
+		connB := dial(t, socket)
+		defer connB.Close()
+		sendHelloWithConversation(t, connB, 0, "conv-b")
+		expectIdleState(t, connB, nil)
+		initialB := startMCPOwnerTurn(t, connB, "conv-b", other.Path, "turn-b")
+
+		serveLog := filepath.Join(root, "serve.log")
+		before := serveLogCount(t, serveLog, "mcp_reconnect ")
+		if _, err := config.RemoveWorkspace(root, workspace); err != nil {
+			t.Fatal(err)
+		}
+		sendClient(t, connA, protocol.ClientMessage{
+			V:              1,
+			Type:           "mcp_reconnect",
+			RequestID:      "revoked-a",
+			ConversationID: "conv-a",
+			Owner:          initialA.Owner,
+			Server:         "xapi",
+		})
+		response, snapshots := waitForMCPError(t, connA, "revoked-a")
+		if response.Code != "workspace_not_allowed" || response.Message != clientErrorWorkspaceNotAllowed {
+			t.Fatalf("revoked reconnect response = %+v", response)
+		}
+		if !hasClearedMCPSnapshot(snapshots) {
+			t.Fatalf("revoked owner did not publish a cleared snapshot: %+v", snapshots)
+		}
+		if after := serveLogCount(t, serveLog, "mcp_reconnect "); after != before {
+			t.Fatalf("revoked reconnect reached Cake serve: %d -> %d", before, after)
+		}
+		reattached := readAttachedState(t, socket, "conv-a")
+		if reattached.MCP == nil || !mcpSnapshotCleared(*reattached.MCP) || reattached.Operation.SessionID != "" {
+			t.Fatalf("reattached revoked conversation state = %+v", reattached)
+		}
+
+		sendClient(t, connB, protocol.ClientMessage{
+			V:              1,
+			Type:           "mcp_reconnect",
+			RequestID:      "allowed-b",
+			ConversationID: "conv-b",
+			Owner:          initialB.Owner,
+			Server:         "xapi",
+		})
+		var result *protocol.MCPReconnectResult
+		for result == nil {
+			message := readServer(t, connB)
+			if message.Type == "error" {
+				t.Fatalf("unaffected conversation reconnect error: %+v", message)
+			}
+			if message.Type == "mcp_reconnect_result" && message.MCPReconnectResult != nil {
+				result = message.MCPReconnectResult
+			}
+		}
+		if result.RequestID != "allowed-b" || result.Owner != initialB.Owner || result.State != "ready" {
+			t.Fatalf("unaffected conversation reconnect result = %+v", result)
+		}
+		if after := serveLogCount(t, serveLog, "mcp_reconnect "); after != before+1 {
+			t.Fatalf("unaffected conversation reconnect writes = %d, want %d", after, before+1)
+		}
+	})
+
+	t.Run("unavailable allowlist fails closed", func(t *testing.T) {
+		workspace, conn, socket := startMCPTestDaemon(t, "status")
+		root := filepath.Dir(workspace)
+		initial := startMCPOwnerTurn(t, conn, "conv-a", workspace, "turn-a")
+		serveLog := filepath.Join(root, "serve.log")
+		before := serveLogCount(t, serveLog, "mcp_reconnect ")
+		if err := os.WriteFile(config.WorkspacesPath(root), []byte("{broken"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sendClient(t, conn, protocol.ClientMessage{
+			V:              1,
+			Type:           "mcp_reconnect",
+			RequestID:      "unavailable-allowlist",
+			ConversationID: "conv-a",
+			Owner:          initial.Owner,
+			Server:         "xapi",
+		})
+		response, snapshots := waitForMCPError(t, conn, "unavailable-allowlist")
+		if response.Code != "workspaces_unavailable" || response.Message != clientErrorWorkspacesUnavailable {
+			t.Fatalf("unavailable allowlist response = %+v", response)
+		}
+		if !hasClearedMCPSnapshot(snapshots) {
+			t.Fatalf("unavailable allowlist did not clear owner status: %+v", snapshots)
+		}
+		if after := serveLogCount(t, serveLog, "mcp_reconnect "); after != before {
+			t.Fatalf("reconnect with unavailable allowlist reached Cake serve: %d -> %d", before, after)
+		}
+		reattached := readAttachedState(t, socket, "conv-a")
+		if reattached.MCP == nil || !mcpSnapshotCleared(*reattached.MCP) {
+			t.Fatalf("reattached state after unavailable allowlist = %+v", reattached)
+		}
+	})
+
+	t.Run("changed workspace path fails closed", func(t *testing.T) {
+		workspace, conn, socket := startMCPTestDaemon(t, "status")
+		root := filepath.Dir(workspace)
+		initial := startMCPOwnerTurn(t, conn, "conv-a", workspace, "turn-a")
+		otherDir := filepath.Join(root, "redirected-project")
+		if err := os.MkdirAll(otherDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		other, err := config.AddWorkspace(root, otherDir, "other")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.RemoveAll(workspace); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(other.Path, workspace); err != nil {
+			t.Fatal(err)
+		}
+		serveLog := filepath.Join(root, "serve.log")
+		before := serveLogCount(t, serveLog, "mcp_reconnect ")
+		sendClient(t, conn, protocol.ClientMessage{
+			V:              1,
+			Type:           "mcp_reconnect",
+			RequestID:      "redirected-workspace",
+			ConversationID: "conv-a",
+			Owner:          initial.Owner,
+			Server:         "xapi",
+		})
+		response, snapshots := waitForMCPError(t, conn, "redirected-workspace")
+		if response.Code != "workspace_not_allowed" || response.Message != clientErrorWorkspaceNotAllowed {
+			t.Fatalf("changed workspace response = %+v", response)
+		}
+		if !hasClearedMCPSnapshot(snapshots) {
+			t.Fatalf("changed workspace did not clear owner status: %+v", snapshots)
+		}
+		if after := serveLogCount(t, serveLog, "mcp_reconnect "); after != before {
+			t.Fatalf("reconnect after workspace path change reached Cake serve: %d -> %d", before, after)
+		}
+		reattached := readAttachedState(t, socket, "conv-a")
+		if reattached.Operation.SessionID != "" || reattached.MCP == nil || !mcpSnapshotCleared(*reattached.MCP) {
+			t.Fatalf("reattached state after changed workspace = %+v", reattached)
+		}
+		sendClient(t, conn, protocol.ClientMessage{V: 1, Type: "ping", RequestID: "sync"})
+		waitForPong(t, conn, "sync")
+	})
+
+	t.Run("stale token rejected and authorized reconnect succeeds", func(t *testing.T) {
+		workspace, conn, socket := startMCPTestDaemon(t, "status")
+		root := filepath.Dir(workspace)
+		initial := startMCPOwnerTurn(t, conn, "conv-a", workspace, "turn-a")
+		serveLog := filepath.Join(root, "serve.log")
+		before := serveLogCount(t, serveLog, "mcp_reconnect ")
+		sendClient(t, conn, protocol.ClientMessage{
+			V:              1,
+			Type:           "mcp_reconnect",
+			RequestID:      "stale-token",
+			ConversationID: "conv-a",
+			Owner:          "mcp-stale",
+			Server:         "xapi",
+		})
+		response, snapshots := waitForMCPError(t, conn, "stale-token")
+		if response.Code != "mcp_status_stale" || response.Message != clientErrorMCPStatusStale {
+			t.Fatalf("stale token response = %+v", response)
+		}
+		if hasClearedMCPSnapshot(snapshots) {
+			t.Fatalf("stale token retired the current owner: %+v", snapshots)
+		}
+		if after := serveLogCount(t, serveLog, "mcp_reconnect "); after != before {
+			t.Fatalf("stale token reached Cake serve: %d -> %d", before, after)
+		}
+		current := readAttachedState(t, socket, "conv-a")
+		if current.MCP == nil || current.MCP.Owner != initial.Owner || len(current.MCP.Servers) != 1 {
+			t.Fatalf("current owner status after stale token = %+v", current.MCP)
+		}
+
+		sendClient(t, conn, protocol.ClientMessage{
+			V:              1,
+			Type:           "mcp_reconnect",
+			RequestID:      "authorized",
+			ConversationID: "conv-a",
+			Owner:          initial.Owner,
+			Server:         "xapi",
+		})
+		var result *protocol.MCPReconnectResult
+		var final *protocol.MCPStatus
+		for result == nil {
+			message := readServer(t, conn)
+			if message.Type == "error" {
+				t.Fatalf("authorized reconnect error: %+v", message)
+			}
+			if message.Type == "mcp_status" && message.MCP != nil && message.MCP.Pending == "" && len(message.MCP.Servers) == 0 {
+				snapshot := *message.MCP
+				final = &snapshot
+			}
+			if message.Type == "mcp_reconnect_result" && message.MCPReconnectResult != nil {
+				result = message.MCPReconnectResult
+			}
+		}
+		if result.RequestID != "authorized" || result.Owner != initial.Owner || result.State != "ready" {
+			t.Fatalf("authorized reconnect result = %+v", result)
+		}
+		if final == nil || final.Owner != initial.Owner {
+			t.Fatalf("authorized reconnect final snapshot = %+v", final)
+		}
+		if after := serveLogCount(t, serveLog, "mcp_reconnect "); after != before+1 {
+			t.Fatalf("authorized reconnect writes = %d, want %d", after, before+1)
+		}
+	})
+}
+
 func TestProjectMCPStatusSanitizesUnsafeFields(t *testing.T) {
 	workspace, conn, _ := startMCPTestDaemon(t, "sanitize")
 	sendClient(t, conn, protocol.ClientMessage{
@@ -594,5 +917,303 @@ func TestProjectMCPStatusSanitizesUnsafeFields(t *testing.T) {
 	}
 	if strings.Contains(alpha.Reason+alpha.Hint, "TOPSECRET") {
 		t.Fatalf("unsafe MCP detail leaked: %+v", alpha)
+	}
+}
+
+func TestProjectMCPReconnectSuspendsIdleExpiration(t *testing.T) {
+	const idleTimeout = 500 * time.Millisecond
+
+	t.Run("slow success keeps owner until settlement then expires", func(t *testing.T) {
+		workspace, conn, socket := startMCPTestDaemonWithOptions(t, "gated", normalCake, Options{OwnerIdleTimeout: idleTimeout})
+		base := filepath.Dir(workspace)
+		serveLog := filepath.Join(base, "serve.log")
+		release := filepath.Join(base, "mcp-release")
+		initial := startMCPOwnerTurn(t, conn, "conv-a", workspace, "turn-idle-success")
+
+		sendClient(t, conn, protocol.ClientMessage{
+			V:              1,
+			Type:           "mcp_reconnect",
+			RequestID:      "slow-reconnect",
+			ConversationID: "conv-a",
+			Owner:          initial.Owner,
+			Server:         "xapi",
+		})
+		pending := waitForPendingMCP(t, conn, "xapi")
+		if pending.Owner != initial.Owner {
+			t.Fatalf("pending reconnect snapshot = %+v", pending)
+		}
+		time.Sleep(2 * idleTimeout)
+		if serveLogCount(t, serveLog, "shutdown") != 0 || serveLogCount(t, serveLog, "exit") != 0 {
+			t.Fatalf("idle owner expired while reconnect was pending:\n%s", readFileEventually(t, serveLog))
+		}
+		state := readAttachedState(t, socket, "conv-a")
+		if state.Operation.SessionID == "" || state.MCP == nil || state.MCP.Pending != "xapi" {
+			t.Fatalf("pending reconnect state = %+v", state)
+		}
+
+		if err := os.WriteFile(release, []byte("release"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var result *protocol.MCPReconnectResult
+		var final *protocol.MCPStatus
+		for result == nil {
+			message := readServer(t, conn)
+			if message.Type == "error" {
+				t.Fatalf("slow reconnect error: %+v", message)
+			}
+			if message.Type == "mcp_status" && message.MCP != nil && message.MCP.Pending == "" && len(message.MCP.Servers) == 0 {
+				snapshot := *message.MCP
+				final = &snapshot
+			}
+			if message.Type == "mcp_reconnect_result" && message.MCPReconnectResult != nil {
+				result = message.MCPReconnectResult
+			}
+		}
+		if result.RequestID != "slow-reconnect" || result.Owner != initial.Owner || result.State != "ready" {
+			t.Fatalf("slow reconnect result = %+v", result)
+		}
+		if final == nil || final.Owner != initial.Owner || final.Pending != "" {
+			t.Fatalf("slow reconnect final snapshot = %+v", final)
+		}
+
+		waitServeLog(t, serveLog, "shutdown", 1)
+		waitServeLog(t, serveLog, "exit", 1)
+		cleared := waitForClearedMCPStatus(t, conn, final.Revision)
+		if cleared.Revision <= final.Revision {
+			t.Fatalf("clear revision = %+v, final %+v", cleared, final)
+		}
+		after := readAttachedState(t, socket, "conv-a")
+		if after.Operation.SessionID != "" || after.MCP == nil || !mcpSnapshotCleared(*after.MCP) {
+			t.Fatalf("state after settled idle expiry = %+v", after)
+		}
+	})
+
+	t.Run("failed reconnect restores idle expiry", func(t *testing.T) {
+		workspace, conn, _ := startMCPTestDaemonWithOptions(t, "retry", normalCake, Options{OwnerIdleTimeout: idleTimeout})
+		base := filepath.Dir(workspace)
+		serveLog := filepath.Join(base, "serve.log")
+		initial := startMCPOwnerTurn(t, conn, "conv-a", workspace, "turn-idle-failure")
+
+		sendClient(t, conn, protocol.ClientMessage{
+			V:              1,
+			Type:           "mcp_reconnect",
+			RequestID:      "failed-reconnect",
+			ConversationID: "conv-a",
+			Owner:          initial.Owner,
+			Server:         "xapi",
+		})
+		var result *protocol.MCPReconnectResult
+		for result == nil {
+			message := readServer(t, conn)
+			if message.Type == "error" {
+				t.Fatalf("failed reconnect error: %+v", message)
+			}
+			if message.Type == "mcp_reconnect_result" && message.MCPReconnectResult != nil {
+				result = message.MCPReconnectResult
+			}
+		}
+		if result.RequestID != "failed-reconnect" || result.State != "unavailable" {
+			t.Fatalf("failed reconnect result = %+v", result)
+		}
+		waitServeLog(t, serveLog, "shutdown", 1)
+		waitServeLog(t, serveLog, "exit", 1)
+	})
+
+	t.Run("rejected reconnect restores idle expiry", func(t *testing.T) {
+		workspace, conn, _ := startMCPTestDaemonWithOptions(t, "retry", normalCake, Options{OwnerIdleTimeout: idleTimeout})
+		base := filepath.Dir(workspace)
+		serveLog := filepath.Join(base, "serve.log")
+		initial := startMCPOwnerTurn(t, conn, "conv-a", workspace, "turn-idle-rejection")
+
+		sendClient(t, conn, protocol.ClientMessage{
+			V:              1,
+			Type:           "mcp_reconnect",
+			RequestID:      "rejected-reconnect",
+			ConversationID: "conv-a",
+			Owner:          initial.Owner,
+			Server:         "reject",
+		})
+		response, snapshots := waitForMCPError(t, conn, "rejected-reconnect")
+		if response.Code != "unknown_mcp_server" || response.Message != clientErrorMCPUnknown {
+			t.Fatalf("rejected reconnect response = %+v", response)
+		}
+		if len(snapshots) == 0 || snapshots[len(snapshots)-1].Pending != "" {
+			t.Fatalf("rejected reconnect snapshots = %+v", snapshots)
+		}
+		waitServeLog(t, serveLog, "shutdown", 1)
+		waitServeLog(t, serveLog, "exit", 1)
+	})
+}
+
+func TestProjectMCPOwnerExitClearsStatePromptly(t *testing.T) {
+	t.Run("idle process exit", func(t *testing.T) {
+		dieFile := filepath.Join(t.TempDir(), "die")
+		t.Setenv("CAKE_CHROME_TEST_SERVE_DIE", dieFile)
+		workspace, conn, socket := startMCPTestDaemon(t, "status")
+		base := filepath.Dir(workspace)
+		serveLog := filepath.Join(base, "serve.log")
+		initial := startMCPOwnerTurn(t, conn, "conv-a", workspace, "turn-idle-exit")
+
+		if err := os.WriteFile(dieFile, []byte("die"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cleared := waitForClearedMCPStatus(t, conn, initial.Revision)
+		if !mcpSnapshotCleared(cleared) {
+			t.Fatalf("idle exit clear = %+v", cleared)
+		}
+		waitServeLog(t, serveLog, "exit", 1)
+		after := readAttachedState(t, socket, "conv-a")
+		if after.Operation.SessionID != "" || after.MCP == nil || !mcpSnapshotCleared(*after.MCP) {
+			t.Fatalf("state after idle owner exit = %+v", after)
+		}
+	})
+
+	t.Run("pending process exit", func(t *testing.T) {
+		dieFile := filepath.Join(t.TempDir(), "die")
+		t.Setenv("CAKE_CHROME_TEST_SERVE_DIE", dieFile)
+		workspace, conn, socket := startMCPTestDaemon(t, "gated")
+		base := filepath.Dir(workspace)
+		serveLog := filepath.Join(base, "serve.log")
+		initial := startMCPOwnerTurn(t, conn, "conv-a", workspace, "turn-pending-exit")
+		sendClient(t, conn, protocol.ClientMessage{
+			V:              1,
+			Type:           "mcp_reconnect",
+			RequestID:      "pending-exit",
+			ConversationID: "conv-a",
+			Owner:          initial.Owner,
+			Server:         "xapi",
+		})
+		pending := waitForPendingMCP(t, conn, "xapi")
+
+		if err := os.WriteFile(dieFile, []byte("die"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		waitForClearedMCPStatus(t, conn, pending.Revision)
+		waitServeLog(t, serveLog, "exit", 1)
+		if serveLogCount(t, serveLog, "mcp_reconnect ") != 1 {
+			t.Fatalf("pending reconnect was not sent once:\n%s", readFileEventually(t, serveLog))
+		}
+		after := readAttachedState(t, socket, "conv-a")
+		if after.Operation.SessionID != "" || after.MCP == nil || !mcpSnapshotCleared(*after.MCP) {
+			t.Fatalf("state after pending owner exit = %+v", after)
+		}
+	})
+
+	t.Run("pending stdout loss", func(t *testing.T) {
+		lossFile := filepath.Join(t.TempDir(), "stdout-loss")
+		t.Setenv("CAKE_CHROME_TEST_SERVE_STDOUT_LOSS", lossFile)
+		workspace, conn, socket := startMCPTestDaemon(t, "gated")
+		base := filepath.Dir(workspace)
+		serveLog := filepath.Join(base, "serve.log")
+		initial := startMCPOwnerTurn(t, conn, "conv-a", workspace, "turn-transport-loss")
+		sendClient(t, conn, protocol.ClientMessage{
+			V:              1,
+			Type:           "mcp_reconnect",
+			RequestID:      "transport-loss",
+			ConversationID: "conv-a",
+			Owner:          initial.Owner,
+			Server:         "xapi",
+		})
+		pending := waitForPendingMCP(t, conn, "xapi")
+
+		if err := os.WriteFile(lossFile, []byte("loss"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		waitForClearedMCPStatus(t, conn, pending.Revision)
+		waitServeLog(t, serveLog, "exit", 1)
+		after := readAttachedState(t, socket, "conv-a")
+		if after.Operation.SessionID != "" || after.MCP == nil || !mcpSnapshotCleared(*after.MCP) {
+			t.Fatalf("state after stdout transport loss = %+v", after)
+		}
+	})
+}
+
+func TestProjectMCPOwnerReplacementAndOtherConversation(t *testing.T) {
+	workspace, connA, socket := startMCPTestDaemon(t, "gated")
+	root := filepath.Dir(workspace)
+	initialA := startMCPOwnerTurn(t, connA, "conv-a", workspace, "turn-replace-a")
+
+	otherDir := filepath.Join(root, "other-project")
+	if err := os.MkdirAll(otherDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	other, err := config.AddWorkspace(root, otherDir, "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	connB := dial(t, socket)
+	defer connB.Close()
+	sendHelloWithConversation(t, connB, 0, "conv-b")
+	expectIdleState(t, connB, nil)
+	initialB := startMCPOwnerTurn(t, connB, "conv-b", other.Path, "turn-other-b")
+
+	sendClient(t, connA, protocol.ClientMessage{
+		V:              1,
+		Type:           "mcp_reconnect",
+		RequestID:      "pending-replaced",
+		ConversationID: "conv-a",
+		Owner:          initialA.Owner,
+		Server:         "xapi",
+	})
+	pending := waitForPendingMCP(t, connA, "xapi")
+	sendClient(t, connA, protocol.ClientMessage{
+		V:              1,
+		Type:           "new_session",
+		RequestID:      "replace-a",
+		ConversationID: "conv-a",
+	})
+	waitForClearedMCPStatus(t, connA, pending.Revision)
+
+	replaced := startMCPOwnerTurn(t, connA, "conv-a", workspace, "turn-replace-a2")
+	if replaced.Owner == "" || replaced.Owner == initialA.Owner {
+		t.Fatalf("replacement owner token = %q, previous %q", replaced.Owner, initialA.Owner)
+	}
+	reattachedA := readAttachedState(t, socket, "conv-a")
+	if reattachedA.MCP == nil || reattachedA.MCP.Owner != replaced.Owner {
+		t.Fatalf("replacement conversation MCP = %+v", reattachedA.MCP)
+	}
+	reattachedB := readAttachedState(t, socket, "conv-b")
+	if reattachedB.MCP == nil || reattachedB.MCP.Owner != initialB.Owner || len(reattachedB.MCP.Servers) != 1 {
+		t.Fatalf("unaffected conversation MCP = %+v", reattachedB.MCP)
+	}
+}
+
+func TestLateServeOwnerExitDoesNotClearReplacement(t *testing.T) {
+	d := &Daemon{
+		hub:          newHub("test", nil, nil, 0),
+		owners:       make(map[string]*conversationOwner),
+		mcpRevisions: map[string]uint64{"conv-a": 7},
+		mcpKnown:     map[string]bool{"conv-a": true},
+	}
+	replacement := &conversationOwner{
+		conversationID: "conv-a",
+		mode:           "project",
+		mcpOwnerID:     "mcp-new",
+		mcpRegistered:  true,
+		mcpServers: map[string]protocol.MCPServerStatus{
+			"xapi": {Server: "xapi", State: "unavailable"},
+		},
+	}
+	d.owners["conv-a"] = replacement
+	oldOwner := &cake.ServeOwner{}
+	old := &conversationOwner{
+		conversationID: "conv-a",
+		mode:           "project",
+		mcpOwnerID:     "mcp-old",
+		mcpRegistered:  true,
+		owner:          oldOwner,
+	}
+
+	d.handleServeOwnerExit(old, oldOwner)
+
+	if d.owners["conv-a"] != replacement {
+		t.Fatalf("late owner exit removed replacement: %p", d.owners["conv-a"])
+	}
+	if d.mcpRevisions["conv-a"] != 7 {
+		t.Fatalf("late owner exit changed revision to %d", d.mcpRevisions["conv-a"])
+	}
+	snapshot := d.mcpSnapshotLocked(replacement, d.mcpRevisionLocked("conv-a"))
+	if snapshot.Owner != "mcp-new" || len(snapshot.Servers) != 1 {
+		t.Fatalf("replacement snapshot after late exit = %+v", snapshot)
 	}
 }

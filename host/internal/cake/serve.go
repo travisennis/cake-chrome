@@ -104,6 +104,8 @@ type ServeOwner struct {
 	readerDone chan struct{}
 	stderrDone chan struct{}
 	finished   chan struct{}
+	done       chan struct{}
+	doneOnce   sync.Once
 
 	readMu  sync.Mutex
 	readErr error
@@ -194,6 +196,7 @@ func StartServe(opts ServeOptions) (*ServeOwner, error) {
 		readerDone: make(chan struct{}),
 		stderrDone: make(chan struct{}),
 		finished:   make(chan struct{}),
+		done:       make(chan struct{}),
 		mcpHandler: opts.MCPHandler,
 	}
 	go owner.readLoop()
@@ -203,6 +206,7 @@ func StartServe(opts ServeOptions) (*ServeOwner, error) {
 }
 
 func (o *ServeOwner) readLoop() {
+	defer o.markDone()
 	defer close(o.readerDone)
 	defer close(o.lines)
 	scanner := bufio.NewScanner(o.stdout)
@@ -237,6 +241,7 @@ func (o *ServeOwner) readStderr() {
 }
 
 func (o *ServeOwner) waitLoop() {
+	defer o.markDone()
 	err := o.cmd.Wait()
 	code := 0
 	if err != nil {
@@ -397,10 +402,26 @@ func (o *ServeOwner) Stderr() string {
 	return o.stderr.String()
 }
 
+// Done is closed when the owner process exits or its stdout stream ends.
+func (o *ServeOwner) Done() <-chan struct{} {
+	return o.done
+}
+
+func (o *ServeOwner) markDone() {
+	o.doneOnce.Do(func() {
+		close(o.done)
+	})
+}
+
 func (o *ServeOwner) Usable() bool {
 	o.closeMu.Lock()
 	closed := o.closed
 	o.closeMu.Unlock()
+	select {
+	case <-o.done:
+		return false
+	default:
+	}
 	return !closed && o.healthy.Load() && !o.exited() && o.ReadErr() == nil
 }
 

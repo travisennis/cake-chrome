@@ -170,6 +170,21 @@ func logServeEvent(format string, args ...any) {
 	_ = file.Close()
 }
 
+func watchServeControl(path string, action func()) {
+	if path == "" {
+		return
+	}
+	go func() {
+		for {
+			if _, err := os.Stat(path); err == nil {
+				action()
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+}
+
 func runServeHelper(legacy string, args []string) int {
 	sessionArg := "new"
 	for index, arg := range args {
@@ -197,6 +212,13 @@ func runServeHelper(legacy string, args []string) int {
 	logServeEvent("start %s %s", sessionArg, readyID)
 	defer logServeEvent("exit")
 	writer := &helperWriter{}
+	watchServeControl(os.Getenv("CAKE_CHROME_TEST_SERVE_DIE"), func() {
+		logServeEvent("exit")
+		os.Exit(3)
+	})
+	watchServeControl(os.Getenv("CAKE_CHROME_TEST_SERVE_STDOUT_LOSS"), func() {
+		_ = os.Stdout.Close()
+	})
 	features := []string{"prompt_queue", "keep_queue", "prompt_cancelled", "image_attachments"}
 	if os.Getenv("CAKE_CHROME_TEST_MCP_NO_RECONNECT") != "1" {
 		features = append(features, "mcp_reconnect")
