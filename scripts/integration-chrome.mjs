@@ -1822,7 +1822,31 @@ async function runPickerScenario(projectA, chromePath) {
           return Array.from(document.querySelectorAll('#tabs-list .tab-row')).map((row) => row.innerText || "");
         `));
         return rows.length ? rows : false;
-      }, 5_000);
+      }, 5_000).catch(async (error) => {
+        const debug = await panel.evaluate(panelExpression(`
+          const search = document.getElementById('tabs-search');
+          const scope = document.getElementById('tabs-scope');
+          const list = document.getElementById('tabs-list');
+          return chrome.tabs.query({}).then((tabs) => chrome.windows.getCurrent().then((win) => ({
+            search: search ? search.value : null,
+            scope: scope ? scope.value : null,
+            listText: (list && list.innerText || "").slice(0, 1000),
+            currentWindowId: win && Number.isInteger(win.id) ? win.id : null,
+            tabs: tabs.map((tab) => ({
+              id: tab.id,
+              windowId: tab.windowId,
+              active: Boolean(tab.active),
+              discarded: Boolean(tab.discarded),
+              status: tab.status || "",
+              title: tab.title || "",
+              url: tab.url || "",
+              pendingUrl: tab.pendingUrl || "",
+            })),
+          })));
+        `));
+        error.message += ` rows=${JSON.stringify(matrix.rows.map((row) => ({tabId: row.tabId, title: row.title, detail: row.detail})))} debug=${JSON.stringify(debug)}`;
+        throw error;
+      });
       assert.equal(filtered.length, 1);
       assert.equal(filtered[0].includes("Beta"), true);
       await panel.evaluate(panelExpression(`
