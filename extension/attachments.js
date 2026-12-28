@@ -293,7 +293,7 @@ export function dedupeTabs(tabs) {
     if (!tab || typeof tab !== "object") {
       continue;
     }
-    const url = String(tab.url || "").trim();
+    const url = String(tab.url || tab.pendingUrl || "").trim();
     const key = url ? `url:${url}` : `tab:${tab?.id ?? index}`;
     if (seen.has(key)) {
       continue;
@@ -316,7 +316,7 @@ export function filterTabs(tabs, {scope = "all", windowId = null, search = ""} =
     if (!query) {
       return true;
     }
-    return `${tab.title || ""} ${tab.url || ""}`.toLowerCase().includes(query);
+    return `${tab.title || ""} ${tab.url || ""} ${tab.pendingUrl || ""}`.toLowerCase().includes(query);
   });
 }
 

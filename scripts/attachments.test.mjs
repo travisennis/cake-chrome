@@ -515,6 +515,23 @@ test("filterTabs applies window scope and title or URL search", () => {
   assert.deepEqual(filterTabs(tabs, {scope: "all"}).map((tab) => tab.id), [1, 2, 3]);
 });
 
+test("dedupeTabs and filterTabs treat pendingUrl as the tab URL while loading", () => {
+  const loading = {
+    id: 4,
+    title: "",
+    url: "",
+    pendingUrl: "https://loading.test/beta?picker=1",
+    windowId: 10,
+    index: 0,
+  };
+  const loaded = {id: 1, title: "Beta", url: "https://loading.test/beta?picker=1", windowId: 10, index: 1};
+  assert.deepEqual(dedupeTabs([loaded, loading]).map((tab) => tab.id), [1]);
+  assert.deepEqual(dedupeTabs([loading, loaded]).map((tab) => tab.id), [4]);
+  assert.deepEqual(filterTabs([loading], {search: "beta"}).map((tab) => tab.id), [4]);
+  assert.deepEqual(filterTabs([loading], {search: "loading.test"}).map((tab) => tab.id), [4]);
+  assert.deepEqual(filterTabs([loading], {search: "alpha"}).map((tab) => tab.id), []);
+});
+
 test("tabSections groups windows and tab groups in Chrome order", () => {
   const tabs = [
     {id: 5, windowId: 2, index: 1, groupId: -1, title: "Second window"},

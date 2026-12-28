@@ -3351,6 +3351,7 @@ function pickerWindowLabel(windowId) {
 
 function tabRow(tab, group = null) {
   const eligibility = tabEligibility(tab);
+  const url = String(tab.url || tab.pendingUrl || "");
   const row = document.createElement("label");
   row.className = "tab-row";
   row.dataset.eligible = String(eligibility.eligible);
@@ -3359,16 +3360,16 @@ function tabRow(tab, group = null) {
   checkbox.checked = pickerSelected.has(tab.id);
   checkbox.disabled = pickerBusy || !eligibility.eligible;
   checkbox.dataset.tabId = String(tab.id);
-  checkbox.setAttribute("aria-label", pageLabel({title: tab.title, url: tab.url}));
+  checkbox.setAttribute("aria-label", pageLabel({title: tab.title, url}));
   const main = document.createElement("span");
   main.className = "tab-main";
   const title = document.createElement("span");
   title.className = "tab-title";
-  title.textContent = pageLabel({title: tab.title, url: tab.url});
+  title.textContent = pageLabel({title: tab.title, url});
   const detail = document.createElement("span");
   detail.className = eligibility.eligible ? "tab-url" : "tab-reason";
   detail.textContent = eligibility.eligible
-    ? pageDomain(tab.url) || String(tab.url || "")
+    ? pageDomain(url) || url
     : eligibility.reason;
   main.append(title, detail);
   const badges = document.createElement("span");

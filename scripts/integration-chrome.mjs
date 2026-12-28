@@ -421,15 +421,43 @@ async function waitTarget(type, url, timeout = 15_000) {
 }
 
 async function createTab(url, {newWindow = false, connection = cdp} = {}) {
+  const openTabs = new Set((await targetsOfType(connection, "tab")).map((target) => target.targetId));
   const created = await connection.send("Target.createTarget", {
     url,
     ...(newWindow ? {newWindow: true} : {}),
   });
   const tab = await waitFor(`tab ${url}`, async () => {
     const tabs = await targetsOfType(connection, "tab");
-    return tabs.find((target) => sameUrl(target, url)) || false;
+    return tabs.find((target) => !openTabs.has(target.targetId) && sameUrl(target, url)) || false;
   }, 15_000);
-  return {created, tab};
+  return {created, tab, url};
+}
+
+async function waitForPageTargetLoaded(targetId, url, connection = cdp, timeout = 15_000) {
+  const attached = await waitFor(`page session for ${url}`, async () => {
+    try {
+      const result = await connection.send("Target.attachToTarget", {
+        targetId,
+        flatten: true,
+      });
+      return result.sessionId || false;
+    } catch {
+      return false;
+    }
+  }, timeout);
+  const candidates = [...new Set([url, `${url}/`, url.replace(/\/$/, "")])];
+  const urlMatch = candidates.map((candidate) => `location.href === ${JSON.stringify(candidate)}`).join(" || ");
+  try {
+    await waitFor(`tab load ${url}`, async () => {
+      const result = await connection.send("Runtime.evaluate", {
+        expression: `document.readyState === 'complete' && (${urlMatch})`,
+        returnByValue: true,
+      }, attached);
+      return result.result?.value === true;
+    }, timeout);
+  } finally {
+    await connection.send("Target.detachFromTarget", {sessionId: attached}).catch(() => {});
+  }
 }
 
 async function waitForTabLoaded(tab, connection = cdp, timeout = 15_000) {
@@ -440,24 +468,7 @@ async function waitForTabLoaded(tab, connection = cdp, timeout = 15_000) {
     const pages = await targetsOfType(connection, "page");
     return pages.find((target) => sameUrl(target, tab.url)) || false;
   }, timeout);
-  const attached = await connection.send("Target.attachToTarget", {
-    targetId: page.targetId,
-    flatten: true,
-  });
-  if (!attached.sessionId) {
-    throw new Error(`could not attach to page ${page.targetId} to wait for load`);
-  }
-  try {
-    await waitFor(`tab load ${tab.url}`, async () => {
-      const result = await connection.send("Runtime.evaluate", {
-        expression: "document.readyState === 'complete'",
-        returnByValue: true,
-      }, attached.sessionId);
-      return result.result?.value === true;
-    }, timeout);
-  } finally {
-    await connection.send("Target.detachFromTarget", {sessionId: attached.sessionId}).catch(() => {});
-  }
+  await waitForPageTargetLoaded(page.targetId, tab.url, connection, timeout);
 }
 
 async function activateTab(tab, connection = cdp) {
@@ -1657,7 +1668,12 @@ async function runPickerScenario(projectA, chromePath) {
     const discarded = await createTab(fixture.url("/discarded?picker=1"));
     const restricted = await createTab("chrome://settings/");
     const optionsTab = await createTab(`chrome-extension://${extensionId}/options.html`);
-    await createTab(fixture.url("/window-two-picker"), {newWindow: true});
+    const windowTwoTab = await createTab(fixture.url("/window-two-picker"), {newWindow: true});
+    // The picker snapshots chrome.tabs.query when it opens, so wait for every
+    // HTTP fixture tab to commit and finish loading before opening it.
+    for (const opened of [alphaTab, betaTab, duplicateTab, large1, large2, large3, group1, group2, discarded, windowTwoTab]) {
+      await waitForPageTargetLoaded(opened.created.targetId, opened.url, pickerCdp);
+    }
     await activateTab(alphaTab.tab);
 
     const panel = await openPanelForTab(pickerCdp, extensionId, alphaTab.tab, new Set(), "picker");
@@ -1801,9 +1817,12 @@ async function runPickerScenario(projectA, chromePath) {
         search.dispatchEvent(new Event('input', {bubbles: true}));
         return true;
       `));
-      const filtered = await panel.evaluate(panelExpression(`
-        return Array.from(document.querySelectorAll('#tabs-list .tab-row')).map((row) => row.innerText || "");
-      `));
+      const filtered = await waitFor("picker search filter", async () => {
+        const rows = await panel.evaluate(panelExpression(`
+          return Array.from(document.querySelectorAll('#tabs-list .tab-row')).map((row) => row.innerText || "");
+        `));
+        return rows.length ? rows : false;
+      }, 5_000);
       assert.equal(filtered.length, 1);
       assert.equal(filtered[0].includes("Beta"), true);
       await panel.evaluate(panelExpression(`
