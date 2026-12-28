@@ -701,6 +701,37 @@ test("multi-page preview edits, modes, reorder, and exact payload", async () => 
   ]);
 });
 
+test("picker search keeps tabs after a late close event on a reopened dialog", async () => {
+  const {elements} = installDom();
+  const {port} = installChrome([
+    {id: 3, windowId: 1, index: 2, title: "Beta fixture", url: "https://beta.example/article"},
+    {id: 4, windowId: 1, index: 3, title: "Gamma fixture", url: "https://gamma.example/article"},
+  ]);
+  const panelURL = new URL("../extension/panel.js?case=029c-close-race", import.meta.url).href;
+  await import(panelURL);
+  await flush();
+  await flush();
+  port.emit({v: 1, type: "hello", protocol_version: 1, capabilities: ["pages"], latest_seq: 0});
+  await flush();
+  await flush();
+
+  elements.get("attach-pages").click();
+  await flush();
+  await flush();
+  assert.equal(elements.get("tabs-dialog").open, true);
+  elements.get("tabs-dialog").close();
+  elements.get("attach-pages").click();
+  await flush();
+  await flush();
+  assert.equal(elements.get("tabs-dialog").open, true);
+  elements.get("tabs-dialog").emit("close");
+  elements.get("tabs-search").value = "Beta";
+  elements.get("tabs-search").emit("input");
+  const list = elements.get("tabs-list");
+  assert.ok(findByTabId(list, 3), "Beta row remains after the late close event");
+  assert.equal(findByTabId(list, 4), null, "search filtered out the Gamma row");
+});
+
 test("multi-page preview blocks an over-budget set and trims it to the exact limit", async () => {
   const {elements} = installDom();
   const {port} = installChrome([

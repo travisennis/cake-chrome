@@ -4373,7 +4373,7 @@ ui.tabsDialog.addEventListener("cancel", (event) => {
   cancelPickerRead();
 });
 ui.tabsDialog.addEventListener("close", () => {
-  if (pickerBusy) {
+  if (pickerBusy || ui.tabsDialog.open) {
     return;
   }
   pickerTabs = [];
